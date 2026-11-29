@@ -44,6 +44,7 @@ cp /etc/resolv.conf "$root/run/systemd/resolve/stub-resolv.conf"
 printf '#!/bin/sh\nexit 101\n' >"$root/usr/sbin/policy-rc.d"
 chmod +x "$root/usr/sbin/policy-rc.d"
 
+# TODO: move this to pennair cli
 # The stock image only lists noble and noble-security until cloud-init's first boot,
 # but it ships packages from noble-updates, so apt needs that suite to install anything.
 : >"$root/etc/apt/sources.list"
@@ -55,6 +56,7 @@ Components: main universe restricted multiverse
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 SOURCES
 
+# TODO: move this to pennair cli
 curl -fsSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key |
 	gpg --dearmor -o "$root/usr/share/keyrings/ros2-archive-keyring.gpg"
 echo "deb [signed-by=/usr/share/keyrings/ros2-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu noble main" \
@@ -85,6 +87,7 @@ if [ -f "$PENNAIR_ROS_WS_PATH/install/setup.bash" ]; then
 fi
 EOF
 
+# TODO: keep the config.txt and cmdlin.txt file committed
 # Free the serial port for PX4, and turn on the camera.
 sed -i 's/console=serial0,115200 //' "$root/boot/firmware/cmdline.txt"
 cat >>"$root/boot/firmware/config.txt" <<'EOF'
