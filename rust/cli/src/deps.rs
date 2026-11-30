@@ -1,3 +1,4 @@
+use crate::apt::RequiredAptIndex;
 use crate::config::{Deb, MonorepoConfig, load_config};
 use crate::{apt, python, sh};
 use clap::{Args, Subcommand};
@@ -87,6 +88,7 @@ pub fn sync(
 
 /// What the environment needs that isn't installed.
 struct Missing {
+    apt_indexes: Vec<apt::RequiredAptIndex>,
     apt: BTreeSet<String>,
     python: BTreeSet<Requirement>,
     debs: Vec<Deb>,
@@ -94,7 +96,7 @@ struct Missing {
 
 impl Missing {
     fn count(&self) -> usize {
-        self.apt.len() + self.python.len() + self.debs.len()
+        self.apt_indexes.len() + self.apt.len() + self.python.len() + self.debs.len()
     }
 }
 
@@ -116,14 +118,29 @@ fn find_missing(
     let mut apt_required_packages = BTreeSet::new();
     let mut python_requirement_strings = BTreeSet::new();
     let mut debs = Vec::new();
+    let mut apt_repository_names = BTreeSet::new();
+
     for name in &env.groups {
         let group = config.groups.get(name).ok_or(format!(
             "environment '{env_name}' uses unknown group '{name}'"
         ))?;
+
+        // get all used apt repository ids (names)
+        if let Some(repositories) = &group.repositories {
+            apt_repository_names.extend(repositories.iter().map(String::as_str));
+        }
+
         apt_required_packages.extend(group.packages.iter().cloned());
         python_requirement_strings.extend(group.python_packages.iter().cloned());
         debs.extend(group.debs.iter().cloned());
     }
+    let architecture = sh::output(host, "dpkg --print-architecture")?;
+
+    let required_indexes =
+        required_apt_indexes(config, env_name, &apt_repository_names, architecture.trim())?;
+    let configured_system_indexes = apt::query_apt_index_targets(host)?;
+
+    let missing_apt_indexes = apt::find_missing_apt_indexes(&required_indexes, &configured_system_indexes);
 
     let apt_installed = apt::installed_packages(host)?;
     let missing_system_apt =
@@ -137,15 +154,69 @@ fn find_missing(
         python::find_unsatisfied_requirements(&python_required, &python_installed)?;
 
     // show status reports
+    report_apt_indexes(&required_indexes, &missing_apt_indexes);
     report_system_apt(&apt_required_packages, &missing_system_apt);
     report_custom_debs(&debs, &apt_installed, &unsatisfied_debs);
     report_python(&python_required, &python_installed, &python_unsatisfied);
 
     Ok(Missing {
+        apt_indexes: missing_apt_indexes,
         apt: missing_system_apt,
         python: python_unsatisfied,
         debs: unsatisfied_debs,
     })
+}
+
+fn required_apt_indexes(
+    config: &MonorepoConfig,
+    env_name: &str,
+    repository_names: &BTreeSet<&str>,
+    architecture: &str,
+) -> Result<Vec<RequiredAptIndex>, Box<dyn Error>> {
+    let mut indexes = Vec::new();
+
+    for &name in repository_names {
+        let repository = config.apt.repositories.get(name).ok_or_else(|| {
+            format!("environment '{env_name}' references unknown APT repository '{name}'")
+        })?;
+
+        // skip repository source if arch doesn't match
+        for source in &repository.sources {
+            if !source.architectures.iter().any(|arch| arch == architecture) {
+                continue;
+            }
+
+            for release in &source.suites {
+                for component in &repository.components {
+                    indexes.push(RequiredAptIndex {
+                        repo_uri: source.uri.clone(),
+                        allowed_mirrors: source.allowed_mirrors.clone(),
+                        release: release.clone(),
+                        component: component.clone(),
+                        architecture: architecture.to_owned(),
+                    });
+                }
+            }
+        }
+    }
+
+    Ok(indexes)
+}
+
+/// Reports required APT indexes that are missing from the host's configuration.
+fn report_apt_indexes(required: &[RequiredAptIndex], missing: &[RequiredAptIndex]) {
+    println!(
+        "apt indexes: {}/{} configured",
+        required.len() - missing.len(),
+        required.len()
+    );
+
+    for index in missing {
+        println!(
+            "  missing: {} {} {} {}",
+            index.repo_uri, index.release, index.component, index.architecture
+        );
+    }
 }
 
 /// Reports required system APT packages that are not installed.
@@ -234,3 +305,117 @@ pub enum DepsCommand {
         host: Option<String>,
     },
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{required_apt_indexes, BTreeSet, MonorepoConfig};
+
+    const ARM_URI: &str = "http://ports.ubuntu.com/ubuntu-ports";
+    const TEST_MANIFEST: &str = r#"
+[target]
+ubuntu = "24.04"
+architectures = ["amd64", "arm64"]
+
+[groups]
+[environments]
+
+[apt.repositories.ubuntu]
+prod_snapshot = "20261013T000000Z"
+os = "ubuntu"
+signed_by = "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
+components = ["main", "universe"]
+
+[[apt.repositories.ubuntu.sources]]
+architectures = ["arm64"]
+uri = "http://ports.ubuntu.com/ubuntu-ports"
+suites = ["noble", "noble-updates"]
+
+[deploy]
+paths = []
+"#;
+
+    #[test]
+    fn required_apt_indexes_expands_suites_and_components() {
+        let config: MonorepoConfig = toml::from_str(TEST_MANIFEST).expect("valid test manifest");
+        let indexes = required_apt_indexes(&config, "prod", &BTreeSet::from(["ubuntu"]), "arm64")
+            .expect("Ubuntu repository is defined");
+
+        assert_eq!(indexes.len(), 4);
+        let actual: BTreeSet<_> = indexes
+            .iter()
+            .map(|index| {
+                (
+                    index.repo_uri.as_str(),
+                    index.release.as_str(),
+                    index.component.as_str(),
+                    index.architecture.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            BTreeSet::from([
+                (ARM_URI, "noble", "main", "arm64"),
+                (ARM_URI, "noble", "universe", "arm64"),
+                (ARM_URI, "noble-updates", "main", "arm64"),
+                (ARM_URI, "noble-updates", "universe", "arm64"),
+            ])
+        );
+    }
+
+    #[test]
+    fn required_apt_indexes_rejects_unknown_repository() {
+        let config: MonorepoConfig = toml::from_str(TEST_MANIFEST).expect("valid test manifest");
+        let names = BTreeSet::from(["unknown"]);
+
+        assert!(required_apt_indexes(&config, "prod", &names, "arm64").is_err());
+    }
+
+    #[test]
+    fn required_apt_indexes_returns_empty_for_no_repositories() {
+        let config: MonorepoConfig = toml::from_str(TEST_MANIFEST).expect("valid test manifest");
+        let indexes = required_apt_indexes(&config, "prod", &BTreeSet::new(), "arm64")
+            .expect("an empty repository selection is valid");
+
+        assert!(indexes.is_empty());
+    }
+
+    #[test]
+    fn required_apt_indexes_selects_sources_for_host_architecture() {
+        const AMD_URI: &str = "http://archive.ubuntu.com/ubuntu";
+        const SHARED_URI: &str = "https://example.org/shared";
+        let manifest = format!(
+            r#"{TEST_MANIFEST}
+[[apt.repositories.ubuntu.sources]]
+architectures = ["amd64"]
+uri = "{AMD_URI}"
+suites = ["noble"]
+
+[[apt.repositories.ubuntu.sources]]
+architectures = ["amd64", "arm64"]
+uri = "{SHARED_URI}"
+suites = ["noble"]
+"#
+        );
+        let config: MonorepoConfig = toml::from_str(&manifest).expect("valid test manifest");
+        let names = BTreeSet::from(["ubuntu"]);
+
+        for (architecture, native_uri, expected_count) in
+            [("arm64", ARM_URI, 6), ("amd64", AMD_URI, 4)]
+        {
+            let indexes = required_apt_indexes(&config, "prod", &names, architecture)
+                .expect("Ubuntu repository is defined");
+            let actual: BTreeSet<_> = indexes
+                .iter()
+                .map(|index| (index.repo_uri.as_str(), index.architecture.as_str()))
+                .collect();
+
+            assert_eq!(indexes.len(), expected_count);
+            assert_eq!(
+                actual,
+                BTreeSet::from([(native_uri, architecture), (SHARED_URI, architecture)])
+            );
+        }
+    }
+}
+

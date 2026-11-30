@@ -151,6 +151,7 @@ components = ["main", "universe"]
 [[apt.repositories.ubuntu.sources]]
 architectures = ["amd64"]
 uri = "http://archive.ubuntu.com/ubuntu"
+allowed_mirrors = ["http://us.archive.ubuntu.com/ubuntu"]
 suites = ["noble", "noble-updates"]
 
 [[apt.repositories.ubuntu.sources]]

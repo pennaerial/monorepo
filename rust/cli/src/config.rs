@@ -107,6 +107,8 @@ pub struct Environment {
 pub struct AptSource {
     pub architectures: Vec<String>,
     pub uri: String,
+    #[serde(default)]
+    pub allowed_mirrors: Vec<String>,
     pub suites: Vec<String>,
 }
 
