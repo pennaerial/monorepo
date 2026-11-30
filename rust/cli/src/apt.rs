@@ -1,11 +1,11 @@
 use crate::config::{AptRepository, Deb};
 use crate::sh;
+use std::fmt::Write;
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
     path::Path,
 };
-use std::fmt::Write;
 
 const CMD_LIST_INSTALLED_PACKAGES: &str =
     r"dpkg-query -W -f='${Package} ${Version} ${db:Status-Abbrev}\n'";
@@ -101,7 +101,10 @@ pub fn find_missing_apt_indexes(
         let is_configured = configured.iter().any(|target| {
             let uri = target.repo_uri.trim_end_matches('/');
             let uri_matches = uri == canonical_uri
-                || index.allowed_mirrors.iter().any(|mirror| uri == mirror.trim_end_matches('/'));
+                || index
+                    .allowed_mirrors
+                    .iter()
+                    .any(|mirror| uri == mirror.trim_end_matches('/'));
 
             uri_matches
                 && target.release.as_deref() == Some(index.release.as_str())
@@ -129,7 +132,6 @@ pub fn plan_sources_file(
     repository: &AptRepository,
     indexes: &[RequiredAptIndex],
 ) -> Result<String, Box<dyn Error>> {
-
     let mut stanzas = BTreeMap::new();
     for index in indexes {
         // Require the URI, suite, and architecture to match the same source entry.
@@ -289,7 +291,10 @@ mod tests {
     fn plan_sources_file_renders_each_stanza() {
         let ubuntu = repository(
             "/usr/share/keyrings/ubuntu-archive-keyring.gpg",
-            &[(UBUNTU_ARCHIVE, "noble"), (UBUNTU_SECURITY, "noble-security")],
+            &[
+                (UBUNTU_ARCHIVE, "noble"),
+                (UBUNTU_SECURITY, "noble-security"),
+            ],
         );
         let indexes = [
             required_index(UBUNTU_SECURITY, "noble-security", "universe"),

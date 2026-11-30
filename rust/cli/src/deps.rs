@@ -59,14 +59,17 @@ pub fn sync(
     let mut source_file_updates: Vec<(&str, String)> = Vec::new();
     for (name, indexes) in &indexes_by_repo {
         // TOOD: make this helper function instead
-        let repository = config.apt.repositories.get(name).ok_or_else(|| {
-            format!("unknown APT repository '{name}'")
-        })?;
+        let repository = config
+            .apt
+            .repositories
+            .get(name)
+            .ok_or_else(|| format!("unknown APT repository '{name}'"))?;
 
         // TOOD: make this helper function instead
-        let filename = repository.managed_source_file.as_deref().ok_or_else(|| {
-            format!("APT repository '{name}' has no managed_source_file")
-        })?;
+        let filename = repository
+            .managed_source_file
+            .as_deref()
+            .ok_or_else(|| format!("APT repository '{name}' has no managed_source_file"))?;
 
         let planned_update = apt::plan_sources_file(repository, indexes)?;
         source_file_updates.push((filename, planned_update));
@@ -171,7 +174,8 @@ fn find_missing(
         required_apt_indexes(config, env_name, &apt_repository_names, architecture.trim())?;
     let configured_system_indexes = apt::query_apt_index_targets(host)?;
 
-    let missing_apt_indexes = apt::find_missing_apt_indexes(&required_indexes, &configured_system_indexes);
+    let missing_apt_indexes =
+        apt::find_missing_apt_indexes(&required_indexes, &configured_system_indexes);
 
     let apt_installed = apt::installed_packages(host)?;
     let missing_system_apt =
@@ -252,9 +256,12 @@ fn append_source_stanzas(existing: &str, additions: &str) -> String {
     format!("{existing}{separator}{additions}")
 }
 
-fn apply_source_file_updates(host: Option<&str>, updates: &[(&str, String)]) -> Result<(), Box<dyn Error>>{
+fn apply_source_file_updates(
+    host: Option<&str>,
+    updates: &[(&str, String)],
+) -> Result<(), Box<dyn Error>> {
     if updates.is_empty() {
-        return Ok(())
+        return Ok(());
     }
     let sources_dir = Path::new("/etc/apt/sources.list.d");
     // saves current file states for rollback in case of invalid apt sources configuration
@@ -264,9 +271,9 @@ fn apply_source_file_updates(host: Option<&str>, updates: &[(&str, String)]) -> 
     for (filename, _) in updates {
         // TODO: Move this logic into custom config validation
         let valid_filename = filename.ends_with(".sources")
-            && filename.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
-            });
+            && filename
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'));
 
         if !valid_filename {
             return Err(format!("invalid managed APT source filename '{filename}'").into());
@@ -314,7 +321,10 @@ fn apply_source_file_updates(host: Option<&str>, updates: &[(&str, String)]) -> 
             .into());
         }
     };
-    println!("APT accepted the source configuration ({} index targets).", indexes.len());
+    println!(
+        "APT accepted the source configuration ({} index targets).",
+        indexes.len()
+    );
 
     Ok(())
 }
@@ -424,7 +434,7 @@ pub enum DepsCommand {
 
 #[cfg(test)]
 mod tests {
-    use super::{required_apt_indexes, BTreeSet, MonorepoConfig};
+    use super::{BTreeSet, MonorepoConfig, required_apt_indexes};
 
     const ARM_URI: &str = "http://ports.ubuntu.com/ubuntu-ports";
     const TEST_MANIFEST: &str = r#"
@@ -534,4 +544,3 @@ suites = ["noble"]
         }
     }
 }
-
