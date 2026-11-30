@@ -115,6 +115,7 @@ pub struct AptSource {
 /// Shared settings and sources from `[apt.repositories.<name>]`.
 #[derive(Debug, Deserialize)]
 pub struct AptRepository {
+    pub managed_source_file: Option<String>,
     pub prod_snapshot: String,
     pub os: String,
     pub signed_by: String,

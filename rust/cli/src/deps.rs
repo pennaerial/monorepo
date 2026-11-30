@@ -42,10 +42,39 @@ pub fn sync(
     host: Option<&str>,
 ) -> Result<(), Box<dyn Error>> {
     let missing = find_missing(config, env_name, host)?;
+
     if missing.count() == 0 {
         println!("all dependencies installed");
         return Ok(());
     }
+
+    // Group missing APT indexes by repository.
+    let mut indexes_by_repo: BTreeMap<String, Vec<RequiredAptIndex>> = BTreeMap::new();
+
+    for index in missing.apt_indexes {
+        let name = index.repository_name.clone();
+        indexes_by_repo.entry(name).or_default().push(index);
+    }
+
+    let mut source_file_updates: Vec<(&str, String)> = Vec::new();
+    for (name, indexes) in &indexes_by_repo {
+        // TOOD: make this helper function instead
+        let repository = config.apt.repositories.get(name).ok_or_else(|| {
+            format!("unknown APT repository '{name}'")
+        })?;
+
+        // TOOD: make this helper function instead
+        let filename = repository.managed_source_file.as_deref().ok_or_else(|| {
+            format!("APT repository '{name}' has no managed_source_file")
+        })?;
+
+        let planned_update = apt::plan_sources_file(repository, indexes)?;
+        source_file_updates.push((filename, planned_update));
+    }
+
+    apply_source_file_updates(host, &source_file_updates)?;
+
+    // apt packages (repositories and custom pennair debs)
     if !missing.apt.is_empty() || !missing.debs.is_empty() {
         // download each release tarball and check its .deb, then install everything with one apt call
         let mut cmd = String::from("set -e; cd $(mktemp -d); ");
@@ -68,6 +97,8 @@ pub fn sync(
                 .join(" ")
         );
         sh::run(host, &cmd)?;
+    } else if !source_file_updates.is_empty() {
+        sh::run(host, "sudo apt-get update")?;
     }
     if !missing.python.is_empty() {
         // pip installs for the current user, or system-wide when run as root (the image build).
@@ -189,6 +220,7 @@ fn required_apt_indexes(
             for release in &source.suites {
                 for component in &repository.components {
                     indexes.push(RequiredAptIndex {
+                        repository_name: name.to_owned(),
                         repo_uri: source.uri.clone(),
                         allowed_mirrors: source.allowed_mirrors.clone(),
                         release: release.clone(),
@@ -201,6 +233,90 @@ fn required_apt_indexes(
     }
 
     Ok(indexes)
+}
+
+/// Appends generated stanzas while preserving the existing source file.
+fn append_source_stanzas(existing: &str, additions: &str) -> String {
+    if additions.is_empty() {
+        return existing.to_owned();
+    }
+
+    let separator = if existing.is_empty() || existing.ends_with("\n\n") {
+        ""
+    } else if existing.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
+
+    format!("{existing}{separator}{additions}")
+}
+
+fn apply_source_file_updates(host: Option<&str>, updates: &[(&str, String)]) -> Result<(), Box<dyn Error>>{
+    if updates.is_empty() {
+        return Ok(())
+    }
+    let sources_dir = Path::new("/etc/apt/sources.list.d");
+    // saves current file states for rollback in case of invalid apt sources configuration
+    let mut rollback_map: BTreeMap<&str, Option<String>> = BTreeMap::new();
+
+    // build rollback_map
+    for (filename, _) in updates {
+        // TODO: Move this logic into custom config validation
+        let valid_filename = filename.ends_with(".sources")
+            && filename.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+            });
+
+        if !valid_filename {
+            return Err(format!("invalid managed APT source filename '{filename}'").into());
+        }
+
+        if rollback_map.contains_key(filename) {
+            return Err(format!("duplicate managed APT source filename '{filename}'").into());
+        }
+
+        rollback_map.insert(filename, sh::read_file(host, &sources_dir.join(filename))?);
+    }
+
+    for &(filename, ref additions) in updates {
+        let path = sources_dir.join(filename);
+        let existing = rollback_map[filename].as_deref().unwrap_or_default();
+        let updated = append_source_stanzas(existing, additions);
+        sh::write_file_atomic(host, &path, &updated)?;
+    }
+
+    println!("Checking updated APT sources with apt-get indextargets...");
+    let indexes = match apt::query_apt_index_targets(host) {
+        Ok(indexes) => indexes,
+        Err(error) => {
+            eprintln!("APT source validation failed. Restoring original source files...");
+            let mut rollback_errors = Vec::new();
+            for (filename, original) in rollback_map {
+                let path = sources_dir.join(filename);
+                let restored = match original {
+                    Some(contents) => sh::write_file_atomic(host, &path, &contents),
+                    None => sh::remove_file(host, &path),
+                };
+                if let Err(restore_error) = restored {
+                    rollback_errors.push(format!("{filename}: {restore_error}"));
+                }
+            }
+
+            if rollback_errors.is_empty() {
+                eprintln!("Original APT source files restored.");
+                return Err(error);
+            }
+            return Err(format!(
+                "{error}\nAPT source rollback failed:\n{}",
+                rollback_errors.join("\n")
+            )
+            .into());
+        }
+    };
+    println!("APT accepted the source configuration ({} index targets).", indexes.len());
+
+    Ok(())
 }
 
 /// Reports required APT indexes that are missing from the host's configuration.
