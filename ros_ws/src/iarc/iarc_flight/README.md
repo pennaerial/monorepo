@@ -34,3 +34,9 @@ ros2 launch uav uav_sitl.launch.py world:=iarc mission_package:=iarc_flight miss
 ```
 
 `num_uavs:=N` changes the number of UAVs. To give each UAV its own mission, pass a comma-separated list in uav order, e.g. `mission:=iarc_circle_mpc,iarc_circle,iarc_circle,iarc_circle`. Each UAV's LOCAL frame starts at its own spawn point.
+
+## Generated IARC minefield
+
+`world:=iarc` now automatically starts `sim`'s `iarc_world_node` through the
+existing simulation launch. See [the minefield documentation](../../common/sim/README.md#iarc-mission-10-minefield)
+for dimensions, placement settings, rebuilding, and the current simulation scope.

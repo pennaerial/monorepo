@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<sdf version="1.9">
+  <model name="iarc_mine">
+    <static>true</static>
+    <link name="link">
+      <visual name="replica">
+        <!-- Official STL is in millimetres, with an offset XY origin. Centre it. -->
+        <pose>-0.007 0.0104 0 0 0 0</pose>
+        <geometry>
+          <mesh>
+            <uri>model://iarc_mine/meshes/IARC_PFM-1_mine.stl</uri>
+            <scale>0.001 0.001 0.001</scale>
+          </mesh>
+        </geometry>
+        <material>
+          <ambient>0.24 0.34 0.23 1</ambient>
+          <diffuse>0.24 0.34 0.23 1</diffuse>
+          <specular>0.05 0.05 0.05 1</specular>
+        </material>
+      </visual>
+      <!-- Cheap conservative collision envelope; no activation behaviour. -->
+      <collision name="collision">
+        <pose>0 0 0.0106 0 0 0</pose>
+        <geometry><box><size>0.12 0.066 0.0212</size></box></geometry>
+      </collision>
+    </link>
+  </model>
+</sdf>

@@ -1,0 +1,11 @@
+world:
+  name: iarc
+  node: iarc_world_node
+  config:
+    seed: null              # Integer for repeatable mine positions and orientations.
+    num_mines: 250          # Training choice; the rules do not specify a count.
+    min_spacing: 0.3        # Minimum centre-to-centre distance, metres.
+    path_width: 1.2         # Clear walking width, plus 0.3048 m mine clearance per side.
+    # Invisible guaranteed route, in Gazebo world XY metres (ENU).
+    # Enter at y=5; cross the opposite 80-foot edge at y=96.44.
+    safe_path: [[0, 5], [-5, 25], [5, 45], [-5, 65], [4, 85], [0, 96.44]]
