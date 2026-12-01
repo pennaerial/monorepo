@@ -67,10 +67,11 @@ pub fn MissionControl() -> Element {
                 }
 
                 // change view based on standalone vs fleet
-                {match control_mode() {
+    match control_mode() {
                     MissionControlMode::Standalone => rsx! { StandaloneControl {} },
                     MissionControlMode::Fleet => rsx! { FleetControl {} },
-                }}
+                }
+
             }
         }
     }
@@ -79,10 +80,10 @@ pub fn MissionControl() -> Element {
 #[component]
 fn StandaloneControl() -> Element {
     let node = use_context::<NodeHandle>();
+    let failsafe_node = node.clone();
     let mut trigger_result = use_signal(String::new);
 
     rsx! {
-
         // TODO: Think about creating some ServiceClient abstraction on top such that you
         // can repeat service calls to an initiailzed service, similar to create_client in ROS
         section { class: "rounded-lg border border-slate-200 bg-whitebg p-4",
@@ -104,6 +105,27 @@ fn StandaloneControl() -> Element {
                         trigger_result.set(match result {
                             Ok(response) => format!("/{DRONE_ONE}/mode_manager/start_mission: launch success = {}", response.success),
                             Err(e) => format!("/{DRONE_ONE}/mode_manager/start_mission: {e}"),
+                        });
+                    }
+                },
+            }
+
+            Button {
+                label: "FailSafe",
+                onclick: move |_| {
+                    let node = failsafe_node.clone();
+                    async move {
+                        let request = std_srvs::srv::Trigger_Request { structure_needs_at_least_one_member: 0 };
+                        let result = node
+                            .call_service::<std_srvs::srv::Trigger>(
+                                &format!("/{DRONE_ONE}/mode_manager/failsafe"),
+                                &request,
+                                SERVICE_TIMEOUT,
+                            )
+                            .await;
+                        trigger_result.set(match result {
+                            Ok(response) => format!("/{DRONE_ONE}/mode_manager/failsafe: launch success = {}", response.success),
+                            Err(e) => format!("/{DRONE_ONE}/mode_manager/failsafe: {e}"),
                         });
                     }
                 },
