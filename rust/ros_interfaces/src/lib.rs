@@ -24,6 +24,7 @@ pub mod agent_msgs {
     pub mod msg {
         #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
         pub struct AgentState {
+            pub uptime_seconds_valid: bool,
             pub uptime_seconds: u64,
             pub cpu_usage_percent: f32,
             pub ram_total_bytes: u64,
