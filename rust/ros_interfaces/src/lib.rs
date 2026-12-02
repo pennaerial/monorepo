@@ -28,6 +28,11 @@ pub mod agent_msgs {
             pub cpu_usage_percent: f32,
             pub ram_total_bytes: u64,
             pub ram_available_bytes: u64,
+            pub soc_temperature_valid: bool,
+            pub soc_temperature_celsius: f32,
+            pub undervoltage_status_valid: bool,
+            pub undervoltage_active: bool,
+            pub undervoltage_since_boot: bool,
         }
 
         impl crate::RosMessage for AgentState {

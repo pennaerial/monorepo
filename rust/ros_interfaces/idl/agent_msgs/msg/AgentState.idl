@@ -9,6 +9,16 @@ module agent_msgs {
       uint64 ram_total_bytes;
       // Estimated RAM available without swapping, in bytes.
       uint64 ram_available_bytes;
+      // Whether the SoC temperature reading is available.
+      boolean soc_temperature_valid;
+      // SoC temperature in degrees Celsius when valid.
+      float soc_temperature_celsius;
+      // Whether the undervoltage flags are available.
+      boolean undervoltage_status_valid;
+      // Whether supply undervoltage is currently detected.
+      boolean undervoltage_active;
+      // Whether supply undervoltage has been detected since system boot.
+      boolean undervoltage_since_boot;
     };
   };
 };
