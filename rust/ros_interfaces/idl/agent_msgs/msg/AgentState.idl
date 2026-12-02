@@ -1,0 +1,14 @@
+module agent_msgs {
+  module msg {
+    struct AgentState {
+      // Whole seconds since the agent process started.
+      uint64 uptime_seconds;
+      // System-wide CPU usage over the last sample interval, from 0 to 100.
+      float cpu_usage_percent;
+      // Total usable system RAM in bytes.
+      uint64 ram_total_bytes;
+      // Estimated RAM available without swapping, in bytes.
+      uint64 ram_available_bytes;
+    };
+  };
+};
