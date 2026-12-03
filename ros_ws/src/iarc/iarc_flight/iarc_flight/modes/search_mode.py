@@ -3,9 +3,10 @@
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
-from pydantic import ConfigDict, PositiveFloat
+from pydantic import ConfigDict, Field, PositiveFloat
 from rclpy.qos import qos_profile_sensor_data
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import CameraInfo, Image
@@ -15,6 +16,8 @@ from vehicle_common.mode_loader import ParamsBase, register_mode
 
 from iarc_flight.controllers.feedforward import FeedforwardConfig
 from iarc_flight.mapping import FrameContext, MineMap, PlaceholderDetector, project_detection
+from iarc_flight.runtime.gps import RtkMonitor
+from iarc_flight.runtime.stop import StopPlanner, StopTrigger
 from iarc_flight.search import survey_path
 from iarc_flight.tracking import ControllerConfig, TrackParams, TrajectoryFollower
 from iarc_flight.trajectories.min_snap import Keyframe, MinSnapConfig
@@ -27,6 +30,9 @@ class SearchParams(ParamsBase):
     scan_speed: PositiveFloat = 2.0
     scan_acceleration: PositiveFloat = 1.5
     controller: ControllerConfig = FeedforwardConfig()
+    stop_on: list[Literal["service", "rtk_loss"]] = Field(default_factory=list)
+    gps_topic: str | None = None
+    gps_timeout: PositiveFloat = 1.0
     world_origin_enu: tuple[float, float, float] = (0.0, 0.0, 0.0)
     camera_offset_frd: tuple[float, float, float] = (0.0, 0.0, -0.1)
     ground_z: float = 0.0
@@ -46,12 +52,12 @@ class SearchParams(ParamsBase):
     id="iarc_flight.SearchMode",
     params_cls=SearchParams,
     targets=[UAV],
-    transition_labels=["complete", "failed"],
+    transition_labels=["complete", "failed", "stop"],
 )
 class SearchMode(Mode[UAV, SearchParams]):
     """Main single-drone search mode; the detector intentionally returns no mines yet."""
 
-    transition_labels = ("complete", "failed")
+    transition_labels = ("complete", "failed", "stop")
 
     def initialize(self, node, vehicle: UAV, params: SearchParams) -> None:
         self.node, self.vehicle, self.params = node, vehicle, params
@@ -62,12 +68,23 @@ class SearchMode(Mode[UAV, SearchParams]):
             node, vehicle, TrackParams(trajectory=initial, controller=params.controller)
         )
         self.detector = PlaceholderDetector()
+        self.trigger = StopTrigger.get(node) if params.stop_on else None
+        self.stop_planner = None
+        self.rtk = (
+            RtkMonitor.get(node, vehicle, params.gps_topic, params.gps_timeout)
+            if "rtk_loss" in params.stop_on
+            else None
+        )
         self._running = False
         self._status = "continue"
         # The common manager does not deactivate modes during process shutdown.
         self.node.context.on_shutdown(self.on_exit)
 
     def on_enter(self) -> None:
+        if self.trigger is not None:
+            self.stop_planner = StopPlanner.existing(self.node)
+            if self.stop_planner is None:
+                raise ValueError("A stoppable SearchMode requires a StopMode in the mission")
         self.mine_map = MineMap(self.params.association_radius)
         self._queue = deque(survey_path(self.params.altitude, self.params.world_origin_enu))
         self._pending_path = None
@@ -99,6 +116,10 @@ class SearchMode(Mode[UAV, SearchParams]):
             else None
         )
         self.log("Search starting: 7 lanes; placeholder detector, so no mines will be inferred")
+        if self.trigger is not None:
+            self.trigger.arm(self.params.stop_on)
+            if self.rtk is not None:
+                self.rtk.watch(True)
         # TODO: exchange mine observations and search assignments with other drones.
         # TODO: register per-drone local NED maps in a shared frame before merging them.
 
@@ -223,6 +244,15 @@ class SearchMode(Mode[UAV, SearchParams]):
         )
 
     def on_update(self, time_delta: float) -> None:
+        # RTK/service stopping takes priority over camera, clock and survey holds.
+        if self.check_status() == "stop":
+            self.follower.cancel_planning()
+            pos = self.vehicle.local_position
+            if pos is not None:
+                state = np.array([pos.x, pos.y, pos.z, pos.vx, pos.vy, pos.vz])
+                if np.all(np.isfinite(state)):
+                    self.stop_planner.publish(self.stop_planner.step(state))
+            return
         self._process_images()
         dt = max(0.0, time_delta)
         self._elapsed += dt
@@ -234,6 +264,8 @@ class SearchMode(Mode[UAV, SearchParams]):
         if not np.all(np.isfinite(state)):
             self._publish_hold()
             return
+        if self.stop_planner is not None:
+            self.stop_planner.step(state)
         # DDS adjusts PX4 message timestamps to its agent's epoch; use Gazebo's
         # bridged clock directly. Worker/camera deadlines remain wall-time.
         flight_dt = dt
@@ -302,12 +334,19 @@ class SearchMode(Mode[UAV, SearchParams]):
             self._fail(f"Trajectory execution failed: {exc}")
 
     def check_status(self) -> str:
+        if self.trigger is not None and self.trigger.fired is not None:
+            self._status, self._reason = "stop", f"Search stopped: {self.trigger.fired}"
         return self._status
 
     def on_exit(self) -> None:
         if not self._running:
             return
         self._running = False
+        self.check_status()  # Capture a trigger fired between the final update and exit.
+        if self.trigger is not None:
+            self.trigger.disarm()
+        if self.rtk is not None:
+            self.rtk.watch(False)
         if self._status == "continue":
             self._reason = "search interrupted before completion"
         for subscription in (self._image_sub, self._info_sub, self._clock_sub):

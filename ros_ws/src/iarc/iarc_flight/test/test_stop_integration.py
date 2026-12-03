@@ -1,3 +1,4 @@
+import json
 from concurrent.futures import Future
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -6,6 +7,7 @@ import numpy as np
 import pytest
 import yaml
 from iarc_flight import tracking
+from iarc_flight.modes.search_mode import SearchMode, SearchParams
 from iarc_flight.modes.stop_mode import StopMode, StopParams
 from iarc_flight.modes.track_mode import TrackMode, TrackParams
 from iarc_flight.runtime.gps import RTK_FIXED
@@ -156,3 +158,94 @@ def test_incoming_mission_parameters_keep_stop_settings():
     assert params.gps_topic == "spoof/vehicle_gps_position"
     assert mission["modes"]["circle"]["transitions"]["stop"] == "stop"
     assert "stop_on" not in tracking.TrackParams.model_fields
+
+
+def make_search(mission, tmp_path, sources, use_sim_clock=False):
+    node, vehicle, _ = mission
+    vehicle.name = "uav_test"
+    mode = SearchMode()
+    mode.initialize(
+        node,
+        vehicle,
+        SearchParams(
+            controller={"type": "mpc", "max_speed": 6},
+            stop_on=sources,
+            use_sim_clock=use_sim_clock,
+            output_path=str(tmp_path / "map.json"),
+        ),
+    )
+    return mode
+
+
+@pytest.mark.parametrize("phase", ["waiting", "planning", "tracking"])
+def test_search_service_stop_overrides_startup_planning_and_tracking(mission, tmp_path, phase):
+    _, vehicle, _ = mission
+    mode = make_search(mission, tmp_path, ["service"])
+    mode.on_enter()
+    try:
+        if phase != "waiting":
+            mode._camera_seen = True
+            vehicle.local_position.vx = 0
+        mode.on_update(0.1)
+        if phase == "tracking":
+            mode.follower.planning[0].set_result(
+                tracking.timed_build(mode.follower.params.trajectory, np.array([0, 0, -3]), 0)
+            )
+            mode.on_update(0.1)
+            assert mode.follower.controller.problem.status == "optimal"
+        vehicle.local_position.vx = 2
+        response = mode.trigger.on_service(None, SimpleNamespace())
+        assert response.success
+        mode.follower.on_update = Mock(side_effect=AssertionError("Survey resumed after stop"))
+        mode.on_update(0.1)
+        assert mode.check_status() == "stop"
+        assert mode.follower.planning is None
+        assert 0 < vehicle.publish_trajectory_setpoint.call_args.args[1][0] < 2
+    finally:
+        mode.on_exit()
+    exported = json.loads((tmp_path / "map.json").read_text())
+    assert not exported["search_complete"]
+    assert "mpc_stop service" in exported["reason"]
+    assert not mode.trigger.sources
+
+
+@pytest.mark.parametrize("failure", ["fix_loss", "timeout", "no_fix_on_entry"])
+def test_search_rtk_stop_preempts_missing_camera_and_clock(mission, tmp_path, failure):
+    node, vehicle, _ = mission
+    mode = make_search(mission, tmp_path, ["rtk_loss"], use_sim_clock=True)
+    if failure != "no_fix_on_entry":
+        mode.rtk.on_gps(SimpleNamespace(fix_type=RTK_FIXED))
+    mode.on_enter()
+    try:
+        if failure == "fix_loss":
+            mode.rtk.on_gps(SimpleNamespace(fix_type=5))
+        elif failure == "timeout":
+            node.get_clock.return_value.now.return_value.nanoseconds = 2_100_000_000
+            mode.rtk.check()
+        assert mode.check_status() == "stop"
+        mode._process_images = Mock(side_effect=AssertionError("Camera work delayed braking"))
+        mode.on_update(0.1)
+        assert mode.check_status() == "stop"
+        assert 0 < vehicle.publish_trajectory_setpoint.call_args.args[1][0] < 2
+        assert mode.stop_planner.controller.problem.status == "optimal"
+        mode._process_images = Mock()  # Exit may collect an already completed frame.
+    finally:
+        mode.on_exit()
+    assert not mode.rtk.watching
+    assert not mode.trigger.sources
+    exported = json.loads((tmp_path / "map.json").read_text())
+    assert not exported["search_complete"]
+    assert "Search stopped:" in exported["reason"]
+
+
+def test_search_mission_enables_rtk_stop_and_landing():
+    from pathlib import Path
+
+    path = Path(__file__).parents[1] / "missions" / "iarc_search.yaml"
+    mission = yaml.safe_load(path.read_text())
+    params = SearchParams.model_validate(mission["modes"]["search"]["params"])
+    assert params.controller.type == "mpc"
+    assert "rtk_loss" in params.stop_on
+    assert mission["modes"]["search"]["transitions"]["stop"] == "stop"
+    assert mission["modes"]["stop"]["mode"] == "iarc_flight.StopMode"
+    assert mission["modes"]["stop"]["transitions"]["complete"] == "land"

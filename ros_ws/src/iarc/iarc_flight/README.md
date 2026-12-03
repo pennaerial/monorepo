@@ -41,11 +41,42 @@ The stoppable `TrackMode` solves the stop MPC alongside tracking every update. W
 and tracking. Stop handling takes priority over follower updates, including while
 a trajectory is being planned; pending planning is discarded when stopping.
 The stop settings belong to `modes.track_mode.TrackParams`, which extends the
-shared follower parameters. They do not enable stop/RTK handling in `SearchMode`.
+shared follower parameters. `SearchMode` also accepts `stop_on`, `gps_topic`, and
+`gps_timeout`, using the same trigger, RTK monitor, and braking solver.
 A stoppable track requires a `StopMode` in the mission to configure its braking solver.
 
 - `service`: `ros2 service call /uav_0/mpc_stop std_srvs/srv/Trigger`
 - `rtk_loss`: `vehicle_gps_position` reports a fix below RTK fixed, nothing for `gps_timeout` (default 1 s), or no RTK fix when the mode starts.
+
+`iarc_search` enables both stop sources and transitions `search -> stop -> land`.
+Start the existing GPS spoof node **before launching the mission** for SITL:
+
+```bash
+ros2 run iarc_flight gps_spoof --ros-args -r __ns:=/uav_0
+```
+
+In another sourced terminal, launch the search with its downward camera:
+
+```bash
+ros2 launch uav uav_sitl.launch.py airframe:=mono_cam_down world:=iarc \
+  mission_package:=iarc_flight mission:=iarc_search
+```
+
+Once moving, test an RTK drop with `ros2 param set /uav_0/gps_spoof fix rtk_float`,
+or GPS silence with `ros2 param set /uav_0/gps_spoof fix off`. To force the same
+braking path without changing GPS, use the existing service:
+
+```bash
+ros2 service call /uav_0/mpc_stop std_srvs/srv/Trigger '{}'
+```
+
+The drone brakes, then lands; it does not resume the survey when RTK returns.
+The partial mine map records the stop reason and `search_complete: false`.
+Restart the mission and restore the spoof to `rtk_fixed` for another test.
+For hardware, remove `gps_topic` from the mission so the monitor watches PX4 GPS.
+The spoof only tests the supervisor's fix monitoring; it does not change PX4's
+navigation estimate. `iarc_boustrophedon_minsnap` retains its existing MPC/path
+configuration without RTK-stop settings.
 
 PX4 SITL only reports a 3D fix, so in sim set `gps_topic: spoof/vehicle_gps_position` and run `gps_spoof`, as `iarc_rtk_stop` does (it also stops on the service):
 
