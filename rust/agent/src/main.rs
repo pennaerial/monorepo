@@ -6,6 +6,7 @@ use tracing_subscriber::{
     fmt::{FmtContext, FormatEvent, FormatFields, format::Writer},
     registry::LookupSpan,
 };
+use std::env;
 
 mod server;
 mod timer;
@@ -47,10 +48,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
         )
         .init();
 
-    // take 'uav_0' from environment eventually
-    let (namespace, host, port) = ("uav_0", "0.0.0.0", 8766);
-    let mut agent = AgentServer::start(namespace, host, port).await?;
-    tracing::info!("Pi agent listening on {host}:{port} ({namespace})");
+    let namespace_id: u8 = env::var("AGENT_NS_ID")
+        .unwrap_or_else(|_| "0".to_owned())
+        .parse()?;
+
+    let port: u16 = env::var("AGENT_PORT")
+        .unwrap_or_else(|_| "8766".to_owned())
+        .parse()?;
+
+    let mut agent = AgentServer::start(namespace_id, "0.0.0.0", port).await?;
     let shutdown = tokio::select! {
         _ = agent.spin() => Ok(()),
         result = tokio::signal::ctrl_c() => result,
