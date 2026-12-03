@@ -9,6 +9,7 @@ use ros_interfaces::{RosMessage, RosService, agent_msgs::msg::AgentState};
 use std::error::Error;
 use std::sync::Arc;
 use std::marker::PhantomData;
+use tokio::{io, net::UdpSocket, time::Duration};
 use crate::timer::Timer;
 
 pub struct RosChannel<T> {
@@ -38,44 +39,61 @@ impl<T: RosMessage> RosChannel<T> {
 }
 
 pub struct AgentServer {
-    namespace: String, // can add to config
+    // ID of which PI/vehicle this agent is controlling
+    namespace_id: u8, // can add to config
+    port: u16,
     system: sysinfo::System,
     server: WebSocketServerHandle,
     context: Arc<Context>,
     state_channel: RosChannel<AgentState>,
-    state_timer: Timer
+    state_timer: Timer,
+    discovery_heartbeat_timer: Timer,
+    heartbeat_socket: UdpSocket,
 }
+
 
 impl AgentServer {
     // starts websocket and registers the channels and services
     pub async fn start(
-        namespace: impl Into<String>,
+        namespace_id: u8,
         host: impl Into<String>, // can be moved into config
         port: u16, // can be moved into config
     ) -> Result<Self, Box<dyn Error>> {
-        let namespace: String = namespace.into().trim().trim_matches('/').to_owned();
+        let host: String = host.into();
         let context = foxglove::Context::new();
         let server = foxglove::WebSocketServer::new()
             .context(&context)
-            .bind(host, port)
+            .bind(host.clone(), port)
             .capabilities([foxglove::websocket::Capability::Services])
             .supported_encodings(["cdr"])
             .start()
             .await?;
+        tracing::info!("Pi agent listening on {host}:{port}");
+        tracing::info!("Namespace ID: {namespace_id}");
         let system = sysinfo::System::new()?;
 
+        // run discovery heartbeat ping every 1 second
+        let discovery_heartbeat_timer = Timer::new(Duration::from_millis(1000));
+        // Bind locally; port 0 lets the OS choose a source port.
+        let heartbeat_socket = UdpSocket::bind("0.0.0.0:0").await?;
+        heartbeat_socket.set_multicast_ttl_v4(1)?;  // keeps multicast within local network only
+        heartbeat_socket.connect("239.255.42.99:5000").await?;
+
         // create channels and services
-        let state_channel = RosChannel::<AgentState>::new(&context, &format!("/{namespace}/agent/state"))?;
-        let state_timer = Timer::new(tokio::time::Duration::from_millis(500));
+        let state_channel = RosChannel::<AgentState>::new(&context, &format!("/agent_{namespace_id}/state"))?;
+        let state_timer = Timer::new(Duration::from_millis(500));
 
 
         Ok(Self {
-            namespace,
+            namespace_id,
+            port,
             system,
             server,
             context,
             state_channel,
-            state_timer
+            state_timer,
+            discovery_heartbeat_timer,
+            heartbeat_socket,
         })
     }
 
@@ -109,8 +127,12 @@ impl AgentServer {
                         tracing::error!(error = %e, "Failed to publish agent state");
                     }
                 },
+                _ = self.discovery_heartbeat_timer.tick() => {
+                    if let Err(e) = self.send_discovery_heartbeat().await {
+                        tracing::error!(error = %e, "Failed to send heartbeat packet");
+                    }
+                },
                 // other branches go down here
-
             }
         }
     }
@@ -137,13 +159,31 @@ impl AgentServer {
             undervoltage_since_boot: false,
             undervoltage_active: false
         };
-        self.state_channel.publish(msg)
+        self.state_channel.publish(msg)?;
+        // tracing::debug!(
+        //     namespace_id = self.namespace_id,
+        //     "Published agent state"
+        // );
+        Ok(())
+    }
+
+    async fn send_discovery_heartbeat(&mut self) -> io::Result<()>{
+        // encode heartbeat
+        let port = self.port.to_be_bytes();
+        let heartbeat_msg = [b'P', b'A', self.namespace_id, port[0], port[1]];
+        self.heartbeat_socket.send(&heartbeat_msg).await?;
+        // tracing::debug!(
+        //     namespace_id = self.namespace_id,
+        //     websocket_port = self.port,
+        //     bytes_sent,
+        //     "Sent discovery heartbeat"
+        // );
+        Ok(())
     }
 
     pub async fn stop(self) {
         self.server.stop().wait().await;
     }
-
 }
 
 async fn read_soc_temperature() -> Option<f32> {

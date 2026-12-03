@@ -222,7 +222,7 @@ def launch_setup(context) -> list[Action]:
                 name=f"{vehicle_ns}_agent",
                 additional_env={
                     "AGENT_NS_ID": str(ns_id),
-                    "AGENT_PORT": str(633 + ns_id),
+                    "AGENT_PORT": str(8766 + ns_id),
                 },
             )
         )
