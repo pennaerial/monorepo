@@ -1,13 +1,12 @@
 import json
-import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from iarc_flight.mapping import PixelDetection
 from iarc_flight.modes import search_mode
 from iarc_flight.modes.search_mode import SearchMode, SearchParams
+from iarc_flight.perception import PerceptionStatus
 from iarc_flight.trajectories.min_snap import Keyframe
 
 
@@ -36,7 +35,7 @@ class FakeFollower:
 
 
 @pytest.fixture
-def mode(monkeypatch, tmp_path):
+def mode(monkeypatch, tmp_path, fake_perception):
     monkeypatch.setattr(search_mode, "TrajectoryFollower", FakeFollower)
     node = Mock()
     vehicle = SimpleNamespace(
@@ -55,17 +54,8 @@ def mode(monkeypatch, tmp_path):
         mode.on_exit()
 
 
-def image():
-    return SimpleNamespace(
-        width=200, height=200, header=SimpleNamespace(stamp=SimpleNamespace(sec=1, nanosec=0))
-    )
-
-
 def feed_camera(mode):
-    mode._on_camera_info(
-        SimpleNamespace(width=200, height=200, k=[100, 0, 100, 0, 100, 100, 0, 0, 1])
-    )
-    mode._on_image(image())
+    mode.perception.status = PerceptionStatus("ready", "Synchronized frames available")
 
 
 def finish_leg(mode):
@@ -110,10 +100,7 @@ def test_full_search_and_return_exports_explicit_placeholder_map(mode):
     assert data["search_complete"] is True
     assert data["mines"] == [] and data["detection_available"] is False
     assert data["detector"] == "placeholder"
-    assert mode.node.destroy_subscription.call_count == 2
-    received = mode._frames_received
-    mode._on_image(image())
-    assert mode._frames_received == received
+    assert not mode.perception.running
 
 
 def test_empty_replacement_at_home_finishes_without_zero_length_plan(mode):
@@ -164,35 +151,7 @@ def test_invalid_replacement_does_not_change_pending_path(mode):
     mode.replace_path([Keyframe(x=10, y=0, z=-3, yaw=0)])
     with pytest.raises(ValueError):
         mode.replace_path([Keyframe(x=float("nan"), y=0, z=-3, yaw=0)])
-    assert mode._pending_path[0].x == 10
-
-
-def test_image_processing_is_bounded_and_maps_detector_results(mode):
-    release, started = threading.Event(), threading.Event()
-
-    def detect(img, ctx):
-        started.set()
-        release.wait(2)
-        return [PixelDetection(100, 100, 0.9)]
-
-    mode.detector.detect = detect
-    feed_camera(mode)
-    mode._process_images()
-    future = mode._detection_future
-    assert started.wait(1)
-    try:
-        for _ in range(20):
-            mode._on_image(image())
-            mode._process_images()
-            assert mode._detection_future is future
-        release.set()
-        future.result(timeout=2)
-        mode._process_images()
-        assert mode._frames_processed == 1
-        assert len(mode.mine_map.mines) == 1
-        np.testing.assert_allclose(mode.mine_map.mines[0].position, [0, 0, 0])
-    finally:
-        release.set()
+    assert mode.planner.pending_path[0].x == 10
 
 
 def test_export_failure_does_not_escape_mode_exit(mode):
@@ -204,14 +163,14 @@ def test_export_failure_does_not_escape_mode_exit(mode):
 def test_slow_simulation_uses_clock_and_not_wall_or_dds_time(mode):
     feed_camera(mode)
     mode.params.use_sim_clock = True
-    mode._on_clock(SimpleNamespace(clock=SimpleNamespace(sec=1, nanosec=0)))
+    mode.perception.clock_time = 1.0
     mode.on_update(0.1)
     mode.follower.on_update = Mock()
-    mode._on_clock(SimpleNamespace(clock=SimpleNamespace(sec=1, nanosec=100_000_000)))
+    mode.perception.clock_time = 1.1
     mode.on_update(2.0)  # 0.1 s of flight, despite 2 s on the wall clock.
     mode.follower.on_update.assert_called_once_with(pytest.approx(0.1))
     mode.follower.on_update.reset_mock()
-    mode._on_clock(SimpleNamespace(clock=SimpleNamespace(sec=0, nanosec=0)))
+    mode.perception.clock_time = 1.1
     mode.on_update(2.0)  # Repeated telemetry must not advance the trajectory.
     mode.follower.on_update.assert_called_once_with(0.0)
 
@@ -232,10 +191,10 @@ def test_shutdown_exports_partial_map_and_cleanup_is_idempotent(mode):
     data = json.loads(open(mode.params.output_path).read())
     assert data["search_complete"] is False
     assert data["reason"] == "search interrupted before completion"
-    assert mode.node.destroy_subscription.call_count == 2
+    assert not mode.perception.running
 
 
-def test_real_ros_context_shutdown_saves_map(monkeypatch, tmp_path):
+def test_real_ros_context_shutdown_saves_map(monkeypatch, tmp_path, fake_perception):
     import rclpy
     from rclpy.context import Context
 
@@ -258,3 +217,15 @@ def test_real_ros_context_shutdown_saves_map(monkeypatch, tmp_path):
         node.destroy_node()
         if context.ok():
             context.shutdown()
+
+
+@pytest.mark.parametrize("state", ["stale", "failed"])
+def test_lost_perception_ends_search_without_another_flight_update(mode, state):
+    feed_camera(mode)
+    mode.on_update(0.1)
+    mode.follower.on_update = Mock()
+    mode.perception.status = PerceptionStatus(state, "Camera or detector unavailable")
+    mode.on_update(0.1)
+    assert mode.check_status() == "failed"
+    assert "Camera or detector unavailable" in mode._reason
+    mode.follower.on_update.assert_not_called()

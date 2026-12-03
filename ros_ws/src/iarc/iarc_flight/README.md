@@ -139,8 +139,23 @@ default `true`, a missing clock prevents the survey from starting.
 
 ### Search and trajectory ownership
 
-`SearchMode` owns the remaining high-level waypoint queue, the camera pipeline,
-and the mine map. `tracking.TrajectoryFollower` handles asynchronous trajectory
+`SearchMode` coordinates flight execution and RTK stopping. The other responsibilities
+are split into standalone components:
+
+- `planning.py`: `plan_path()` is the replaceable high-level policy. Its current
+  boustrophedon is a placeholder. It receives altitude, world origin and the
+  current `MineMap`, and returns local-NED `Keyframe` targets. `SearchPlanner`
+  owns the remaining queue, deferred replacements and automatic return home.
+- `perception.py`: camera/telemetry subscriptions, timestamp matching, image
+  freshness, detector execution, and bounded delivery of results to the map.
+- `minemap.py`: detection/frame data, cached ground projection, incremental
+  map updates, observation association and atomic JSON export.
+
+Keep a new planning algorithm in `planning.py`; it need not import ROS or edit
+camera or controller code. `SearchMode.replace_path()` remains the interface
+for replacing remaining targets during flight.
+
+`tracking.TrajectoryFollower` handles asynchronous trajectory
 generation, controller execution, setpoint publication and tracking metrics.
 The original `TrackMode` delegates to the same follower and continues to accept
 its existing trajectory/controller configuration. Neither mode needs to nest
@@ -161,8 +176,8 @@ the mode also requires position error <0.3 m and speed <0.2 m/s before advancing
 While a plan is computed the follower streams a hold setpoint. Planning failures,
 a 30-second planning timeout, and failure to settle within 10 seconds trigger
 the mission's `failed -> land` transition. No calibrated camera frames within
-10 seconds of mode entry also triggers that transition. Losing imagery after
-startup does not stop flight; frame counts in the result must be checked.
+10 seconds of mode entry also triggers that transition. Losing synchronized imagery or pose after startup also triggers `failed -> land`.
+RTK/service stopping retains priority over all perception work.
 
 The default path assumes PX4's local NED origin is at Gazebo world ENU (0, 0, 0).
 The field is defined in ENU, then converted to NED: north=world Y, east=world X,
@@ -202,29 +217,58 @@ therefore accepts real camera frames and returns no detections. It does not
 read simulator mine positions. **The saved map will be empty until an actual
 detector is supplied; an empty map does not mean the field is mine-free.**
 
-The mode subscribes to vehicle-relative `camera` and `camera_info` with sensor
-QoS on entry and releases both on exit. A single worker handles detection,
-retaining at most one pending/latest frame while one frame is being processed.
-Slow detection drops intermediate frames instead of blocking the flight loop.
-Replace `PlaceholderDetector.detect(image, context)` with image processing that
-returns `PixelDetection(u, v, confidence)` objects in the input image's pixel
-coordinates. Give a real detector its own `name` and set `available=True` so the
-export correctly identifies the backend. The context contains intrinsics,
-dimensions, image timestamp, and a snapshot of the latest PX4 position and attitude.
+`Perception.start()` subscribes to vehicle-relative `camera`, `camera_info`,
+PX4 `vehicle_local_position_v1`, and `vehicle_attitude`. In simulation it also
+subscribes to `/clock` and PX4 DDS `timesync_status`. `update()` polls detection
+and asks the map to fuse a bounded batch; `status` reports `waiting`, `ready`,
+`stale`, `failed`, or `stopped`. `stop()` releases subscriptions and terminates
+the detector process. The supervisor decides when a health problem ends flight.
 
-The projection helper intersects optical rays with the flat local-NED ground
-plane (default z=0). It includes body attitude and the downward camera's 0.1 m
-upward body offset. Invalid/out-of-frame detections and rays pointing away from
-the ground are rejected. Exact exposure/telemetry synchronization, distortion
-correction for real cameras, and arbitrary mounting rotations remain future
-work; latest telemetry is only an approximation. Pixel centres are assumed to
-refer to the ground plane rather than the top surface of the replica.
+Images are matched to bracketing position/attitude samples at their exposure
+stamp. Position is interpolated linearly and attitude uses shortest-arc SLERP;
+there is no extrapolation or latest-pose fallback. Pose history is bounded to
+2 seconds and 512 samples per stream, with a maximum interpolation gap of 0.2 s.
+PX4 DDS translates both `timestamp` and `timestamp_sample` to agent time. In
+Gazebo, perception adds the DDS `estimated_offset` back to `timestamp_sample`
+to recover simulation time. It requires fresh DDS time-sync data and rejects
+samples inconsistent with `/clock`; large offset changes clear pose history.
+On hardware (`use_sim_clock: false`), image stamps, ROS time and DDS-adjusted
+PX4 stamps must share the companion's epoch. Configure/synchronize the camera
+clock accordingly. Receipt time is never substituted for an unknown sample time.
+
+A single killable worker process owns the detector, with one in-flight image
+and one latest waiting image. Intermediate images are dropped, results are
+capped at 256 detections, and a detector taking over 5 wall seconds is terminated
+and reported as failed. Detector exceptions/process exits are also reported.
+Stopping never waits indefinitely for detector work. Supply a module-level,
+spawn-picklable detector factory to `Perception(..., detector_factory=...)`;
+the model is initialized inside its worker process. Implement
+`detect(image, context)` to return `minemap.PixelDetection(u, v, confidence)`
+objects, and define `name` and `available=True` on the factory/class.
+
+`camera_timeout` (10 wall seconds) bounds startup and the age of the last usable
+synchronized frame. `pose_timeout` (2 wall seconds) detects stopped pose streams.
+These are wall-time liveness checks even when Gazebo runs slowly; adjust them
+for intentionally slow/paused simulations. A PX4 position-frame reset is a
+failure because existing mine positions can no longer be merged safely.
+
+`MineMap.start_frame()` prepares camera intrinsics, body rotation and camera
+position once per detected frame. `MineMap.update()` projects and associates
+at most 32 detections per call with a 2 ms soft time budget. It finishes the
+current result before another detection is submitted. Projection uses the
+flat local-NED ground plane, including the downward camera's 0.1 m upward body
+offset. Invalid pixels/scores and rays pointing away from the ground are rejected.
+Use rectified images: nonzero distortion coefficients are rejected until a
+rectification stage is supplied. Arbitrary mounting rotations and uneven terrain
+remain unsupported. Pixel centres are assumed to lie on the ground plane.
 
 The in-memory map associates each observation with the nearest estimate within
 0.1 m by horizontal distance. Repeated observations update arithmetic mean
 position/confidence, observation count, and first/last image timestamps.
 Confidence is a detector score average, not a calibrated probability. This
 simple association is a starting point rather than a complete tracking system.
+A TODO in `MineMap` reserves tentative/confirmed mines and uncertainty-aware
+association; those changes are deliberately deferred.
 
 On mode exit (completion, failure, or manager shutdown), an atomic JSON snapshot
 is saved to `/tmp/iarc/<vehicle_name>/mine_map.json`. Set `output_path` in the
@@ -232,13 +276,13 @@ search mission params to override it. Each run replaces that file. Export errors
 are logged and do not interrupt landing. The JSON contains:
 
 - `frame: local_ned`, vehicle name and `world_origin_enu`.
-- `detector`, `detection_available`, received/processed frame and error counts.
+- `detector`, `detection_available`, received/processed/dropped frame, truncated-result and error counts.
 - `search_complete`, exit reason and completed leg count (normally 15).
 - `mines`: IDs, NED positions, confidence, observation count, and first/last timestamps.
 
 `search_complete` means the planned flight and return finished, not that mine
 detection was available. A frame still being processed at exit may be omitted;
-the controller never waits for an unfinished detector task during landing.
+the detector is terminated and unfinished map fusion is discarded during landing.
 Settings for speed/acceleration, controller, projection mount/ground plane,
 association radius, output, camera topics and timeouts are `SearchParams` fields.
 

@@ -3,7 +3,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
-from iarc_flight.search import FIELD_X, FIELD_Y, enu_to_ned, survey_path
+from iarc_flight.planning import FIELD_X, FIELD_Y, enu_to_ned, plan_path
 
 
 def test_full_field_coverage_with_real_camera_geometry():
@@ -15,7 +15,7 @@ def test_full_field_coverage_with_real_camera_geometry():
     # Conservative 3 m ground height, ignoring the extra 0.1 m camera mount height.
     half_x = 3 * math.tan(horizontal / 2)
     half_y = half_x * height / width
-    path = survey_path()
+    path = plan_path()
     assert len(path) == 14
     assert all(k.z == -3 and k.yaw == 0 for k in path)
     for east in np.linspace(*FIELD_X, 80):
@@ -32,6 +32,25 @@ def test_full_field_coverage_with_real_camera_geometry():
 
 def test_coordinate_conversion_and_nonzero_origin():
     np.testing.assert_allclose(enu_to_ned((2, 3, 4), (1, 1, 1)), [2, 1, -3])
-    path = survey_path(4, (2, 3, 1))
+    path = plan_path(4, (2, 3, 1))
     assert path[0].x == 4  # World north=7, origin north=3.
     assert path[0].z == -4
+
+
+def test_policy_can_be_replaced_without_modifying_the_flight_mode(monkeypatch):
+    from iarc_flight import planning
+    from iarc_flight.trajectories.min_snap import Keyframe
+
+    target = Keyframe(x=10, y=2, z=-3, yaw=0)
+    observations = object()
+    monkeypatch.setattr(
+        planning,
+        "plan_path",
+        lambda altitude, origin, mine_map: [target] if mine_map is observations else [],
+    )
+    planner = planning.SearchPlanner(mine_map=observations)
+    planner.set_home([0, 0, -3])
+    assert planner.next_target([0, 0, -3]) == target
+    assert planner.next_target([10, 2, -3]) == planner.home
+    assert planner.next_target([0, 0, -3]) is None
+    assert planner.complete

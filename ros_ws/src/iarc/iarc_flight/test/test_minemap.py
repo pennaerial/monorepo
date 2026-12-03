@@ -4,13 +4,13 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from iarc_flight.mapping import (
+from iarc_flight.minemap import (
     FrameContext,
     MineMap,
     PixelDetection,
-    PlaceholderDetector,
     project_detection,
 )
+from iarc_flight.perception import PlaceholderDetector
 
 
 @pytest.fixture
@@ -75,3 +75,25 @@ def test_placeholder_does_not_invent_mines(frame, tmp_path):
     data = json.loads(path.read_text())
     assert data["mines"] == []
     assert data["detection_available"] is False
+
+
+def test_frame_projection_is_cached_and_fusion_is_incremental(frame, monkeypatch):
+    from iarc_flight import minemap
+
+    original = minemap.FrameProjector
+    builds = []
+
+    def projector(*args):
+        builds.append(args)
+        return original(*args)
+
+    monkeypatch.setattr(minemap, "FrameProjector", projector)
+    mine_map = MineMap()
+    mine_map.start_frame(frame, [PixelDetection(100, 100, 1)] * 10)
+    assert mine_map.update(max_detections=3, time_budget=1) == 3
+    assert mine_map.pending
+    assert mine_map.mines[0].observations == 3
+    mine_map.update(max_detections=10, time_budget=1)
+    assert len(builds) == 1
+    assert not mine_map.pending
+    assert mine_map.mines[0].observations == 10

@@ -10,13 +10,14 @@ from iarc_flight import tracking
 from iarc_flight.modes.search_mode import SearchMode, SearchParams
 from iarc_flight.modes.stop_mode import StopMode, StopParams
 from iarc_flight.modes.track_mode import TrackMode, TrackParams
+from iarc_flight.perception import PerceptionStatus
 from iarc_flight.runtime.gps import RTK_FIXED
 from iarc_flight.runtime.stop import StopPlanner
 from iarc_flight.trajectories.min_snap import Keyframe, MinSnapConfig
 
 
 @pytest.fixture
-def mission(monkeypatch):
+def mission(monkeypatch, fake_perception):
     executor = Mock()
     executor.submit.side_effect = lambda *args: Future()
     monkeypatch.setattr(tracking, "planner", lambda: executor)
@@ -184,7 +185,7 @@ def test_search_service_stop_overrides_startup_planning_and_tracking(mission, tm
     mode.on_enter()
     try:
         if phase != "waiting":
-            mode._camera_seen = True
+            mode.perception.status = PerceptionStatus("ready", "Synchronized frames available")
             vehicle.local_position.vx = 0
         mode.on_update(0.1)
         if phase == "tracking":
@@ -223,12 +224,12 @@ def test_search_rtk_stop_preempts_missing_camera_and_clock(mission, tmp_path, fa
             node.get_clock.return_value.now.return_value.nanoseconds = 2_100_000_000
             mode.rtk.check()
         assert mode.check_status() == "stop"
-        mode._process_images = Mock(side_effect=AssertionError("Camera work delayed braking"))
+        mode.perception.update = Mock(side_effect=AssertionError("Camera work delayed braking"))
         mode.on_update(0.1)
         assert mode.check_status() == "stop"
         assert 0 < vehicle.publish_trajectory_setpoint.call_args.args[1][0] < 2
         assert mode.stop_planner.controller.problem.status == "optimal"
-        mode._process_images = Mock()  # Exit may collect an already completed frame.
+        mode.perception.update.assert_not_called()
     finally:
         mode.on_exit()
     assert not mode.rtk.watching
