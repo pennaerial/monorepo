@@ -44,7 +44,7 @@ pub struct AgentServer {
     port: u16,
     system: sysinfo::System,
     server: WebSocketServerHandle,
-    context: Arc<Context>,
+    _context: Arc<Context>,
     state_channel: RosChannel<AgentState>,
     state_timer: Timer,
     discovery_heartbeat_timer: Timer,
@@ -73,23 +73,22 @@ impl AgentServer {
         let system = sysinfo::System::new()?;
 
         // run discovery heartbeat ping every 1 second
-        let discovery_heartbeat_timer = Timer::new(Duration::from_millis(1000));
-        // Bind locally; port 0 lets the OS choose a source port.
+        let discovery_heartbeat_timer = Timer::new(Duration::from_secs(2));
+        // Bind locally; bind to any available port bc we are not listening.
         let heartbeat_socket = UdpSocket::bind("0.0.0.0:0").await?;
         heartbeat_socket.set_multicast_ttl_v4(1)?;  // keeps multicast within local network only
-        heartbeat_socket.connect("239.255.42.99:5000").await?;
+        heartbeat_socket.connect("239.255.42.99:18766").await?;
 
         // create channels and services
         let state_channel = RosChannel::<AgentState>::new(&context, &format!("/agent_{namespace_id}/state"))?;
         let state_timer = Timer::new(Duration::from_millis(500));
-
 
         Ok(Self {
             namespace_id,
             port,
             system,
             server,
-            context,
+            _context: context,
             state_channel,
             state_timer,
             discovery_heartbeat_timer,
@@ -132,7 +131,6 @@ impl AgentServer {
                         tracing::error!(error = %e, "Failed to send heartbeat packet");
                     }
                 },
-                // other branches go down here
             }
         }
     }
@@ -154,16 +152,13 @@ impl AgentServer {
             soc_temperature_valid: temperature.is_some(),
             soc_temperature_celsius: temperature.unwrap_or(0.0),
 
-            // TODO
+            // TODO: invalidate when on dev machine, use vgencmd on pi hardware
             undervoltage_status_valid: true,
             undervoltage_since_boot: false,
             undervoltage_active: false
         };
         self.state_channel.publish(msg)?;
-        // tracing::debug!(
-        //     namespace_id = self.namespace_id,
-        //     "Published agent state"
-        // );
+        // tracing::debug!(namespace_id = self.namespace_id, "Published agent state");
         Ok(())
     }
 
@@ -172,12 +167,7 @@ impl AgentServer {
         let port = self.port.to_be_bytes();
         let heartbeat_msg = [b'P', b'A', self.namespace_id, port[0], port[1]];
         self.heartbeat_socket.send(&heartbeat_msg).await?;
-        // tracing::debug!(
-        //     namespace_id = self.namespace_id,
-        //     websocket_port = self.port,
-        //     bytes_sent,
-        //     "Sent discovery heartbeat"
-        // );
+        // tracing::debug!(namespace_id = self.namespace_id, websocket_port = self.port, bytes_sent, "Sent discovery heartbeat");
         Ok(())
     }
 

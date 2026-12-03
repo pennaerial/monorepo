@@ -3,26 +3,47 @@ mod hooks;
 use gcs::ros::{self, NodeHandle};
 mod routes;
 mod views;
+mod discovery;
 
 use dioxus::prelude::*;
 use dioxus::{logger, logger::tracing};
 
 use ros_interfaces::rcl_interfaces::msg::Log;
 use routes::Route;
+use tokio::sync::watch;
 
 use crate::hooks::use_subscription;
 use crate::ros::RosNode;
+use crate::discovery::run_discovery_task;
 
 const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
 
 fn main() {
-    logger::init(tracing::Level::DEBUG).expect("Failed to initialize logger");
+    logger::init(tracing::Level::INFO).expect("Failed to initialize logger");
     info!("Starting PennAiR ground control station");
     dioxus::launch(App);
 }
 
 #[component]
 fn App() -> Element {
+
+    // start the background discovery task
+    let shutdown_tx = use_hook(|| {
+        let (tx, rx) = watch::channel(false);
+
+        tokio::spawn(async move {
+            if let Err(e) = run_discovery_task(rx).await {
+                tracing::error!(%e, "Discovery Task Failed");
+            }
+        });
+        tx
+    });
+
+    let tx_on_drop = shutdown_tx.clone();
+    use_drop(move || {
+        let _ = tx_on_drop.send(true);
+    });
+
     use_context_provider(|| components::SidebarContext {
         expanded: Signal::new(false), // sidebar is closed by default at launch
     });
