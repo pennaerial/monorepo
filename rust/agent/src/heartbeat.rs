@@ -1,4 +1,3 @@
-
 pub type NamespaceId = u8;
 
 #[derive(Copy, Clone, Debug)]
@@ -13,7 +12,6 @@ impl AgentHeartbeat {
         let port = self.port.to_be_bytes();
         [b'P', b'A', self.namespace_id, port[0], port[1]]
     }
-
 
     #[allow(dead_code)] // used in gcs for discovery
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {

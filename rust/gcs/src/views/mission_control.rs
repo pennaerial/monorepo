@@ -45,7 +45,7 @@ pub fn MissionControl() -> Element {
                         oninput: move |event| match event.value().as_str() {
                             "standalone" => control_mode.set(MissionControlMode::Standalone),
                             "fleet" => control_mode.set(MissionControlMode::Fleet),
-                            _ => ()
+                            _ => {}
                         },
                         option { value: "standalone", "Standalone" }
                         option { value: "fleet", "Fleet" }
@@ -67,9 +67,13 @@ pub fn MissionControl() -> Element {
                 }
 
                 // change view based on standalone vs fleet
-    match control_mode() {
-                    MissionControlMode::Standalone => rsx! { StandaloneControl {} },
-                    MissionControlMode::Fleet => rsx! { FleetControl {} },
+                match control_mode() {
+                    MissionControlMode::Standalone => rsx! {
+                        StandaloneControl {}
+                    },
+                    MissionControlMode::Fleet => rsx! {
+                        FleetControl {}
+                    },
                 }
 
             }
@@ -94,18 +98,30 @@ fn StandaloneControl() -> Element {
                 onclick: move |_| {
                     let node = node.clone();
                     async move {
-                        let request = std_srvs::srv::Trigger_Request { structure_needs_at_least_one_member: 0 };
+                        let request = std_srvs::srv::Trigger_Request {
+                            structure_needs_at_least_one_member: 0,
+                        };
                         let result = node
-                            .call_service::<std_srvs::srv::Trigger>(
+                            .call_service::<
+                                std_srvs::srv::Trigger,
+                            >(
                                 &format!("/{DRONE_ONE}/mode_manager/start_mission"),
                                 &request,
                                 SERVICE_TIMEOUT,
                             )
                             .await;
-                        trigger_result.set(match result {
-                            Ok(response) => format!("/{DRONE_ONE}/mode_manager/start_mission: launch success = {}", response.success),
-                            Err(e) => format!("/{DRONE_ONE}/mode_manager/start_mission: {e}"),
-                        });
+                        trigger_result
+                            .set(
+                                match result {
+                                    Ok(response) => {
+                                        format!(
+                                            "/{DRONE_ONE}/mode_manager/start_mission: launch success = {}",
+                                            response.success,
+                                        )
+                                    }
+                                    Err(e) => format!("/{DRONE_ONE}/mode_manager/start_mission: {e}"),
+                                },
+                            );
                     }
                 },
             }
@@ -115,26 +131,36 @@ fn StandaloneControl() -> Element {
                 onclick: move |_| {
                     let node = failsafe_node.clone();
                     async move {
-                        let request = std_srvs::srv::Trigger_Request { structure_needs_at_least_one_member: 0 };
+                        let request = std_srvs::srv::Trigger_Request {
+                            structure_needs_at_least_one_member: 0,
+                        };
                         let result = node
-                            .call_service::<std_srvs::srv::Trigger>(
+                            .call_service::<
+                                std_srvs::srv::Trigger,
+                            >(
                                 &format!("/{DRONE_ONE}/mode_manager/failsafe"),
                                 &request,
                                 SERVICE_TIMEOUT,
                             )
                             .await;
-                        trigger_result.set(match result {
-                            Ok(response) => format!("/{DRONE_ONE}/mode_manager/failsafe: launch success = {}", response.success),
-                            Err(e) => format!("/{DRONE_ONE}/mode_manager/failsafe: {e}"),
-                        });
+                        trigger_result
+                            .set(
+                                match result {
+                                    Ok(response) => {
+                                        format!(
+                                            "/{DRONE_ONE}/mode_manager/failsafe: launch success = {}",
+                                            response.success,
+                                        )
+                                    }
+                                    Err(e) => format!("/{DRONE_ONE}/mode_manager/failsafe: {e}"),
+                                },
+                            );
                     }
                 },
             }
 
             if !trigger_result.read().is_empty() {
-                p { class: "mb-3 break-words text-sm text-slate-600",
-                    "{trigger_result}"
-                }
+                p { class: "mb-3 break-words text-sm text-slate-600", "{trigger_result}" }
             }
         }
 
@@ -173,21 +199,19 @@ fn FleetControl() -> Element {
                                 };
 
                                 let result = node
-                                    .call_service::<std_srvs::srv::Trigger>(
-                                        &service,
-                                        &request,
-                                        SERVICE_TIMEOUT,
-                                    )
+                                    .call_service::<
+                                        std_srvs::srv::Trigger,
+                                    >(&service, &request, SERVICE_TIMEOUT)
                                     .await;
 
                                 match result {
-                                    Ok(response) => format!("{id}: launch success = {}", response.success),
+                                    Ok(response) => {
+                                        format!("{id}: launch success = {}", response.success)
+                                    }
                                     Err(error) => format!("{id}: {error}"),
                                 }
                             })
                             .collect();
-
-                        // wait for all services to finish concurrently
                         let results = futures_util::future::join_all(calls).await;
                         trigger_result.set(results.join("\n"));
                     }
@@ -198,7 +222,6 @@ fn FleetControl() -> Element {
                 p { class: "whitespace-pre-line", "{trigger_result}" }
             }
         }
-
 
         section { class: "mt-8",
             h2 { class: "mb-3 text-lg font-semibold", "Log Panel" }
