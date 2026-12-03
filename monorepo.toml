@@ -86,6 +86,7 @@ python_packages = [
 
 # Pis build the source pushed by `pennair push`, so prod needs build tools too.
 [groups.prod]
+repositories = ["zenoh"]
 packages = [
     "build-essential",
     "cmake",
@@ -99,6 +100,9 @@ packages = [
     "dnsmasq",  # DHCP for a laptop on eth0
     "iw",  # mesh
     "batctl",  # mesh
+    # shares /uav_<n>/shared/ topics between drones.
+    # Pinned because peers on different zenoh versions may not connect.
+    "zenoh-bridge-ros2dds=1.9.0",
 ]
 python_packages = [
     "pymavlink",  # uav ulog streaming
@@ -183,3 +187,21 @@ key_url = "https://raw.githubusercontent.com/ros/rosdistro/master/ros.key"
 architectures = ["amd64", "arm64"]
 uri = "http://packages.ros.org/ros2/ubuntu"
 suites = ["noble"]
+
+
+###################################
+#   ZENOH APT CONFIGURATION
+###################################
+
+# Eclipse's repo for zenoh-bridge-ros2dds. It's flat, so it has no components.
+[apt.repositories.zenoh]
+managed_source_file = "pennair-zenoh.sources"
+prod_snapshot = ""  # no snapshots; the package version is pinned in groups.prod instead
+os = "ubuntu"
+signed_by = "/usr/share/keyrings/zenoh-public-key.gpg"
+key_url = "https://download.eclipse.org/zenoh/debian-repo/zenoh-public-key"
+
+[[apt.repositories.zenoh.sources]]
+architectures = ["amd64", "arm64"]
+uri = "https://download.eclipse.org/zenoh/debian-repo/"
+suites = ["/"]

@@ -64,9 +64,10 @@ def launch_setup(context) -> list[Action]:
     except KeyError:
         raise LaunchError(f"Airframe: {config[Args.AIRFRAME]} is not valid. Use --show-args to see list of valid airframes")  # fmt: skip
 
-    ns_id = int(config[Args.NS_ID])
-    vehicle_ns = f"uav_{ns_id}"
     pi = pi_id()  # 6 on air-06, None off a Pi
+    # uav_6 on air-06 unless ns_id is given
+    ns_id = int(config[Args.NS_ID]) if config[Args.NS_ID] else (pi if pi is not None else 0)
+    vehicle_ns = f"uav_{ns_id}"
 
     enable_ulog = is_truthy(config[Args.ENABLE_ULOG])
     enable_mavproxy = is_truthy(config[Args.MAVPROXY])
@@ -205,8 +206,8 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 Args.NS_ID,
-                default_value="0",
-                description="Integer namespace id for the vehicle. An id of 0 makes the namespace uav_0. Correponds to the ROS node namespace and PX4 UXRCE namespace",
+                default_value="",
+                description="Integer namespace id for the vehicle. An id of 6 makes the namespace uav_6. Defaults to the Pi's number (6 on air-06), or 0 off a Pi. Must match UXRCE_DDS_NS_IDX on the PX4.",
             ),
             DeclareLaunchArgument(
                 Args.AIRFRAME,

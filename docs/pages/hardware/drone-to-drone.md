@@ -1,7 +1,8 @@
 # Drone-to-drone topics
 
-Each drone has its own namespace (`uav_0`, `uav_1`, ...), set by `UXRCE_DDS_NS_IDX` on
-the Pixhawk and `ns_id` at launch.
+Each drone's namespace is its Pi's number: `air-06` is `uav_6`. Set
+`UXRCE_DDS_NS_IDX` on its Pixhawk to the same number, so PX4's topics are under
+`/uav_6/fmu/`. `ns_id:=` at launch overrides the namespace.
 
 On a Pi, `uav_hardware.launch.py` also puts the drone in its own ROS domain, taken from
 the hostname (`air-06` is domain 6), and starts `zenoh-bridge-ros2dds`.
@@ -10,9 +11,9 @@ Topics under `/uav_<n>/shared/` reach the laptop and the other drones. Everythin
 stays on the drone.
 
 ```python
-# in a node running in the uav_1 namespace
-self.create_publisher(DroneState, "shared/state", qos)       # /uav_1/shared/state
-self.create_subscription(DroneState, "/uav_0/shared/state", callback, qos)
+# in a node running in the uav_6 namespace
+self.create_publisher(DroneState, "shared/state", qos)       # /uav_6/shared/state
+self.create_subscription(DroneState, "/uav_4/shared/state", callback, qos)
 ```
 
 Use best-effort QoS with depth 1 for state that is sent often, and reliable for
@@ -24,7 +25,7 @@ Service calls don't pass through the bridge. Join the drone's domain instead
 (6 for `air-06`):
 
 ```bash
-ROS_DOMAIN_ID=6 ros2 service call /uav_1/mode_manager/start_mission std_srvs/srv/Trigger
+ROS_DOMAIN_ID=6 ros2 service call /uav_6/mode_manager/start_mission std_srvs/srv/Trigger
 ```
 
 ## Shells on the Pi
@@ -34,6 +35,20 @@ ROS_DOMAIN_ID=6 ros2 service call /uav_1/mode_manager/start_mission std_srvs/srv
 ```bash
 export ROS_DOMAIN_ID=$((10#$(hostname | cut -d- -f2)))
 ```
+
+## Installing the bridge
+
+`zenoh-bridge-ros2dds` comes from Eclipse's apt repo, which `monorepo.toml` lists for
+prod. `pennair push` checks for it, and a Pi that doesn't have it yet gets the repo, its
+key and the package with:
+
+```bash
+pennair deps sync --prod --host penn@air-06.local
+```
+
+A laptop needs the same version (`zenoh-bridge-ros2dds=1.9.0`), or the bridges may not
+connect. Install it from the same repo, using the URL and key listed under
+`[apt.repositories.zenoh]` in `monorepo.toml`.
 
 ## Options
 
@@ -47,5 +62,5 @@ Over Ethernet to any drone:
 
 ```bash
 zenoh-bridge-ros2dds -c ros_ws/src/common/uav/config/zenoh_bridge.json5 -e tcp/192.168.50.6:7447
-ros2 topic echo /uav_1/shared/state
+ros2 topic echo /uav_6/shared/state
 ```
