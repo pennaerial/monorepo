@@ -15,8 +15,7 @@ pub fn SideBar() -> Element {
     let mut expanded = use_context::<SidebarContext>().expanded;
 
     rsx! {
-        aside {
-            class: if expanded() { "sidebar" } else { "sidebar w-16! px-2.5!" },
+        aside { class: if expanded() { "sidebar" } else { "sidebar w-16! px-2.5!" },
 
             // sidebar header
             div { class: "flex items-center justify-between",
@@ -40,12 +39,7 @@ pub fn SideBar() -> Element {
             }
 
             // version label
-            p {
-                class: if expanded() {
-                    "text-left text-xs leading-4 text-[#64748b]"
-                } else {
-                    "text-center text-xs leading-4 text-[#64748b]"
-                },
+            p { class: if expanded() { "text-left text-xs leading-4 text-[#64748b]" } else { "text-center text-xs leading-4 text-[#64748b]" },
                 {concat!("v", env!("CARGO_PKG_VERSION"))}
             }
 
@@ -74,7 +68,10 @@ pub fn SideBar() -> Element {
 #[component]
 fn SidebarItem(to: Route, label: String, icon: Asset, expanded: bool) -> Element {
     rsx! {
-        Link { to, class: "sidebar-link", active_class: "sidebar-link-active",
+        Link {
+            to,
+            class: "sidebar-link",
+            active_class: "sidebar-link-active",
             img {
                 src: icon,
                 width: "18",
