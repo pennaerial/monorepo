@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::marker::PhantomData;
 use tokio::{io, net::UdpSocket, time::Duration};
 use crate::timer::Timer;
+use crate::heartbeat::AgentHeartbeat;
 
 pub struct RosChannel<T> {
     raw_channel: Arc<RawChannel>,
@@ -73,7 +74,7 @@ impl AgentServer {
         let system = sysinfo::System::new()?;
 
         // run discovery heartbeat ping every 1 second
-        let discovery_heartbeat_timer = Timer::new(Duration::from_secs(2));
+        let discovery_heartbeat_timer = Timer::new(Duration::from_secs(1));
         // Bind locally; bind to any available port bc we are not listening.
         let heartbeat_socket = UdpSocket::bind("0.0.0.0:0").await?;
         heartbeat_socket.set_multicast_ttl_v4(1)?;  // keeps multicast within local network only
@@ -163,11 +164,13 @@ impl AgentServer {
     }
 
     async fn send_discovery_heartbeat(&mut self) -> io::Result<()>{
-        // encode heartbeat
-        let port = self.port.to_be_bytes();
-        let heartbeat_msg = [b'P', b'A', self.namespace_id, port[0], port[1]];
-        self.heartbeat_socket.send(&heartbeat_msg).await?;
-        // tracing::debug!(namespace_id = self.namespace_id, websocket_port = self.port, bytes_sent, "Sent discovery heartbeat");
+        let heartbeat_msg = AgentHeartbeat {
+            namespace_id: self.namespace_id,
+            port: self.port,
+        };
+
+        self.heartbeat_socket.send(&heartbeat_msg.to_bytes()).await?;
+        tracing::debug!(?heartbeat_msg, "Sent discovery heartbeat");
         Ok(())
     }
 
