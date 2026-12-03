@@ -23,7 +23,7 @@ jobs:
       all: ${{ steps.filter.outputs.all }}
       ros_ws: ${{ steps.filter.outputs.ros_ws }}
       payload_controller: ${{ steps.filter.outputs.payload_controller }}
-      gcs: ${{ steps.filter.outputs.gcs }}
+      rust: ${{ steps.filter.outputs.rust }}
       docs: ${{ steps.filter.outputs.docs }}
     steps:
       - name: Checkout Repository
@@ -38,8 +38,8 @@ jobs:
               - 'ci/**'
               - '.github/workflows/mergebuild.yml'
               - 'dev_env.sh'
-            gcs:
-              - 'gcs/**'
+            rust:
+              - 'rust/**'
             ros_ws:
               - 'ros_ws/**'
             docs:
@@ -175,10 +175,10 @@ jobs:
     name: Validate Rust Workspace
     needs: detect_changes
     runs-on: ubuntu-latest
-    if: needs.detect_changes.outputs.gcs == 'true' || needs.detect_changes.outputs.all == 'true'
+    if: needs.detect_changes.outputs.rust == 'true' || needs.detect_changes.outputs.all == 'true'
     defaults:
       run:
-        working-directory: gcs
+        working-directory: rust
 
     steps:
       - name: Checkout Repository
@@ -196,6 +196,7 @@ jobs:
         run: cargo binstall dioxus-cli --version '~0.7' --no-confirm
 
       - name: Check Dioxus formatting
+        working-directory: rust/gcs
         run: dx fmt --check
 
       - name: Check Rust formatting
