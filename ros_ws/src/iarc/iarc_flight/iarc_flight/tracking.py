@@ -37,6 +37,7 @@ def planner() -> ProcessPoolExecutor:
 
 
 def _planner_init() -> None:
+    """Preload optimization imports and tie the worker's lifetime to its parent."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ignore Ctrl-C in the worker,
     # The node's pid as the node recorded it: os.getppid() here could already be init's if the
     # node died while this worker was still starting up
@@ -44,6 +45,7 @@ def _planner_init() -> None:
     parent = parent.pid if parent is not None else os.getppid()
 
     def exit_with_parent() -> None:
+        """Exit the worker if the mission process disappears."""
         while os.getppid() == parent:
             time.sleep(1.0)
         os._exit(0)
@@ -70,6 +72,7 @@ class TrajectoryFollower:
     """Shared asynchronous trajectory planning, tracking and metrics."""
 
     def initialize(self, node: Node, vehicle: UAV, params: TrackParams) -> None:
+        """Build the controller, warm the planner, and initialize tracking metrics."""
         self.node = node
         self.vehicle = vehicle
         self.params = params
@@ -88,6 +91,7 @@ class TrajectoryFollower:
         self.speeds: list[float] = []
 
     def on_update(self, time_delta: float) -> None:
+        """Hold during asynchronous planning, then publish timed controller references."""
         pos = self.vehicle.local_position
         if pos is None:
             self.node.get_logger().warning(
@@ -128,6 +132,7 @@ class TrajectoryFollower:
         )
 
     def log_plan(self) -> None:
+        """Report build time, allocated durations, and planned motion limits."""
         held = time.perf_counter() - self.plan_start
         self.log(
             f"Tracking {self.params.trajectory.type} with {self.params.controller.type}, "
@@ -147,6 +152,7 @@ class TrajectoryFollower:
             )
 
     def on_exit(self) -> None:
+        """Discard pending planning and log tracking error, speed, and controller timing."""
         self.cancel_planning()
         if self.errors:
             e = np.array(self.errors)
@@ -156,10 +162,12 @@ class TrajectoryFollower:
             )
 
     def check_status(self) -> str:
+        """Check nominal trajectory duration; endpoint settling belongs to the caller."""
         done = self.trajectory is not None and self.trajectory.done(self.t)
         return "complete" if done else "continue"
 
     def log(self, message: str) -> None:
+        """Write an informational message with the shared follower prefix."""
         self.node.get_logger().info(f"[TrajectoryFollower] {message}")
 
     def set_trajectory(self, config: TrajectoryConfig) -> None:
@@ -174,6 +182,7 @@ class TrajectoryFollower:
         self.t = 0.0
 
     def cancel_planning(self) -> None:
+        """Cancel queued planning and discard the result of any already-running job."""
         if self.planning is not None:
             self.planning[0].cancel()
             self.planning = None

@@ -19,8 +19,10 @@ MINE_CLEARANCE = 0.3048  # Rules p. 2: one foot around each mine.
 
 
 def segment_distance(point: XY, start: XY, end: XY) -> float:
+    """Measure point-to-segment distance, including degenerate route segments."""
     dx, dy = end[0] - start[0], end[1] - start[1]
     length_sq = dx * dx + dy * dy
+    # Clamp the projection to the segment instead of the infinite line.
     t = (
         0.0
         if length_sq == 0
@@ -45,6 +47,7 @@ class MinefieldConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_path(self):
+        """Require a start-to-finish safe route with room for its walking width."""
         half_width = self.path_width / 2
         if self.safe_path[0][1] != Y_MIN or self.safe_path[-1][1] != Y_MAX:
             raise ValueError("safe_path must connect the start y=5 to the finish y=96.44")
@@ -71,6 +74,7 @@ def generate_layout(config: MinefieldConfig) -> list[tuple[float, float, float]]
     """Return (x, y, yaw) triples, or fail rather than silently underfill a field."""
     rng = random.Random(config.seed)
     placed: list[tuple[float, float, float]] = []
+    # Keep mine edges beyond both the walking corridor and required clearance.
     clearance = config.path_width / 2 + MINE_CLEARANCE + MINE_RADIUS
     for _ in range(config.num_mines):
         for _ in range(10000):
@@ -99,14 +103,16 @@ def generate_layout(config: MinefieldConfig) -> list[tuple[float, float, float]]
 
 class IARCWorldNode(WorldNode):
     def __init__(self):
+        """Load placement settings and log the seed needed to reproduce the field."""
         super().__init__("iarc_world_node")
         self.config = MinefieldConfig.model_validate(self.sim_params.world.config)
         if self.config.seed is None:
             self.config.seed = random.SystemRandom().getrandbits(32)
-        self.get_logger().info(f"Minefield: {self.config.num_mines} mines, seed={self.config.seed}")
+        self.get_logger().debug(f"Minefield: {self.config.num_mines} mines, seed={self.config.seed}")
         self.generated = False
 
     def generate_world(self) -> bool:
+        """Generate and spawn the mine models once per world-node instance."""
         if self.generated:
             self.get_logger().warning(
                 "Minefield already generated; restart Gazebo for a new layout"
@@ -128,10 +134,13 @@ class IARCWorldNode(WorldNode):
             for i, (x, y, yaw) in enumerate(layout)
         ]
         self.generated = self.spawn_entities(entities)
+        if self.generated:
+            self.get_logger().info(f"{len(entities)} mines generated (seed={self.config.seed})")
         return self.generated
 
 
 def main(args=None):
+    """Run the ROS world generator and release the node on shutdown."""
     rclpy.init(args=args)
     node = None
     try:

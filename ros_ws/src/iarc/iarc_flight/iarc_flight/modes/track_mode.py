@@ -33,6 +33,7 @@ class TrackMode(Mode[UAV, TrackParams]):
     transition_labels = ("complete", "stop")
 
     def initialize(self, node: Node, vehicle: UAV, params: TrackParams) -> None:
+        """Prepare shared trajectory tracking and the configured stop monitors."""
         self.node = node
         self.vehicle = vehicle
         # Preserve direct callers that supply the original shared parameter model.
@@ -48,6 +49,7 @@ class TrackMode(Mode[UAV, TrackParams]):
         )
 
     def on_enter(self) -> None:
+        """Connect the mission's braking solver and arm service/RTK stop sources."""
         if self.trigger is not None:
             self.stop_planner = StopPlanner.existing(self.node)
             if self.stop_planner is None:
@@ -58,9 +60,11 @@ class TrackMode(Mode[UAV, TrackParams]):
 
     @property
     def stopping(self) -> bool:
+        """Report whether an armed stop source has fired."""
         return self.trigger is not None and self.trigger.fired is not None
 
     def on_update(self, time_delta: float) -> None:
+        """Publish braking references after a trigger; otherwise run the follower."""
         pos = self.vehicle.local_position
         if pos is None:
             self.node.get_logger().warning(
@@ -78,10 +82,12 @@ class TrackMode(Mode[UAV, TrackParams]):
         self.step_stop(state)
 
     def step_stop(self, state: np.ndarray) -> None:
+        """Prepare a braking reference for immediate publication if a trigger fires."""
         if self.stop_planner is not None:
             self.stop_planner.step(state)
 
     def on_exit(self) -> None:
+        """Disarm monitoring and finish follower cleanup without resetting braking."""
         if self.trigger is not None:
             self.trigger.disarm()
         if self.rtk is not None:
@@ -89,6 +95,7 @@ class TrackMode(Mode[UAV, TrackParams]):
         self.follower.on_exit()
 
     def check_status(self) -> str:
+        """Return the stop transition before considering trajectory completion."""
         if self.stopping:
             return "stop"
         return self.follower.check_status()

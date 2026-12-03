@@ -60,6 +60,7 @@ class SearchMode(Mode[UAV, SearchParams]):
     transition_labels = ("complete", "failed", "stop")
 
     def initialize(self, node, vehicle: UAV, params: SearchParams) -> None:
+        """Prepare the follower, detector, and RTK/stop helpers at mission load."""
         self.node, self.vehicle, self.params = node, vehicle, params
         self.follower = TrajectoryFollower()
         # A valid initial config; no trajectory is executed until a leg is selected.
@@ -81,6 +82,7 @@ class SearchMode(Mode[UAV, SearchParams]):
         self.node.context.on_shutdown(self.on_exit)
 
     def on_enter(self) -> None:
+        """Reset the survey and map, subscribe to sensors, and arm stop sources."""
         if self.trigger is not None:
             self.stop_planner = StopPlanner.existing(self.node)
             if self.stop_planner is None:
@@ -140,11 +142,13 @@ class SearchMode(Mode[UAV, SearchParams]):
         self._pending_path = validated
 
     def _on_camera_info(self, message: CameraInfo) -> None:
+        """Keep valid camera intrinsics for projecting detections onto the ground."""
         if self._running and message.width > 0 and message.height > 0:
             if np.all(np.isfinite(message.k)) and message.k[0] > 0 and message.k[4] > 0:
                 self._camera_info = message
 
     def _on_clock(self, message: Clock) -> None:
+        """Record monotonic Gazebo time for advancing flight trajectories."""
         if self._running:
             now = message.clock.sec + message.clock.nanosec * 1e-9
             # Ignore delayed clock messages; never count the same interval twice.
@@ -152,6 +156,7 @@ class SearchMode(Mode[UAV, SearchParams]):
                 self._clock_time = now
 
     def _on_image(self, image: Image) -> None:
+        """Pair the latest image with calibration and the current vehicle pose."""
         if not self._running:
             return
         self._frames_received += 1
@@ -174,6 +179,7 @@ class SearchMode(Mode[UAV, SearchParams]):
         self._camera_seen = True
 
     def _process_images(self) -> None:
+        """Fuse finished detections and submit the newest frame when the worker is free."""
         future = self._detection_future
         if future is not None and future.done():
             self._detection_future = None
@@ -195,13 +201,16 @@ class SearchMode(Mode[UAV, SearchParams]):
             self._detection_future = self._executor.submit(self._detect, image, context)
 
     def _detect(self, image, context):
+        """Run detection off the flight loop, retaining the frame's pose snapshot."""
         return context, self.detector.detect(image, context)
 
     def _publish_hold(self) -> None:
+        """Request a stationary, north-facing hold at the stored NED position."""
         if self._hold is not None:
             self.vehicle.publish_trajectory_setpoint(self._hold, np.zeros(3), np.zeros(3), 0.0)
 
     def _fail(self, reason: str) -> None:
+        """Cancel planning, hold position, and report failure for the landing transition."""
         self._status, self._reason = "failed", reason
         self.follower.cancel_planning()
         pos = self.vehicle.local_position
@@ -211,6 +220,7 @@ class SearchMode(Mode[UAV, SearchParams]):
         self._publish_hold()
 
     def _start_leg(self, state) -> None:
+        """Select the next target and request a minimum-snap leg from the stopped drone."""
         if self._pending_path is not None:
             self._queue = deque(self._pending_path)
             self._pending_path = None
@@ -223,6 +233,7 @@ class SearchMode(Mode[UAV, SearchParams]):
                     self._publish_hold()
                     return
                 self._returning = True
+                # Return automatically after the final survey target.
                 self._queue.append(self._home)
             self._target = self._queue.popleft()
             target = np.array([self._target.x, self._target.y, self._target.z])
@@ -244,6 +255,7 @@ class SearchMode(Mode[UAV, SearchParams]):
         )
 
     def on_update(self, time_delta: float) -> None:
+        """Prioritize braking, process imagery, and advance the survey one leg at a time."""
         # RTK/service stopping takes priority over camera, clock and survey holds.
         if self.check_status() == "stop":
             self.follower.cancel_planning()
@@ -313,6 +325,7 @@ class SearchMode(Mode[UAV, SearchParams]):
                 if self._planning_elapsed > self.params.planning_timeout:
                     self._fail("Minimum-snap planning timed out")
             if self.follower.check_status() == "complete":
+                # Elapsed trajectory time alone does not confirm the drone has arrived.
                 target = np.array([self._target.x, self._target.y, self._target.z])
                 if (
                     np.linalg.norm(state[:3] - target) < self.params.position_tolerance
@@ -334,11 +347,13 @@ class SearchMode(Mode[UAV, SearchParams]):
             self._fail(f"Trajectory execution failed: {exc}")
 
     def check_status(self) -> str:
+        """Expose mission status, giving RTK/service stop triggers priority."""
         if self.trigger is not None and self.trigger.fired is not None:
             self._status, self._reason = "stop", f"Search stopped: {self.trigger.fired}"
         return self._status
 
     def on_exit(self) -> None:
+        """Release sensors and workers, then save the complete or interrupted mine map."""
         if not self._running:
             return
         self._running = False

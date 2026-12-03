@@ -22,10 +22,12 @@ def survey_path(altitude: float = 3.0, origin=(0.0, 0.0, 0.0)) -> list[Keyframe]
     footprints across the whole field. No mine ground truth is used here.
     """
     width = FIELD_X[1] - FIELD_X[0]
+    # Centre one scan lane in each of seven equal-width strips.
     lanes = FIELD_X[0] + (np.arange(7) + 0.5) * width / 7
     near, far = FIELD_Y[0] + 2.0, FIELD_Y[1] - 2.0
     targets = []
     for i, east in enumerate(lanes):
+        # Alternate north/south travel while keeping the camera's yaw fixed.
         for north in (near, far) if i % 2 == 0 else (far, near):
             p = enu_to_ned((east, north, origin[2] + altitude), origin)
             targets.append(Keyframe(x=p[0], y=p[1], z=p[2], yaw=0.0, mode="scan"))

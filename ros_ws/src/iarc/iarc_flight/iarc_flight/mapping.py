@@ -37,6 +37,7 @@ class PlaceholderDetector:
 
 
 def body_to_ned(quaternion) -> np.ndarray:
+    """Normalize a wxyz attitude quaternion and return its body-to-NED rotation."""
     q = np.asarray(quaternion, dtype=float)
     if not np.all(np.isfinite(q)) or np.linalg.norm(q) < 1e-9:
         raise ValueError("Invalid body attitude")
@@ -74,6 +75,7 @@ def project_detection(
     except (ValueError, np.linalg.LinAlgError):
         return None
     optical_to_body = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]])
+    # Rotate both the viewing ray and camera offset into the vehicle's local map frame.
     ray = rotation @ optical_to_body @ ray_optical
     camera = np.asarray(context.position) + rotation @ np.asarray(camera_offset_frd)
     if not np.all(np.isfinite(camera)) or not np.all(np.isfinite(ray)) or ray[2] <= 1e-8:
@@ -96,10 +98,12 @@ class MineEstimate:
 
 class MineMap:
     def __init__(self, association_radius: float = 0.1):
+        """Create an empty local map with a horizontal observation-matching radius."""
         self.association_radius = association_radius
         self.mines: list[MineEstimate] = []
 
     def observe(self, point, confidence: float, stamp: float) -> None:
+        """Merge a valid observation into a nearby estimate, or create a new mine ID."""
         point = np.asarray(point, dtype=float)
         if (
             point.shape != (3,)
@@ -113,6 +117,7 @@ class MineMap:
         if distances and min(distances) <= self.association_radius:
             mine = self.mines[int(np.argmin(distances))]
             n = mine.observations
+            # Running means give each observation equal weight.
             mine.position = ((np.asarray(mine.position) * n + point) / (n + 1)).tolist()
             mine.confidence = (mine.confidence * n + confidence) / (n + 1)
             mine.observations += 1
