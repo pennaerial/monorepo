@@ -76,13 +76,28 @@ jobs:
           source "$PENNAIR_MONOREPO_PATH/.aliasrc" # imports the bash testing functions
           cppfmt --check
 
-        # TODO: Add clippy, dx fmt, cargo check. Move build to mergebuild.yml
-      - name: Rust format & build
+      - name: Install cargo-binstall
+        if: ${{ steps.filter.outputs.rust == 'true' }}
+        uses: taiki-e/install-action@cargo-binstall
+
+      - name: Install Dioxus CLI
+        if: ${{ steps.filter.outputs.rust == 'true' }}
+        run: cargo binstall dioxus-cli --version '~0.7' --no-confirm
+
+      - name: Check Dioxus formatting
+        if: ${{ steps.filter.outputs.rust == 'true' }}
+        working-directory: rust/gcs
+        run: dx fmt --check
+
+      - name: Check Rust workspace formatting
+        if: ${{ steps.filter.outputs.rust == 'true' }}
+        working-directory: rust
+        run: cargo fmt --all --check
+
+      - name: Build Rust CLI
         if: ${{ steps.filter.outputs.rust == 'true' }}
         working-directory: rust/cli
-        run: |
-          cargo fmt --check
-          cargo build --locked
+        run: cargo build --locked
 
       - name: Check monorepo.toml
         if: ${{ steps.filter.outputs.rust == 'true' }}
