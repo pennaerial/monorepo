@@ -11,7 +11,7 @@ pub trait RosMessage: Sized + Send + 'static {
     fn deserialize(bytes: &[u8]) -> Result<Self, cdr::Error>;
 }
 
-/// A ROS service type, tying its request and response messages together.
+/// A ROS service type that defines the request and response message types.
 pub trait RosService {
     type Request: RosMessage;
     type Response: RosMessage;
@@ -47,9 +47,7 @@ pub mod agent_msgs {
                 cdr::deserialize(bytes)
             }
         }
-
     }
-
 }
 
 pub mod builtin_interfaces {
@@ -72,9 +70,7 @@ pub mod builtin_interfaces {
                 cdr::deserialize(bytes)
             }
         }
-
     }
-
 }
 
 pub mod example_interfaces {
@@ -123,9 +119,7 @@ pub mod example_interfaces {
                 cdr::deserialize(bytes)
             }
         }
-
     }
-
 }
 
 pub mod geometry_msgs {
@@ -187,9 +181,7 @@ pub mod geometry_msgs {
                 cdr::deserialize(bytes)
             }
         }
-
     }
-
 }
 
 pub mod rcl_interfaces {
@@ -225,9 +217,7 @@ pub mod rcl_interfaces {
                 cdr::deserialize(bytes)
             }
         }
-
     }
-
 }
 
 pub mod std_msgs {
@@ -283,9 +273,7 @@ pub mod std_msgs {
                 cdr::deserialize(bytes)
             }
         }
-
     }
-
 }
 
 pub mod std_srvs {
@@ -334,7 +322,5 @@ pub mod std_srvs {
                 cdr::deserialize(bytes)
             }
         }
-
     }
-
 }

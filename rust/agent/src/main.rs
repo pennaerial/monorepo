@@ -1,8 +1,13 @@
 use server::AgentServer;
-use std::{error::Error, fmt, time::{SystemTime, UNIX_EPOCH}};
+use std::{
+    error::Error,
+    fmt,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tracing::{Event, Subscriber};
 use tracing_subscriber::{
-    EnvFilter, filter::LevelFilter,
+    EnvFilter,
+    filter::LevelFilter,
     fmt::{FmtContext, FormatEvent, FormatFields, format::Writer},
     registry::LookupSpan,
 };
@@ -23,11 +28,17 @@ where
         mut writer: Writer<'_>,
         event: &Event<'_>,
     ) -> fmt::Result {
-        let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| fmt::Error)?;
+        let elapsed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| fmt::Error)?;
         let hours = elapsed.as_secs() / 3600 % 24;
         let minutes = elapsed.as_secs() / 60 % 60;
         let seconds = elapsed.as_secs() % 60;
-        write!(writer, "[{hours:02}:{minutes:02}:{seconds:02}] [{}] ", event.metadata().level())?;
+        write!(
+            writer,
+            "[{hours:02}:{minutes:02}:{seconds:02}] [{}] ",
+            event.metadata().level()
+        )?;
         ctx.field_format().format_fields(writer.by_ref(), event)?;
         writeln!(writer)
     }
