@@ -37,6 +37,7 @@ class Args(StrEnum):
     WORLD = "world"
     MODEL_POSE = "model_pose"
     RUN_MW = "run_mw"
+    RUN_PI_AGENT = "run_pi_agent"
     AUTO_LAUNCH = "auto_launch"
     LAUNCH_SIM = "launch_sim"
     STANDALONE = "standalone"
@@ -122,6 +123,7 @@ def launch_setup(context) -> list[Action]:
     logger.debug(f"Model Pose:          {model_pose}")
     logger.debug(f"Standalone Mode:     {standalone}")
     logger.debug(f"Middleware:          {run_mw}")
+    logger.debug(f"Pi Agent:            {config[Args.RUN_PI_AGENT]}")
     logger.debug(f"Launch Sim:          {launch_sim}")
     logger.debug(f"Headless Mode:       {headless}")
     logger.debug(f"Debug Mode:          {debug}")
@@ -211,6 +213,19 @@ def launch_setup(context) -> list[Action]:
 
     actions.append(mode_manager)
     actions.extend([middleware] if run_mw else [])
+    if is_truthy(config[Args.RUN_PI_AGENT]):
+        agent_binary = Path(require_env("PENNAIR_MONOREPO_PATH")) / "rust/target/debug/agent"
+        actions.append(
+            ExecuteProcess(
+                cmd=[str(agent_binary)],
+                output="screen",
+                name=f"{vehicle_ns}_agent",
+                additional_env={
+                    "AGENT_NS_ID": str(ns_id),
+                    "AGENT_PORT": str(633 + ns_id),
+                },
+            )
+        )
     actions.append(px4_sitl)
     actions.extend([include_sim_launch] if launch_sim else [])
     return actions
@@ -253,6 +268,12 @@ def generate_launch_description():
                 Args.RUN_MW,
                 default_value="false",
                 description="if this or standalone is true, runs the MicroXRCEAgent middleware to bridge ROS to PX4 SITL",
+                choices=["true", "false", "t", "f", "0", "1"],
+            ),
+            DeclareLaunchArgument(
+                Args.RUN_PI_AGENT,
+                default_value="false",
+                description="If true, runs the Rust Pi agent from rust/target/debug/agent.",
                 choices=["true", "false", "t", "f", "0", "1"],
             ),
             DeclareLaunchArgument(
