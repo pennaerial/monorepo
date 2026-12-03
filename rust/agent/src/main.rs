@@ -10,6 +10,7 @@ use std::env;
 
 mod server;
 mod timer;
+mod heartbeat;
 
 struct AgentLogFormat;
 
