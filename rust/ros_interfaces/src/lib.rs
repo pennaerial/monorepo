@@ -19,6 +19,39 @@ pub trait RosService {
     const TYPE_NAME: &'static str;
 }
 
+pub mod agent_msgs {
+
+    pub mod msg {
+        #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+        pub struct AgentState {
+            pub uptime_seconds_valid: bool,
+            pub uptime_seconds: u64,
+            pub cpu_usage_percent: f32,
+            pub ram_total_bytes: u64,
+            pub ram_available_bytes: u64,
+            pub soc_temperature_valid: bool,
+            pub soc_temperature_celsius: f32,
+            pub undervoltage_status_valid: bool,
+            pub undervoltage_active: bool,
+            pub undervoltage_since_boot: bool,
+        }
+
+        impl crate::RosMessage for AgentState {
+            const TYPE_NAME: &'static str = "agent_msgs/msg/AgentState";
+
+            fn serialize(&self) -> Result<Vec<u8>, cdr::Error> {
+                cdr::serialize::<_, _, cdr::CdrLe>(self, cdr::Infinite)
+            }
+
+            fn deserialize(bytes: &[u8]) -> Result<Self, cdr::Error> {
+                cdr::deserialize(bytes)
+            }
+        }
+
+    }
+
+}
+
 pub mod builtin_interfaces {
 
     pub mod msg {
@@ -39,7 +72,9 @@ pub mod builtin_interfaces {
                 cdr::deserialize(bytes)
             }
         }
+
     }
+
 }
 
 pub mod example_interfaces {
@@ -88,7 +123,9 @@ pub mod example_interfaces {
                 cdr::deserialize(bytes)
             }
         }
+
     }
+
 }
 
 pub mod geometry_msgs {
@@ -150,7 +187,9 @@ pub mod geometry_msgs {
                 cdr::deserialize(bytes)
             }
         }
+
     }
+
 }
 
 pub mod rcl_interfaces {
@@ -186,7 +225,9 @@ pub mod rcl_interfaces {
                 cdr::deserialize(bytes)
             }
         }
+
     }
+
 }
 
 pub mod std_msgs {
@@ -242,7 +283,9 @@ pub mod std_msgs {
                 cdr::deserialize(bytes)
             }
         }
+
     }
+
 }
 
 pub mod std_srvs {
@@ -291,5 +334,7 @@ pub mod std_srvs {
                 cdr::deserialize(bytes)
             }
         }
+
     }
+
 }
