@@ -40,3 +40,137 @@ ros2 launch uav uav_sitl.launch.py world:=iarc mission_package:=iarc_flight miss
 `world:=iarc` now automatically starts `sim`'s `iarc_world_node` through the
 existing simulation launch. See [the minefield documentation](../../common/sim/README.md#iarc-mission-10-minefield)
 for dimensions, placement settings, rebuilding, and the current simulation scope.
+
+## Single-drone search mission
+
+The `iarc_search` mission performs takeoff, a full-field survey with
+`iarc_flight.SearchMode`, return to the takeoff position, and landing. Use the
+existing downward-camera X500, from `ros_ws` inside the ROS environment:
+
+```bash
+colcon build --packages-select iarc_flight
+source install/setup.bash
+ros2 launch uav uav_sitl.launch.py airframe:=mono_cam_down world:=iarc \
+  mission_package:=iarc_flight mission:=iarc_search
+```
+
+Start QGroundControl before launching, as with the other missions. Add
+`headless:=true` for a server-only Gazebo run. The PennAiR 5-inch model and the
+common vision package are not changed by this implementation.
+Headless rendering defaults to software; set `LIBGL_ALWAYS_SOFTWARE=0` explicitly
+to use a GPU with working headless/EGL support. Trajectory progress and waypoint
+settling use Gazebo's bridged `/clock`, so slow rendering does not advance the
+target ahead of the simulated aircraft. DDS time synchronization adjusts PX4
+timestamps, so those are not used to advance the trajectory. Camera/worker
+deadlines still use wall time. Set `use_sim_clock: false` for hardware. With the
+default `true`, a missing clock prevents the survey from starting.
+
+### Search and trajectory ownership
+
+`SearchMode` owns the remaining high-level waypoint queue, the camera pipeline,
+and the mine map. `tracking.TrajectoryFollower` handles asynchronous trajectory
+generation, controller execution, setpoint publication and tracking metrics.
+The original `TrackMode` delegates to the same follower and continues to accept
+its existing trajectory/controller configuration. Neither mode needs to nest
+another registered mode or change the common mode manager.
+
+The initial survey is a deterministic boustrophedon with seven equally spaced
+north/south lanes over the existing 91.44 x 24.384 m field. Lane endpoints are
+2 m inside the start and finish edges. At 3 m altitude, the X500 camera's nominal
+footprints overlap across the full rectangle. This is a geometric coverage
+check for a level camera, not a guarantee of recognition or coverage during
+arbitrary attitude changes. The aircraft keeps north yaw, travelling backwards
+on alternating lanes. The final target returns to its measured takeoff XY and
+height before handing control to `LandingMode`.
+
+Each leg is minimum-snap, starts/ends at rest, and uses the existing time
+allocator. Default scan limits are 2 m/s and 1.5 m/s². After a trajectory ends,
+the mode also requires position error <0.3 m and speed <0.2 m/s before advancing.
+While a plan is computed the follower streams a hold setpoint. Planning failures,
+a 30-second planning timeout, and failure to settle within 10 seconds trigger
+the mission's `failed -> land` transition. No calibrated camera frames within
+10 seconds of mode entry also triggers that transition. Losing imagery after
+startup does not stop flight; frame counts in the result must be checked.
+
+The default path assumes PX4's local NED origin is at Gazebo world ENU (0, 0, 0).
+The field is defined in ENU, then converted to NED: north=world Y, east=world X,
+down=-world Z. `world_origin_enu` specifies the world location of the NED origin
+for a different spawn. This is a translation between ENU/NED, not a heading
+rotation based on the initial vehicle yaw. The camera model and projection
+assume the existing `x500_mono_cam_down` mounting geometry.
+
+### Replacing the high-level path
+
+Future planning code running in the mode manager's executor can call:
+
+```python
+from iarc_flight.trajectories.min_snap import Keyframe
+
+search_mode.replace_path([
+    Keyframe(x=30, y=2, z=-3, yaw=0),  # Local NED metres and yaw radians.
+    Keyframe(x=60, y=2, z=-3, yaw=0),
+])
+```
+
+The latest replacement wins. It replaces remaining survey targets only after
+the current leg reaches its endpoint and the aircraft has stopped. The mode
+then plans from the measured position. Passing `[]` ends the survey at the next
+stop and returns home. Return-home is appended automatically. Calls while the
+mode is inactive and non-finite/below-ground targets are rejected. Requests
+arriving during planning wait for that leg to finish too; this API deliberately
+does not brake immediately or splice a trajectory while moving. It is an
+internal Python interface, not a new ROS command topic. Explicit TODOs in the
+mode reserve inter-drone observation exchange and shared-frame registration.
+
+### Camera, detection and map output
+
+There is currently no PFM-1 detector in `pennair_vision`: it contains AprilTag
+detection, example processing and image republishing. `PlaceholderDetector`
+therefore accepts real camera frames and returns no detections. It does not
+read simulator mine positions. **The saved map will be empty until an actual
+detector is supplied; an empty map does not mean the field is mine-free.**
+
+The mode subscribes to vehicle-relative `camera` and `camera_info` with sensor
+QoS on entry and releases both on exit. A single worker handles detection,
+retaining at most one pending/latest frame while one frame is being processed.
+Slow detection drops intermediate frames instead of blocking the flight loop.
+Replace `PlaceholderDetector.detect(image, context)` with image processing that
+returns `PixelDetection(u, v, confidence)` objects in the input image's pixel
+coordinates. Give a real detector its own `name` and set `available=True` so the
+export correctly identifies the backend. The context contains intrinsics,
+dimensions, image timestamp, and a snapshot of the latest PX4 position and attitude.
+
+The projection helper intersects optical rays with the flat local-NED ground
+plane (default z=0). It includes body attitude and the downward camera's 0.1 m
+upward body offset. Invalid/out-of-frame detections and rays pointing away from
+the ground are rejected. Exact exposure/telemetry synchronization, distortion
+correction for real cameras, and arbitrary mounting rotations remain future
+work; latest telemetry is only an approximation. Pixel centres are assumed to
+refer to the ground plane rather than the top surface of the replica.
+
+The in-memory map associates each observation with the nearest estimate within
+0.1 m by horizontal distance. Repeated observations update arithmetic mean
+position/confidence, observation count, and first/last image timestamps.
+Confidence is a detector score average, not a calibrated probability. This
+simple association is a starting point rather than a complete tracking system.
+
+On mode exit (completion, failure, or manager shutdown), an atomic JSON snapshot
+is saved to `/tmp/iarc/<vehicle_name>/mine_map.json`. Set `output_path` in the
+search mission params to override it. Each run replaces that file. Export errors
+are logged and do not interrupt landing. The JSON contains:
+
+- `frame: local_ned`, vehicle name and `world_origin_enu`.
+- `detector`, `detection_available`, received/processed frame and error counts.
+- `search_complete`, exit reason and completed leg count (normally 15).
+- `mines`: IDs, NED positions, confidence, observation count, and first/last timestamps.
+
+`search_complete` means the planned flight and return finished, not that mine
+detection was available. A frame still being processed at exit may be omitted;
+the controller never waits for an unfinished detector task during landing.
+Settings for speed/acceleration, controller, projection mount/ground plane,
+association radius, output, camera topics and timeouts are `SearchParams` fields.
+
+At the default 2 m/s peak speed, seven full-length rest-to-rest sweeps plus the
+return can exceed the competition's ten-minute limit. This mission exercises
+single-drone coverage; faster cruise profiles and sharing the field among four
+drones are future optimizations.

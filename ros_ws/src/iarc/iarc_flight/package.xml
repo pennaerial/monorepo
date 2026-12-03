@@ -8,6 +8,8 @@
   <license>TODO: License declaration</license>
 
   <depend>rclpy</depend>
+  <depend>sensor_msgs</depend>
+  <depend>rosgraph_msgs</depend>
   <depend>px4_msgs</depend>
   <depend>uav</depend>
   <depend>vehicle_common</depend>

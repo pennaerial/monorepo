@@ -1,0 +1,20 @@
+modes:
+  start:
+    mode: uav.VerticalTakeoffMode
+    params:
+      takeoff_height: 3.0
+    transitions:
+      complete: search
+  search:
+    mode: iarc_flight.SearchMode
+    params:
+      altitude: 3.0
+      scan_speed: 2.0
+      scan_acceleration: 1.5
+      use_sim_clock: true
+      controller: {type: feedforward}
+    transitions:
+      complete: land
+      failed: land
+  land:
+    mode: uav.LandingMode

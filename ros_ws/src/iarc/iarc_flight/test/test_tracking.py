@@ -1,0 +1,79 @@
+from concurrent.futures import Future
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+from iarc_flight import tracking
+from iarc_flight.modes.track_mode import TrackMode
+from iarc_flight.tracking import TrackParams, TrajectoryFollower
+from iarc_flight.trajectories.circle import CircleConfig
+from iarc_flight.trajectories.min_snap import Keyframe, MinSnapConfig
+
+
+@pytest.fixture
+def context(monkeypatch):
+    executor = Mock()
+    executor.submit.side_effect = lambda *args: Future()
+    monkeypatch.setattr(tracking, "planner", lambda: executor)
+    node = Mock()
+    vehicle = SimpleNamespace(
+        local_position=SimpleNamespace(x=1, y=2, z=-3, vx=0, vy=0, vz=0, heading=0),
+        yaw=0,
+        publish_trajectory_setpoint=Mock(),
+    )
+    return executor, node, vehicle
+
+
+def config(x=4):
+    return MinSnapConfig(keyframes=[Keyframe(x=x, y=2, z=-3, yaw=0, T=2)])
+
+
+def test_existing_track_mode_holds_plans_tracks_and_completes(context):
+    _, node, vehicle = context
+    mode = TrackMode()
+    mode.initialize(node, vehicle, TrackParams(trajectory=config()))
+    mode.on_update(0.1)
+    np.testing.assert_allclose(vehicle.publish_trajectory_setpoint.call_args.args[0], [1, 2, -3])
+    assert mode.check_status() == "continue"
+    future = mode.follower.planning[0]
+    future.set_result(tracking.timed_build(config(), np.array([1, 2, -3]), 0))
+    mode.on_update(0.1)
+    mode.on_update(1)
+    midpoint = vehicle.publish_trajectory_setpoint.call_args.args[0]
+    assert 1 < midpoint[0] < 4
+    mode.on_update(1)
+    assert mode.check_status() == "complete"
+    np.testing.assert_allclose(vehicle.publish_trajectory_setpoint.call_args.args[0], [4, 2, -3])
+    mode.on_exit()
+
+
+def test_obsolete_running_plan_cannot_replace_new_plan(context):
+    _, node, vehicle = context
+    follower = TrajectoryFollower()
+    follower.initialize(node, vehicle, TrackParams(trajectory=config()))
+    follower.on_update(0.1)
+    obsolete = follower.planning[0]
+    obsolete.set_running_or_notify_cancel()
+    follower.set_trajectory(config(10))
+    follower.on_update(0.1)
+    current = follower.planning[0]
+    obsolete.set_result(tracking.timed_build(config(4), np.array([1, 2, -3]), 0))
+    follower.on_update(0.1)
+    assert follower.trajectory is None
+    current.set_result(tracking.timed_build(config(10), np.array([1, 2, -3]), 0))
+    follower.on_update(0.1)
+    follower.on_update(2)
+    np.testing.assert_allclose(vehicle.publish_trajectory_setpoint.call_args.args[0], [10, 2, -3])
+
+
+def test_circle_mission_still_uses_shared_follower(context):
+    _, node, vehicle = context
+    config = CircleConfig()
+    mode = TrackMode()
+    mode.initialize(node, vehicle, TrackParams(trajectory=config))
+    mode.on_update(0.1)
+    mode.follower.planning[0].set_result(tracking.timed_build(config, np.array([1, 2, -3]), 0))
+    mode.on_update(0.1)
+    mode.on_update(100.0)  # More than one default circle lap at the configured speeds.
+    assert mode.check_status() == "complete"

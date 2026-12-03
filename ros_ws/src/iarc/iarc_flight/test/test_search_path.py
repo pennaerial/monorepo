@@ -1,0 +1,37 @@
+import math
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import numpy as np
+from iarc_flight.search import FIELD_X, FIELD_Y, enu_to_ned, survey_path
+
+
+def test_full_field_coverage_with_real_camera_geometry():
+    root = Path(__file__).resolve().parents[5]
+    camera = ET.parse(root / "gz-models/models/mono_cam/model.sdf").find(".//camera")
+    horizontal = float(camera.findtext("horizontal_fov"))
+    width = int(camera.findtext("image/width"))
+    height = int(camera.findtext("image/height"))
+    # Conservative 3 m ground height, ignoring the extra 0.1 m camera mount height.
+    half_x = 3 * math.tan(horizontal / 2)
+    half_y = half_x * height / width
+    path = survey_path()
+    assert len(path) == 14
+    assert all(k.z == -3 and k.yaw == 0 for k in path)
+    for east in np.linspace(*FIELD_X, 80):
+        for north in np.linspace(*FIELD_Y, 200):
+            assert any(
+                abs(east - a.y) <= half_x
+                and min(a.x, b.x) - half_y <= north <= max(a.x, b.x) + half_y
+                for a, b in zip(path[::2], path[1::2])
+            )
+    for i, (a, b) in enumerate(zip(path[::2], path[1::2])):
+        assert a.y == b.y
+        assert (b.x > a.x) == (i % 2 == 0)
+
+
+def test_coordinate_conversion_and_nonzero_origin():
+    np.testing.assert_allclose(enu_to_ned((2, 3, 4), (1, 1, 1)), [2, 1, -3])
+    path = survey_path(4, (2, 3, 1))
+    assert path[0].x == 4  # World north=7, origin north=3.
+    assert path[0].z == -4
