@@ -11,7 +11,7 @@ pub trait RosMessage: Sized + Send + 'static {
     fn deserialize(bytes: &[u8]) -> Result<Self, cdr::Error>;
 }
 
-/// A ROS service type, tying its request and response messages together.
+/// A ROS service type that defines the request and response message types.
 pub trait RosService {
     type Request: RosMessage;
     type Response: RosMessage;
