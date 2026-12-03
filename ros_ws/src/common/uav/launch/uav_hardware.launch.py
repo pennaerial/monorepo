@@ -93,9 +93,9 @@ def launch_setup(context) -> list[Action]:
         output="screen",
     )
 
+    # -b 921600 = baud rate of UART connection
+    # --dev /dev/ttyAMA0 is the Pi UART used for the XRCE-DDS connection.
     middleware = ExecuteProcess(
-        # -b 921600 = baud rate of UART connection
-        # /dev/ttyAMA0 is the Pi UART used for the XRCE-DDS connection.
         cmd=["MicroXRCEAgent", "serial", "--dev", "/dev/ttyAMA0", "-b", "921600"],
         output="screen",
         name="MicroXRCEAgent",
