@@ -1,7 +1,7 @@
 mod components;
 mod hooks;
+use gcs::discovery::{run_discovery_task, DiscoveredAgents};
 use gcs::ros;
-mod discovery;
 mod routes;
 mod views;
 
@@ -12,7 +12,6 @@ use ros_interfaces::rcl_interfaces::msg::Log;
 use routes::Route;
 use tokio::sync::watch;
 
-use crate::discovery::{run_discovery_task, DiscoveredAgents};
 use crate::hooks::use_subscription;
 use crate::ros::RosNode;
 

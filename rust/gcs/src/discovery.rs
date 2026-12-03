@@ -19,10 +19,16 @@ pub struct DiscoveredAgent {
     last_seen: Instant,
 }
 
+impl DiscoveredAgent {
+    pub fn endpoint(&self) -> SocketAddr {
+        self.endpoint
+    }
+}
+
 /// defines background discvoery recv main loop
 pub async fn run_discovery_task(
-    mut shutdown_rx: watch::Receiver<bool>,
-    mut discovered_agents: Signal<DiscoveredAgents, SyncStorage>,
+    shutdown_rx: watch::Receiver<bool>,
+    discovered_agents: Signal<DiscoveredAgents, SyncStorage>,
 ) -> Result<(), Box<dyn Error>> {
     let host = "0.0.0.0";
     let port: u16 = 18766;
@@ -30,6 +36,23 @@ pub async fn run_discovery_task(
     tracing::info!("Background discovery socket binded to {host}:{port}");
     discovery_socket.join_multicast_v4(Ipv4Addr::new(239, 255, 42, 99), Ipv4Addr::UNSPECIFIED)?;
 
+    receive_heartbeats(
+        discovery_socket,
+        shutdown_rx,
+        discovered_agents,
+        AGENT_DISCOVERY_TIMEOUT,
+    )
+    .await?;
+    Ok(())
+}
+
+// this function split allows for mock sockets during unit testing
+pub async fn receive_heartbeats(
+    discovery_socket: UdpSocket,
+    mut shutdown_rx: watch::Receiver<bool>,
+    mut discovered_agents: Signal<DiscoveredAgents, SyncStorage>,
+    expiry_duration: Duration,
+) -> io::Result<()> {
     let mut buf = [0u8; 2048];
     let mut expiry_timer = time::interval(Duration::from_secs(1));
     expiry_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -43,7 +66,7 @@ pub async fn run_discovery_task(
             _ = expiry_timer.tick() => {
                 let now = Instant::now();
                 let is_expired = |agent: &DiscoveredAgent| {
-                    now.duration_since(agent.last_seen) >= AGENT_DISCOVERY_TIMEOUT
+                    now.duration_since(agent.last_seen) >= expiry_duration
                 };
 
                 // Only write to the signal when an agent expires, so idle ticks don't notify the UI.
@@ -69,7 +92,7 @@ pub async fn run_discovery_task(
                 let (len, sender) = match result {
                     Ok(received) => received,
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(error) => return Err(error.into()),
+                    Err(error) => return Err(error),
                 };
 
                 let Some(heartbeat) = AgentHeartbeat::from_bytes(&buf[..len]) else {

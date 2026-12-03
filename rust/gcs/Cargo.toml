@@ -22,7 +22,7 @@ agent = { path = "../agent" }
 [dev-dependencies]
 foxglove = { version = "0.30.3", default-features = false, features = ["websocket"] }
 # runtime for #[tokio::test]
-tokio = { version = "1.53.1", features = ["rt", "macros", "time", "net"] }
+tokio = { version = "1.53.1", features = ["rt", "macros", "time", "net", "test-util"] }
 
 [features]
 default = ["desktop"]
