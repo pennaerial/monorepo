@@ -1,7 +1,6 @@
 use crate::components::{Button, LogPanel, SideBar};
 use crate::ros::NodeHandle;
 use dioxus::prelude::*;
-use futures_util::future::join_all;
 use ros_interfaces::std_srvs;
 use std::time::Duration;
 
