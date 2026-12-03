@@ -25,3 +25,44 @@ impl AgentHeartbeat {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::AgentHeartbeat;
+
+    #[test]
+    fn encodes_expected_bytes() {
+        let heartbeat = AgentHeartbeat {
+            namespace_id: 12,
+            port: 8766,
+        };
+
+        assert_eq!(heartbeat.to_bytes(), [b'P', b'A', 12, 0x22, 0x3e]);
+    }
+
+    #[test]
+    fn decodes_known_bytes() {
+        let heartbeat = AgentHeartbeat::from_bytes(&[b'P', b'A', 12, 0x22, 0x3e])
+            .expect("valid heartbeat");
+
+        assert_eq!(heartbeat.namespace_id, 12);
+        assert_eq!(heartbeat.port, 8766);
+    }
+
+    #[test]
+    fn rejects_malformed_packets() {
+        let cases: [(&str, &[u8]); 4] = [
+            ("empty packet", &[]),
+            ("short packet", &[b'P', b'A', 12, 0x22]),
+            ("trailing byte", &[b'P', b'A', 12, 0x22, 0x3e, 0]),
+            ("wrong header", &[b'P', b'X', 12, 0x22, 0x3e]),
+        ];
+
+        for (name, bytes) in cases {
+            assert!(
+                AgentHeartbeat::from_bytes(bytes).is_none(),
+                "decoder accepted {name}"
+            );
+        }
+    }
+}
