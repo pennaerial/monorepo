@@ -25,6 +25,7 @@ class VTOL(UAV):
         node: Node,
         camera_offsets=[0, 0, 0],
         vehicle_name: str = "uav",
+        px4_topic_prefix: str = "fmu",
     ):
         # Initialize VTOL-specific attributes before calling super().__init__
         self.vehicle_type = None  # 'MC' or 'FW' from VtolVehicleStatus
@@ -36,6 +37,7 @@ class VTOL(UAV):
             node,
             camera_offsets=camera_offsets,
             vehicle_name=vehicle_name,
+            px4_topic_prefix=px4_topic_prefix,
         )
 
     @property

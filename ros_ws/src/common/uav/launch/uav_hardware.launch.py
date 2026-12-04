@@ -94,6 +94,8 @@ def launch_setup(context) -> list[Action]:
                 "vehicle_name": vehicle_ns,
                 "vehicle_class": airframe.airframe_class.name,
                 "auto_launch": False,
+                # PX4 has no namespace on hardware. This drone's own domain keeps it apart.
+                "px4_topic_prefix": "/fmu",
             }
         ],
         output="screen",
@@ -103,7 +105,7 @@ def launch_setup(context) -> list[Action]:
     # --dev /dev/ttyAMA0 is the Pi UART used for the XRCE-DDS connection.
     middleware = ExecuteProcess(
         cmd=["MicroXRCEAgent", "serial", "--dev", "/dev/ttyAMA0", "-b", "921600"],
-        # puts PX4's topics in this drone's domain, whatever UXRCE_DDS_DOM_ID is set to
+        # puts PX4's topics in this drone's domain. Only applies when UXRCE_DDS_DOM_ID is 255.
         additional_env={"XRCE_DOMAIN_ID_OVERRIDE": str(pi)} if pi is not None else {},
         output="screen",
         name="MicroXRCEAgent",
@@ -207,7 +209,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 Args.NS_ID,
                 default_value="",
-                description="Integer namespace id for the vehicle. An id of 6 makes the namespace uav_6. Defaults to the Pi's number (6 on air-06), or 0 off a Pi. Must match UXRCE_DDS_NS_IDX on the PX4.",
+                description="Integer namespace id for the vehicle. An id of 6 makes the namespace uav_6. Defaults to the Pi's number (6 on air-06), or 0 off a Pi.",
             ),
             DeclareLaunchArgument(
                 Args.AIRFRAME,
