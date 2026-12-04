@@ -73,7 +73,21 @@ pub fn remove_file(host: Option<&str>, path: &Path) -> Result<(), Box<dyn Error>
     run(host, &format!("sudo rm -f -- {}", shell_quote(path)))
 }
 
-fn shell_quote(value: &str) -> String {
+/// Whether a path exists on the target host.
+pub fn exists(host: Option<&str>, path: &Path) -> Result<bool, Box<dyn Error>> {
+    let path_text = path.to_str().ok_or("file path must be UTF-8")?;
+    let cmd = format!("test -e {}", shell_quote(path_text));
+    let status = command(host, &cmd, false)
+        .stderr(Stdio::inherit())
+        .status()?;
+    match status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!("could not check {} ({status})", path.display()).into()),
+    }
+}
+
+pub fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 

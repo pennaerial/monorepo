@@ -119,6 +119,10 @@ pub struct AptRepository {
     pub prod_snapshot: String,
     pub os: String,
     pub signed_by: String,
+    /// Where `deps sync` downloads the key from when `signed_by` doesn't exist yet
+    pub key_url: Option<String>,
+    /// Empty for a flat repository, whose sources entry is `Suites: /`
+    #[serde(default)]
     pub components: Vec<String>,
     pub sources: Vec<AptSource>,
 }

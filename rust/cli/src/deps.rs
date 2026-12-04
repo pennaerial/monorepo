@@ -48,6 +48,11 @@ pub fn sync(
         return Ok(());
     }
 
+    // apt-get update refuses a repository whose key file is missing, so keys go first
+    for name in &missing.apt_keys {
+        apt::install_key(host, &config.apt.repositories[name])?;
+    }
+
     // Group missing APT indexes by repository.
     let mut indexes_by_repo: BTreeMap<String, Vec<RequiredAptIndex>> = BTreeMap::new();
 
@@ -100,7 +105,7 @@ pub fn sync(
                 .join(" ")
         );
         sh::run(host, &cmd)?;
-    } else if !source_file_updates.is_empty() {
+    } else if !source_file_updates.is_empty() || !missing.apt_keys.is_empty() {
         sh::run(host, "sudo apt-get update")?;
     }
     if !missing.python.is_empty() {
@@ -122,6 +127,7 @@ pub fn sync(
 
 /// What the environment needs that isn't installed.
 struct Missing {
+    apt_keys: Vec<String>,
     apt_indexes: Vec<apt::RequiredAptIndex>,
     apt: BTreeSet<String>,
     python: BTreeSet<Requirement>,
@@ -130,7 +136,11 @@ struct Missing {
 
 impl Missing {
     fn count(&self) -> usize {
-        self.apt_indexes.len() + self.apt.len() + self.python.len() + self.debs.len()
+        self.apt_keys.len()
+            + self.apt_indexes.len()
+            + self.apt.len()
+            + self.python.len()
+            + self.debs.len()
     }
 }
 
@@ -174,6 +184,14 @@ fn find_missing(
         required_apt_indexes(config, env_name, &apt_repository_names, architecture.trim())?;
     let configured_system_indexes = apt::query_apt_index_targets(host)?;
 
+    // repositories whose signing key isn't on the host yet
+    let mut missing_apt_keys = Vec::new();
+    for &name in &apt_repository_names {
+        if !sh::exists(host, Path::new(&config.apt.repositories[name].signed_by))? {
+            missing_apt_keys.push(name.to_owned());
+        }
+    }
+
     let missing_apt_indexes =
         apt::find_missing_apt_indexes(&required_indexes, &configured_system_indexes);
 
@@ -189,12 +207,19 @@ fn find_missing(
         python::find_unsatisfied_requirements(&python_required, &python_installed)?;
 
     // show status reports
+    for name in &missing_apt_keys {
+        println!(
+            "apt key missing: {}",
+            config.apt.repositories[name].signed_by
+        );
+    }
     report_apt_indexes(&required_indexes, &missing_apt_indexes);
     report_system_apt(&apt_required_packages, &missing_system_apt);
     report_custom_debs(&debs, &apt_installed, &unsatisfied_debs);
     report_python(&python_required, &python_installed, &python_unsatisfied);
 
     Ok(Missing {
+        apt_keys: missing_apt_keys,
         apt_indexes: missing_apt_indexes,
         apt: missing_system_apt,
         python: python_unsatisfied,
@@ -218,6 +243,19 @@ fn required_apt_indexes(
         // skip repository source if arch doesn't match
         for source in &repository.sources {
             if !source.architectures.iter().any(|arch| arch == architecture) {
+                continue;
+            }
+
+            // A flat repository has one Packages file, for every architecture
+            if repository.components.is_empty() {
+                indexes.push(RequiredAptIndex {
+                    repository_name: name.to_owned(),
+                    repo_uri: source.uri.clone(),
+                    allowed_mirrors: source.allowed_mirrors.clone(),
+                    release: "/".to_owned(),
+                    component: String::new(),
+                    architecture: String::new(),
+                });
                 continue;
             }
 

@@ -177,6 +177,7 @@ prod_snapshot = "2026-10-05"
 os = "ubuntu"
 components = ["main"]
 signed_by = "/usr/share/keyrings/ros2-archive-keyring.gpg"
+key_url = "https://raw.githubusercontent.com/ros/rosdistro/master/ros.key"
 
 [[apt.repositories.ros2.sources]]
 architectures = ["amd64", "arm64"]
