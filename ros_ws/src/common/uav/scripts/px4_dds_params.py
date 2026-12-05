@@ -87,7 +87,9 @@ def main() -> int:
 
     for name in wrong:
         print(f"{name} is {wrong[name]}. Setting it to {wanted[name]}.")
-        master.param_set_send(name, int_to_param(wanted[name]), mavutil.mavlink.MAV_PARAM_TYPE_INT32)
+        master.param_set_send(
+            name, int_to_param(wanted[name]), mavutil.mavlink.MAV_PARAM_TYPE_INT32
+        )
         if read_param(master, name) != wanted[name]:
             print(f"setting {name} didn't take", file=sys.stderr)
             return 1

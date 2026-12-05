@@ -20,7 +20,7 @@ stays on the drone.
 
 ```python
 # in a node running in the uav_6 namespace
-self.create_publisher(DroneState, "shared/state", qos)       # /uav_6/shared/state
+self.create_publisher(DroneState, "shared/state", qos)  # /uav_6/shared/state
 self.create_subscription(DroneState, "/uav_4/shared/state", callback, qos)
 ```
 

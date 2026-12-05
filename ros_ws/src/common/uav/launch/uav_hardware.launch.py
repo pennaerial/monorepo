@@ -163,7 +163,7 @@ def launch_setup(context) -> list[Action]:
 
         mavproxy = ExecuteProcess(
             cmd=mavproxy_cmd,
-            # Keep UART5 available for LOGGING_STOP while the logger handles Ctrl+C.
+            # Keep the MAVLink UART available for LOGGING_STOP while the logger handles Ctrl+C.
             prefix="/usr/bin/env --block-signal=INT" if enable_ulog else None,
             output="screen",
             name="mavproxy",
@@ -258,12 +258,12 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 Args.ENABLE_ULOG,
                 default_value="false",
-                description="Record PX4 ULog over UART5; starts MAVProxy.",
+                description="Record PX4 ULog over the MAVLink UART; starts MAVProxy.",
             ),
             DeclareLaunchArgument(
                 Args.MAVPROXY,
                 default_value="false",
-                description="Forward UART5 MAVLink to QGC at 10.10.0.254:14550.",
+                description="Forward MAVLink to QGC at 10.10.0.254:14550.",
             ),
             DeclareLaunchArgument(
                 Args.PEERS,
