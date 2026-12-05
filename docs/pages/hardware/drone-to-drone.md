@@ -48,16 +48,15 @@ export ROS_DOMAIN_ID=$((10#$(hostname | cut -d- -f2)))
 ## Installing the bridge
 
 `zenoh-bridge-ros2dds` comes from Eclipse's apt repo, which `monorepo.toml` lists for
-prod. `pennair push` checks for it, and a Pi that doesn't have it yet gets the repo, its
-key and the package with:
+both dev and prod. `pennair deps sync --dev` installs it on a laptop, and a Pi gets it
+with:
 
 ```bash
 pennair deps sync --prod --host penn@air-06.local
 ```
 
-A laptop needs the same version (`zenoh-bridge-ros2dds=1.9.0`), or the bridges may not
-connect. Install it from the same repo, using the URL and key listed under
-`[apt.repositories.zenoh]` in `monorepo.toml`.
+Every machine needs the same version (`zenoh-bridge-ros2dds=1.9.0`), or the bridges
+may not connect.
 
 ## Options
 
