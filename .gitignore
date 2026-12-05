@@ -48,3 +48,9 @@ doxygen
 
 managed_components
 
+controls/sae_2025_ws/src/uav/launch/*
+controls/sae_2025_ws/scripts/cppfmt.sh
+controls/sae_2025_ws/scripts/cppfmt
+controls/sae_2025_ws/.aliasrc.fish
+
+/minsnap_lean/

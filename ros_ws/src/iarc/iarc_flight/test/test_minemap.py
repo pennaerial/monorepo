@@ -11,6 +11,7 @@ from iarc_flight.minemap import (
     project_detection,
 )
 from iarc_flight.perception import PlaceholderDetector
+from iarc_flight.survey_grid import Coverage, FieldGrid
 
 
 @pytest.fixture
@@ -89,7 +90,10 @@ def test_frame_projection_is_cached_and_fusion_is_incremental(frame, monkeypatch
 
     monkeypatch.setattr(minemap, "FrameProjector", projector)
     mine_map = MineMap()
+    coverage = Coverage(FieldGrid(origin_enu=(-20, 0, 0)))
+    mine_map.coverage = coverage
     mine_map.start_frame(frame, [PixelDetection(100, 100, 1)] * 10)
+    assert (coverage.looks > 0).any()
     assert mine_map.update(max_detections=3, time_budget=1) == 3
     assert mine_map.pending
     assert mine_map.mines[0].observations == 3

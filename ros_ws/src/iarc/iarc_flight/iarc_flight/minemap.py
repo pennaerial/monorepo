@@ -1,5 +1,7 @@
 """Mine observations, frame projection, association and export; no simulator truth."""
 
+from __future__ import annotations
+
 import json
 import math
 import os
@@ -8,8 +10,12 @@ import time
 from collections import deque
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from iarc_flight.survey_grid import Coverage, FieldGrid
 
 
 @dataclass(frozen=True)
@@ -78,16 +84,31 @@ class FrameProjector:
             raise ValueError("Invalid camera position or ground plane")
 
     def project(self, detection: PixelDetection) -> np.ndarray | None:
-        """Intersect a valid pixel ray with the configured flat NED ground plane."""
-        if not (0 <= detection.u < self.context.width and 0 <= detection.v < self.context.height):
-            return None
         if not math.isfinite(detection.confidence) or not 0 <= detection.confidence <= 1:
             return None
-        ray = self.rays @ [detection.u, detection.v, 1.0]
+        return self._project_pixel(detection.u, detection.v)
+
+    def _project_pixel(self, u: float, v: float) -> np.ndarray | None:
+        """Intersect a valid pixel ray with the configured flat NED ground plane."""
+        if not (0 <= u < self.context.width and 0 <= v < self.context.height):
+            return None
+        ray = self.rays @ [u, v, 1.0]
         if not np.all(np.isfinite(ray)) or ray[2] <= 1e-8:
             return None
         distance = (self.ground_z - self.camera[2]) / ray[2]
         return self.camera + distance * ray if distance > 0 else None
+
+    def ground_footprint(self) -> list[np.ndarray] | None:
+        """Ground intersections of the four image corners in local NED."""
+        u = self.context.width * (1 - 1e-9)
+        v = self.context.height * (1 - 1e-9)
+        corners = []
+        for pixel in ((0, 0), (u, 0), (u, v), (0, v)):
+            point = self._project_pixel(*pixel)
+            if point is None:
+                return None
+            corners.append(point)
+        return corners
 
 
 @dataclass
@@ -111,6 +132,7 @@ class MineMap:
         self.camera_offset_frd, self.ground_z = camera_offset_frd, ground_z
         self._pending = deque()
         self._projector = None
+        self.coverage: Coverage | None = None
 
     @property
     def pending(self) -> bool:
@@ -123,8 +145,12 @@ class MineMap:
             raise RuntimeError("Finish the current map frame before starting another")
         pending = deque(detections)
         projector = (
-            FrameProjector(context, self.camera_offset_frd, self.ground_z) if pending else None
+            FrameProjector(context, self.camera_offset_frd, self.ground_z)
+            if pending or self.coverage is not None
+            else None
         )
+        if self.coverage is not None:
+            self.coverage.observe(projector)
         self._projector, self._pending = projector, pending
 
     def update(self, max_detections=32, time_budget=0.002) -> int:
@@ -168,6 +194,30 @@ class MineMap:
             self.mines.append(
                 MineEstimate(len(self.mines), point.tolist(), confidence, 1, stamp, stamp)
             )
+
+    def mine_mask(
+        self, grid: FieldGrid, margin: float = 0.0, min_observations: int = 1
+    ) -> np.ndarray:
+        """Mark each in-field mine cell and any cell centers within the given margin."""
+        mask = np.zeros((grid.height, grid.width), dtype=bool)
+        reach = math.ceil(margin / grid.cell) + 1 if margin > 0 else 0
+        for mine in self.mines:
+            if mine.observations < min_observations:
+                continue
+            east, north = grid.ned_to_enu(mine.position)
+            cell = grid.cell_of_enu(east, north)
+            if cell is None:
+                continue
+            col, row = cell
+            mask[row, col] = True
+            if not reach:
+                continue
+            for y in range(max(0, row - reach), min(grid.height, row + reach + 1)):
+                for x in range(max(0, col - reach), min(grid.width, col + reach + 1)):
+                    cell_east, cell_north = grid.centre_enu((x, y))
+                    if math.hypot(cell_east - east, cell_north - north) <= margin:
+                        mask[y, x] = True
+        return mask
 
     def save(self, path: Path, metadata: dict) -> None:
         """Atomic snapshot; callers log I/O failures without stopping flight."""

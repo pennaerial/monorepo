@@ -1,4 +1,5 @@
 import logging
+import os
 from enum import StrEnum
 from pathlib import Path
 
@@ -7,7 +8,9 @@ from launch.actions import (
     DeclareLaunchArgument,
     ExecuteProcess,
     OpaqueFunction,
+    SetEnvironmentVariable,
 )
+from launch.substitutions import EnvironmentVariable
 from launch_ros.actions import Node
 from sim.simulation_params import SimulationParams
 from vehicle_common.env import prepend_env_path, require_env
@@ -74,17 +77,19 @@ def launch_setup(context) -> list[Action]:
     }
     # TODO: These need to be documented
     if headless:  # what do these env vars do?
-        gz_env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+        gz_env["LIBGL_ALWAYS_SOFTWARE"] = os.environ.get("LIBGL_ALWAYS_SOFTWARE", "1")
         gz_env["QT_QPA_PLATFORM"] = "offscreen"
     else:
+        # Avoid inherited OpenCV Qt paths and Gazebo's Wayland rendering issues.
         gz_env["QT_QPA_PLATFORM_PLUGIN_PATH"] = ""
         gz_env["QT_QPA_FONTDIR"] = ""
+        gz_env["QT_QPA_PLATFORM"] = "xcb"
 
     actions = []
 
     gz_sim = ExecuteProcess(
         cmd=gz_sim_command(world, headless),
-        output="log",
+        output="screen",
         name="gz_sim",
         additional_env=gz_env,  # type: ignore (dict[str, str] works instead of SomeSubstitutionsType)
     )
@@ -151,6 +156,10 @@ def launch_setup(context) -> list[Action]:
 def generate_launch_description():
     return LaunchDescription(
         [
+            # Keep local discovery off VPN interfaces; allow an explicit LAN IP.
+            SetEnvironmentVariable(
+                "GZ_IP", EnvironmentVariable("GZ_IP", default_value="127.0.0.1")
+            ),
             DeclareLaunchArgument(
                 Args.WORLD,
                 default_value="default",
