@@ -61,8 +61,27 @@ pub fn load_config(manifest: Option<&Path>) -> Result<(PathBuf, MonorepoConfig),
     let path =
         fs::canonicalize(&path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
     let contents = fs::read_to_string(&path)?;
-    let config = toml::from_str(&contents)
+    let config: MonorepoConfig = toml::from_str(&contents)
         .map_err(|e| format!("failed to parse {}: {e}", path.display()))?;
+    for (group_name, group) in &config.groups {
+        for spec in &group.packages {
+            let Some((name, version)) = spec.split_once('=') else {
+                continue;
+            };
+            // Reject malformed pins here. Apt resolves well-formed pins against its repositories.
+            if name.is_empty()
+                || version.is_empty()
+                || version.contains('=')
+                || spec.chars().any(char::is_whitespace)
+            {
+                return Err(format!(
+                    "{}: [groups.{group_name}] has invalid apt package pin {spec:?}; expected name=version",
+                    path.display()
+                )
+                .into());
+            }
+        }
+    }
     Ok((path, config))
 }
 

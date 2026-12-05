@@ -23,8 +23,6 @@ packages = [
     "python3-opencv",
     "python3-scipy",
     "python3-yaml",
-    # shares /uav_<n>/shared/ topics between drones and the laptop.
-    # Pinned because peers on different zenoh versions may not connect.
     "zenoh-bridge-ros2dds=1.9.0",
 ]
 
