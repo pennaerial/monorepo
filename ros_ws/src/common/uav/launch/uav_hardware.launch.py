@@ -28,7 +28,7 @@ from vehicle_common.launch_utils import (
 from vehicle_common.mission_loader import RuntimeMission, get_mission_path
 from vehicle_common.utils import get_available_missions, pi_id
 
-logger = get_logger("uav_sitl.launch")
+logger = get_logger("uav_hardware")
 
 
 class Args(StrEnum):
