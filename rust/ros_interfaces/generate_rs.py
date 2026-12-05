@@ -388,7 +388,7 @@ macro_rules! round_trip {
         fields = ", ".join(get_rs_name(member.name) for member in structure.members)
         cases.append((type_name, path, fields))
     tests = [
-        f'round_trip!(test_{index:04d}_{type_name.lower().replace("/", "_")}, '
+        f"round_trip!(test_{index:04d}_{type_name.lower().replace('/', '_')}, "
         f'{path}, "{type_name}", [{fields}]);'
         for index, (type_name, path, fields) in enumerate(sorted(cases))
     ]
