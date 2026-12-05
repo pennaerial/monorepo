@@ -62,6 +62,10 @@ cat >>"$root/etc/skel/.bashrc" <<'EOF'
 # pennair
 export PENNAIR_MONOREPO_PATH="$HOME/monorepo"
 export PENNAIR_ROS_WS_PATH="$PENNAIR_MONOREPO_PATH/ros_ws"
+# the drone's ROS domain, which uav_hardware.launch.py also uses: 6 on air-06
+case "$(hostname)" in
+air-[0-9][0-9]) export ROS_DOMAIN_ID=$((10#$(hostname | cut -d- -f2))) ;;
+esac
 source /opt/ros/jazzy/setup.bash
 # built by `pennair push`
 if [ -f "$PENNAIR_ROS_WS_PATH/install/setup.bash" ]; then

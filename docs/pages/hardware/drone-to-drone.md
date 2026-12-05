@@ -38,7 +38,8 @@ ROS_DOMAIN_ID=6 ros2 service call /uav_6/mode_manager/start_mission std_srvs/srv
 
 ## Shells on the Pi
 
-`ros2 topic` only sees the drone's nodes with the same domain set:
+The image's `.bashrc` sets `ROS_DOMAIN_ID` to the drone's number, so `ros2 topic`
+sees the drone's nodes. On a Pi flashed before that, add this to `~/.bashrc`:
 
 ```bash
 export ROS_DOMAIN_ID=$((10#$(hostname | cut -d- -f2)))
