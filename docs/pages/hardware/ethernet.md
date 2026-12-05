@@ -144,5 +144,10 @@ your Linux laptop pass that traffic on:
 
 ```bash
 pennair gateway on
+```
+
+When you're done sharing the laptop's internet, turn forwarding off:
+
+```bash
 pennair gateway off
 ```

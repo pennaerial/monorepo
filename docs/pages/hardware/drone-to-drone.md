@@ -1,39 +1,31 @@
 # Drone-to-drone topics
 
-Each drone's namespace is its Pi's number: `air-06` is `uav_6`. `ns_id:=` at launch
-overrides it.
+On a Pi, `uav_hardware.launch.py` uses the Pi number for the ROS domain and the
+default namespace. For example, `air-06` uses domain `6` and namespace `uav_6`.
+With `ns_id:=9`, the namespace is `uav_9` and the domain is still `6`.
 
-PX4's topics are under the same namespace, `/uav_6/fmu/...`, as in SITL, and in the
-drone's ROS domain. Nothing needs setting by hand on the Pixhawk: at launch,
-`px4_dds_params.py` sets `UXRCE_DDS_NS_IDX` and `UXRCE_DDS_DOM_ID` to the drone's
-number over MAVLink. When they change, which only happens after moving a Pixhawk to
-another drone, the script reboots the Pixhawk. It never does that while armed.
+The PX4 DDS check defaults to off. Use `check_dds:=true` to verify and update
+PX4's DDS namespace index and domain ID over MAVLink before the other launch
+actions start. If the settings change, the script reboots PX4. If PX4 is armed
+and the settings need changing, or if the check fails, the launch stops.
 
-If the script can't set them, the launch stops, because our nodes wouldn't find
-PX4's topics.
-
-On a Pi, `uav_hardware.launch.py` also puts the drone in its own ROS domain, taken from
-the hostname (`air-06` is domain 6), and starts `zenoh-bridge-ros2dds`.
-
-Topics under `/uav_<n>/shared/` reach the laptop and the other drones. Everything else
-stays on the drone.
-
-```python
-# in a node running in the uav_6 namespace
-self.create_publisher(DroneState, "shared/state", qos)  # /uav_6/shared/state
-self.create_subscription(DroneState, "/uav_4/shared/state", callback, qos)
-```
-
-Use best-effort QoS with depth 1 for state that is sent often, and reliable for
-things that must arrive, like a map.
+The Pi launch starts `zenoh-bridge-ros2dds` when installed. The
+`zenoh_bridge.json5` config defines which ROS 2 publishers, subscribers,
+service clients, and service servers can use the bridge.
 
 ## Starting a mission from another machine
 
-Service calls don't pass through the bridge. Join the drone's domain instead
-(6 for `air-06`):
+ROS 2 service calls pass through Zenoh when both the service client and server
+use Cyclone DDS. Set `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp` when launching ROS
+on the drone and when running the service client on the laptop or another drone.
+
+The current bridge config allows `/uav_4/mode_manager/start_mission` and
+`/uav_4/mode_manager/failsafe`. From a laptop with its bridge connected to
+`air-04`, run the client in the laptop's ROS domain (0):
 
 ```bash
-ROS_DOMAIN_ID=6 ros2 service call /uav_6/mode_manager/start_mission std_srvs/srv/Trigger
+RMW_IMPLEMENTATION=rmw_cyclonedds_cpp ROS_DOMAIN_ID=0 \
+  ros2 service call /uav_4/mode_manager/start_mission std_srvs/srv/Trigger
 ```
 
 ## Shells on the Pi
@@ -55,8 +47,8 @@ with:
 pennair deps sync --prod --host penn@air-06.local
 ```
 
-Every machine needs the same version (`zenoh-bridge-ros2dds=1.9.0`), or the bridges
-may not connect.
+Use the same Zenoh bridge version on every machine. See
+[`monorepo.toml`](../../../monorepo.toml) for the pinned version.
 
 ## Options
 

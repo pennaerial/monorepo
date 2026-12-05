@@ -34,8 +34,10 @@ connector is TELEM2.
 | `SER_TELx_BAUD` for both ports | 921600 | PX4's default is 57600, and the Pi uses 921600 |
 | `MAV_0_RATE` | 0 | PX4 picks the rate from the baud. The default, 1200 B/s, is too slow for log streaming |
 
-`uav_hardware.launch.py` sets the DDS namespace and domain itself, so
-`UXRCE_DDS_NS_IDX` and `UXRCE_DDS_DOM_ID` don't need setting.
+The launch skips the PX4 DDS check by default. Use `check_dds:=true` to check
+and update `UXRCE_DDS_NS_IDX` and `UXRCE_DDS_DOM_ID` over MAVLink. The namespace
+index follows `ns_id` when supplied and otherwise uses the Pi number. The
+domain ID uses the Pi number.
 
 ## Pi pin connections
 
