@@ -1,5 +1,5 @@
 [workspace]
-members = ["agent", "cli", "gcs", "protocol", "ros_interfaces"]
+members = ["agent", "cli", "gcs", "protocol", "ros_interfaces", "zenoh_transport"]
 resolver = "3"
 
 [workspace.dependencies]
