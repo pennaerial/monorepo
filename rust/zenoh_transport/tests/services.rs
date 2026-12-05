@@ -1,8 +1,13 @@
 use std::io;
-use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use std::time::Duration;
 
-use ros_interfaces::example_interfaces::srv::{AddTwoInts, AddTwoInts_Request, AddTwoInts_Response};
+use ros_interfaces::example_interfaces::srv::{
+    AddTwoInts, AddTwoInts_Request, AddTwoInts_Response,
+};
 use ros_interfaces::std_srvs::srv::Trigger;
 use tokio::time::timeout;
 use zenoh_transport::{create_querier, create_queryable, open_peer};
@@ -27,7 +32,11 @@ async fn typed_service_factories_reject_wildcard_keys() -> zenoh::Result<()> {
 
         for (factory, error) in [("querier", querier), ("queryable", queryable)] {
             let diagnostic = error.map(|err| err.to_string());
-            assert_eq!(diagnostic.as_deref(), Some(expected.as_str()), "{factory} with `{key}`");
+            assert_eq!(
+                diagnostic.as_deref(),
+                Some(expected.as_str()),
+                "{factory} with `{key}`"
+            );
         }
     }
     Ok(())
@@ -178,6 +187,11 @@ async fn open_isolated_session() -> zenoh::Result<zenoh::Session> {
 }
 
 fn assert_unexpected_eof(error: &zenoh::Error) {
-    let source = error.source().and_then(|source| source.downcast_ref::<io::Error>());
-    assert_eq!(source.map(io::Error::kind), Some(io::ErrorKind::UnexpectedEof));
+    let source = error
+        .source()
+        .and_then(|source| source.downcast_ref::<io::Error>());
+    assert_eq!(
+        source.map(io::Error::kind),
+        Some(io::ErrorKind::UnexpectedEof)
+    );
 }

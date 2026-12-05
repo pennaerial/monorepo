@@ -1,6 +1,6 @@
 use ros_interfaces::{RosMessage, RosService};
-use std::time::Duration;
 use std::marker::PhantomData;
+use std::time::Duration;
 use zenoh::{
     Session,
     config::Config,
@@ -11,7 +11,7 @@ use zenoh::{
 };
 
 pub async fn open_peer(config: Option<Config>) -> zenoh::Result<zenoh::Session> {
-    let mut config = config.unwrap_or(Config::default());
+    let mut config = config.unwrap_or_default();
     config.insert_json5("mode", "\"peer\"")?;
     zenoh::open(config).await
 }
@@ -108,12 +108,14 @@ impl<T: RosMessage> ZenohSubscriber<T> {
     pub async fn recv(&self) -> zenoh::Result<T> {
         let sample = self.subscriber.recv_async().await?;
         let bytes = sample.payload().to_bytes();
-        Ok(T::deserialize(bytes.as_ref()).map_err(|source| SubscriberDecodeError {
-            key: sample.key_expr().to_string(),
-            expected_type: T::TYPE_NAME,
-            payload_len: bytes.len(),
-            source: source.into(),
-        })?)
+        Ok(
+            T::deserialize(bytes.as_ref()).map_err(|source| SubscriberDecodeError {
+                key: sample.key_expr().to_string(),
+                expected_type: T::TYPE_NAME,
+                payload_len: bytes.len(),
+                source: source.into(),
+            })?,
+        )
     }
 }
 
