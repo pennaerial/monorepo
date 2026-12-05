@@ -1,6 +1,6 @@
 #include "drone_costmap/drone_costmap.hpp"
 
-int main(int argc, char** argv)
+int main(int argc, char ** argv)
 {
   rclcpp::init(argc, argv);
 

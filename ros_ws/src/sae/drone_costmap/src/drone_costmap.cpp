@@ -6,7 +6,8 @@
 #include <cmath>
 #include <functional>
 
-DroneCostmap::DroneCostmap() : rclcpp::Node("drone_costmap")
+DroneCostmap::DroneCostmap()
+: rclcpp::Node("drone_costmap")
 {
   drone_length_ = declare_parameter("drone_length", 0.6);
   drone_width_ = declare_parameter("drone_width", 0.3);
@@ -24,7 +25,8 @@ DroneCostmap::DroneCostmap() : rclcpp::Node("drone_costmap")
   costmap_publisher_ = create_publisher<nav_msgs::msg::OccupancyGrid>("/costmap", qos);
 
   display_costmap_publisher_ =
-      create_publisher<nav_msgs::msg::OccupancyGrid>("/costmap_display", rclcpp::QoS(1).reliable().transient_local());
+    create_publisher<nav_msgs::msg::OccupancyGrid>("/costmap_display",
+    rclcpp::QoS(1).reliable().transient_local());
 
   pose_subscriber_ = create_subscription<geometry_msgs::msg::PoseStamped>(
       "/drone_pose", 10, std::bind(&DroneCostmap::drone_pose_callback, this, std::placeholders::_1)
@@ -36,7 +38,8 @@ DroneCostmap::DroneCostmap() : rclcpp::Node("drone_costmap")
 void DroneCostmap::drone_pose_callback(geometry_msgs::msg::PoseStamped::SharedPtr msg)
 {
   if (msg->header.frame_id != "world") {
-    RCLCPP_WARN(get_logger(), "Expected drone pose in world frame, received '%s'", msg->header.frame_id.c_str());
+    RCLCPP_WARN(get_logger(), "Expected drone pose in world frame, received '%s'",
+      msg->header.frame_id.c_str());
     return;
   }
 
@@ -67,8 +70,8 @@ void DroneCostmap::publish_costmap()
 
   grid.data.assign(grid.info.width * grid.info.height, 0);
 
-  const auto& position = drone_pose_.pose.position;
-  const auto& rotation = drone_pose_.pose.orientation;
+  const auto & position = drone_pose_.pose.position;
+  const auto & rotation = drone_pose_.pose.orientation;
 
   tf2::Quaternion quaternion(rotation.x, rotation.y, rotation.z, rotation.w);
 
