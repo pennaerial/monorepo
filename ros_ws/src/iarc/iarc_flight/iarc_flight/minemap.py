@@ -111,6 +111,7 @@ class MineMap:
         self.camera_offset_frd, self.ground_z = camera_offset_frd, ground_z
         self._pending = deque()
         self._projector = None
+        self.coverage = None  # Optional prunesweep.Coverage, told about every detected frame.
 
     @property
     def pending(self) -> bool:
@@ -125,6 +126,9 @@ class MineMap:
         projector = (
             FrameProjector(context, self.camera_offset_frd, self.ground_z) if pending else None
         )
+        if self.coverage is not None:
+            # Every detected frame read its footprint, including frames with no detections.
+            self.coverage.observe(context)
         self._projector, self._pending = projector, pending
 
     def update(self, max_detections=32, time_budget=0.002) -> int:

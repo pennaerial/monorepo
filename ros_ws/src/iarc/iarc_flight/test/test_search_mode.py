@@ -229,3 +229,45 @@ def test_lost_perception_ends_search_without_another_flight_update(mode, state):
     assert mode.check_status() == "failed"
     assert "Camera or detector unavailable" in mode._reason
     mode.follower.on_update.assert_not_called()
+
+
+def test_prunesweep_planner_flies_move_then_scan_legs_and_exports_answer(
+    monkeypatch, tmp_path, fake_perception
+):
+    monkeypatch.setattr(search_mode, "TrajectoryFollower", FakeFollower)
+    vehicle = SimpleNamespace(
+        name="uav_test",
+        local_position=SimpleNamespace(x=0, y=0, z=-3, vx=0, vy=0, vz=0),
+        vehicle_attitude=SimpleNamespace(q=[1, 0, 0, 0]),
+        publish_trajectory_setpoint=Mock(),
+    )
+    mode = SearchMode()
+    params = SearchParams(
+        output_path=str(tmp_path / "map.json"),
+        use_sim_clock=False,
+        planner="prunesweep",
+        transit_speed=4.0,
+        deadline=1.0,
+    )
+    mode.initialize(Mock(), vehicle, params)
+    mode.on_enter()
+    feed_camera(mode)
+    mode.on_update(0.1)
+    assert mode._target.mode == "move"
+    assert mode.follower.config.v_max == {"scan": 2.0, "move": 4.0}
+    assert mode.follower.config.keyframes[0].mode == "move"
+    finish_leg(mode)
+    mode.on_update(0.1)
+    assert mode._target.mode == "scan"
+    for _ in range(50):  # No frames reach coverage here, so the deadline ends the survey.
+        if mode._leg_active:
+            finish_leg(mode)
+        else:
+            mode.on_update(0.1)
+        if mode.check_status() == "complete":
+            break
+    assert mode.check_status() == "complete"
+    mode.on_exit()
+    data = json.loads(open(params.output_path).read())
+    assert data["planner"] == "prunesweep" and data["survey_end"] == "deadline"
+    assert data["answer"]["proven"] is False
