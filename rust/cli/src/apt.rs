@@ -236,9 +236,9 @@ pub fn find_missing_system_packages(
         .filter(|spec| {
             match spec.split_once('=') {
                 // A pin must match the full installed version, just as it does in apt-get.
-                Some((name, version)) => {
-                    !installed.get(name).is_some_and(|installed| installed == version)
-                }
+                Some((name, version)) => !installed
+                    .get(name)
+                    .is_some_and(|installed| installed == version),
                 // Without a pin, any installed version satisfies the requirement.
                 None => !installed.contains_key(*spec),
             }
