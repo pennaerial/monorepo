@@ -193,10 +193,12 @@ Future planning code running in the mode manager's executor can call:
 ```python
 from iarc_flight.trajectories.min_snap import Keyframe
 
-search_mode.replace_path([
-    Keyframe(x=30, y=2, z=-3, yaw=0),  # Local NED metres and yaw radians.
-    Keyframe(x=60, y=2, z=-3, yaw=0),
-])
+search_mode.replace_path(
+    [
+        Keyframe(x=30, y=2, z=-3, yaw=0),  # Local NED metres and yaw radians.
+        Keyframe(x=60, y=2, z=-3, yaw=0),
+    ]
+)
 ```
 
 The latest replacement wins. It replaces remaining survey targets only after
@@ -208,6 +210,46 @@ arriving during planning wait for that leg to finish too; this API deliberately
 does not brake immediately or splice a trajectory while moving. It is an
 internal Python interface, not a new ROS command topic. Explicit TODOs in the
 mode reserve inter-drone observation exchange and shared-frame registration.
+
+### PruneSweep planner
+
+`planner: prunesweep` in the search params replaces the fixed lanes with PruneSweep,
+ported from PennAiR's BetterThanBous grid simulator (`iarc_flight/prunesweep/`, no ROS).
+`iarc_search_prunesweep` is `iarc_search` with it turned on:
+
+```bash
+ros2 launch uav uav_sitl.launch.py airframe:=mono_cam_down world:=iarc \
+  mission_package:=iarc_flight mission:=iarc_search_prunesweep
+```
+
+The field is a 40 x 150 grid of 2 ft cells (row 0 is the far edge; the walker starts at the
+bottom-centre cell). The planner proves the widest walkable path, as clearance in cells:
+
+- The optimistic map counts unread cells as free (an upper bound on the width); the
+  pessimistic map counts cells without a clean reading as mines (a lower bound). When they
+  meet, the answer is proven and the drone flies home.
+- Only unread cells within U - 1 of the start's region at the optimistic width U can still
+  change the answer, so lanes are cut down to runs of those cells and nothing else is flown.
+- At each stop the solver gives the next lane run: a `move` leg to its entry at
+  `transit_speed`, then a `scan` leg along the lane at `scan_speed`.
+
+Coverage (`prunesweep/coverage.py`) counts every grid cell lying wholly inside a detected
+frame's ground footprint, shrunk by `coverage_inset` (0.3 m) for position error, once per
+leg. Lanes are spaced from the camera footprint at the survey altitude (11 cells across,
+7 along at 3 m). Mine estimates become mine cells: with the path on cell centres, avoiding
+a mine's cell keeps the path at least 1 ft from it, as the rules require.
+
+`deadline` (seconds of search) ends the survey early with the best unproven answer. The
+exported map adds `planner`, `survey_end` (`proven`, `deadline`, `no work left` or
+`replaced`), `answer` (`clearance_cells`, `proven`, the path as cells and local NED), and
+coverage counts. **With the placeholder detector every frame reads as clean, so a "proven"
+answer only exercises the flight loop until a real detector exists**
+(`detection_available: false`).
+
+`test/test_prunesweep.py` replays BetterThanBous traces (fixtures from commit 90d93b3)
+and requires the same decision on every call. `test/test_prunesweep_planning.py` flies
+the planner closed-loop with a level camera and a perfect detector. Single drone only
+for now; the solver already handles several drones (lane groups and row claims).
 
 ### Camera, detection and map output
 

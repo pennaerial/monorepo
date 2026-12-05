@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from pydantic import Field, PositiveFloat
+from pydantic import Field, NonNegativeFloat, PositiveFloat
 from uav.vehicles.UAV import UAV
 from vehicle_common.mode import Mode
 from vehicle_common.mode_loader import ParamsBase, register_mode
@@ -12,7 +12,7 @@ from vehicle_common.mode_loader import ParamsBase, register_mode
 from iarc_flight.controllers.feedforward import FeedforwardConfig
 from iarc_flight.minemap import MineMap
 from iarc_flight.perception import Perception, PerceptionConfig
-from iarc_flight.planning import SearchPlanner
+from iarc_flight.planning import PruneSweepPlanner, SearchPlanner
 from iarc_flight.runtime.gps import RtkMonitor
 from iarc_flight.runtime.stop import StopPlanner, StopTrigger
 from iarc_flight.tracking import ControllerConfig, TrackParams, TrajectoryFollower
@@ -23,8 +23,12 @@ class SearchParams(ParamsBase, PerceptionConfig):
     """Flight and mapping settings plus the shared camera-processing configuration."""
 
     altitude: PositiveFloat = 3.0
+    planner: Literal["lanes", "prunesweep"] = "lanes"  # Fixed lanes, or the adaptive PruneSweep.
     scan_speed: PositiveFloat = 2.0
+    transit_speed: PositiveFloat = 2.0  # Peak speed of prunesweep's "move" legs between lanes.
     scan_acceleration: PositiveFloat = 1.5
+    deadline: PositiveFloat | None = None  # prunesweep: seconds of search before going home.
+    coverage_inset: NonNegativeFloat = 0.3  # prunesweep: footprint margin for position error, m.
     controller: ControllerConfig = FeedforwardConfig()
     stop_on: list[Literal["service", "rtk_loss"]] = Field(default_factory=list)
     gps_topic: str | None = None
@@ -81,18 +85,27 @@ class SearchMode(Mode[UAV, SearchParams]):
         self.mine_map = MineMap(
             self.params.association_radius, self.params.camera_offset_frd, self.params.ground_z
         )
-        self.planner = SearchPlanner(
+        planner_args = (
             self.params.altitude,
             self.params.world_origin_enu,
             self.mine_map,
             self.params.position_tolerance,
             self.params.ground_z,
         )
+        if self.params.planner == "prunesweep":
+            self.planner = PruneSweepPlanner(
+                *planner_args,
+                inset=self.params.coverage_inset,
+                deadline=self.params.deadline,
+                camera_offset_frd=self.params.camera_offset_frd,
+            )
+        else:
+            self.planner = SearchPlanner(*planner_args)
         self.perception = Perception(self.node, self.vehicle, self.params, self.mine_map)
         self._leg_active = False
         self._hold = None
         self._status, self._reason = "continue", "search active"
-        self._elapsed = self._settling = self._planning_elapsed = 0.0
+        self._elapsed = self._settling = self._planning_elapsed = self._flight_elapsed = 0.0
         self._last_flight_time = None
         self._completed_legs = 0
         self._running = True
@@ -132,17 +145,18 @@ class SearchMode(Mode[UAV, SearchParams]):
 
     def _start_leg(self, state) -> None:
         """Select the next target and request a minimum-snap leg from the stopped drone."""
-        self._target = self.planner.next_target(state[:3])
+        self._target = self.planner.next_target(state[:3], self._flight_elapsed)
         if self._target is None:
             self._status, self._reason = "complete", "survey and return home complete"
             self.log(self._reason)
             self._publish_hold()
             return
+        mode = "move" if self._target.mode == "move" else "scan"
         config = MinSnapConfig(
-            keyframes=[self._target.model_copy(update={"mode": "scan"})],
+            keyframes=[self._target.model_copy(update={"mode": mode})],
             time_optimal=True,
-            v_max={"scan": self.params.scan_speed},
-            a_max={"scan": self.params.scan_acceleration},
+            v_max={"scan": self.params.scan_speed, "move": self.params.transit_speed},
+            a_max={"scan": self.params.scan_acceleration, "move": self.params.scan_acceleration},
         )
         self.follower.set_trajectory(config)
         self._hold = state[:3].copy()
@@ -200,6 +214,7 @@ class SearchMode(Mode[UAV, SearchParams]):
                 else max(0.0, self.perception.clock_time - self._last_flight_time)
             )
             self._last_flight_time = self.perception.clock_time
+        self._flight_elapsed += flight_dt
         if self.planner.home is None:
             self._hold = state[:3].copy()
             self.planner.set_home(state[:3])
@@ -281,6 +296,7 @@ class SearchMode(Mode[UAV, SearchParams]):
                     "vehicle": self.vehicle.name,
                     "world_origin_enu": self.params.world_origin_enu,
                     **self.perception.metadata(),
+                    **self.planner.metadata(),
                     "search_complete": self._status == "complete",
                     "reason": self._reason,
                     "completed_legs": self._completed_legs,
