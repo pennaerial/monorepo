@@ -226,9 +226,7 @@ pub fn installed_packages(host: Option<&str>) -> Result<BTreeMap<String, String>
         .collect())
 }
 
-/// Returns required system packages that are not installed.
-/// `name=version` also needs the installed version to start with `version`,
-/// and is passed to apt-get as is, which installs that version.
+/// Returns missing packages and packages whose installed version differs from the pin.
 pub fn find_missing_system_packages(
     required: &BTreeSet<String>,
     installed: &BTreeMap<String, String>,
@@ -236,10 +234,14 @@ pub fn find_missing_system_packages(
     required
         .iter()
         .filter(|spec| {
-            let (name, version) = spec.split_once('=').unwrap_or((spec, ""));
-            !installed
-                .get(name)
-                .is_some_and(|installed| installed.starts_with(version))
+            match spec.split_once('=') {
+                // A pin must match the full installed version, just as it does in apt-get.
+                Some((name, version)) => {
+                    !installed.get(name).is_some_and(|installed| installed == version)
+                }
+                // Without a pin, any installed version satisfies the requirement.
+                None => !installed.contains_key(*spec),
+            }
         })
         .cloned()
         .collect()
@@ -322,13 +324,18 @@ mod tests {
         let required = BTreeSet::from([
             "curl".to_string(),
             "curl=8.5".to_string(),
+            "curl=8.5.0-2ubuntu10".to_string(),
             "zenoh-bridge-ros2dds=1.9.0".to_string(),
             "iw".to_string(),
         ]);
         let missing = find_missing_system_packages(&required, &installed);
         assert_eq!(
             missing,
-            BTreeSet::from(["iw".to_string(), "zenoh-bridge-ros2dds=1.9.0".to_string()])
+            BTreeSet::from([
+                "curl=8.5".to_string(),
+                "iw".to_string(),
+                "zenoh-bridge-ros2dds=1.9.0".to_string(),
+            ])
         );
     }
 
