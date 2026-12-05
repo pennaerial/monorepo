@@ -55,7 +55,6 @@ ip link set "$WIFI" mtu 1532
 ip link set "$WIFI" up
 iw dev "$WIFI" mesh join rosmesh freq 5745 HT20  # 5 GHz channel 149, like the Pis
 iw dev "$WIFI" set mesh_param mesh_fwding 0
-iw dev "$WIFI" set power_save off || true
 
 ip link show bat0 > /dev/null 2>&1 || ip link add bat0 type batadv
 ip link set "$WIFI" master bat0
