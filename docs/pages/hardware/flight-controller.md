@@ -51,8 +51,7 @@ For each UART, cross **TX to RX**, connect a common ground, and use **3.3 V
 signals**. Leave the flight controller's UART power and CTS/RTS pins unconnected.
 
 `/dev/ttyAMA0` and `/dev/ttyAMA5` are Linux device names for the Pi's UARTs, not
-names assigned to the attached flight controller. On our image, `/dev/serial0`
-is an alias for `/dev/ttyAMA0`. Device numbering can differ on other images.
+names assigned to the attached flight controller.
 
 ## Power
 

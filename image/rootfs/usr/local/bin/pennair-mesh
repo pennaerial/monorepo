@@ -17,8 +17,12 @@ ip link set "$WIFI" down
 iw dev "$WIFI" set type mp
 ip link set "$WIFI" mtu 1532
 ip link set "$WIFI" up
-iw dev "$WIFI" mesh join rosmesh freq 2437 HT20
+# 5 GHz channel 149. US rules let a mesh start only on 36-48 and 149-165, and 149-165
+# allow the most power, outdoors too.
+iw dev "$WIFI" mesh join rosmesh freq 5745 HT20
 iw dev "$WIFI" set mesh_param mesh_fwding 0
+# Power saving adds delay. Some drivers don't support turning it off in mesh mode.
+iw dev "$WIFI" set power_save off || echo "couldn't turn off power saving on $WIFI" >&2
 
 ip link show bat0 > /dev/null 2>&1 || ip link add bat0 type batadv
 ip link set "$WIFI" master bat0
