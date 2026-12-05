@@ -1,0 +1,26 @@
+module agent_msgs {
+  module msg {
+    struct AgentState {
+      // Whether the machine uptime reading is available.
+      boolean uptime_seconds_valid;
+      // Whole seconds since the machine booted, when valid.
+      uint64 uptime_seconds;
+      // System-wide CPU usage over the last sample interval, from 0 to 100.
+      float cpu_usage_percent;
+      // Total usable system RAM in bytes.
+      uint64 ram_total_bytes;
+      // Estimated RAM available without swapping, in bytes.
+      uint64 ram_available_bytes;
+      // Whether the SoC temperature reading is available.
+      boolean soc_temperature_valid;
+      // SoC temperature in degrees Celsius when valid.
+      float soc_temperature_celsius;
+      // Whether the undervoltage flags are available.
+      boolean undervoltage_status_valid;
+      // Whether supply undervoltage is currently detected.
+      boolean undervoltage_active;
+      // Whether supply undervoltage has been detected since system boot.
+      boolean undervoltage_since_boot;
+    };
+  };
+};
