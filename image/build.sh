@@ -52,6 +52,9 @@ chroot "$root" /bin/bash -e <<'EOF'
 export DEBIAN_FRONTEND=noninteractive
 pennair --manifest /tmp/monorepo.toml deps sync --prod
 apt-get clean
+# Laptops send their locale over ssh, usually en_US.UTF-8, and bash warns
+# on every command if it isn't installed.
+locale-gen en_US.UTF-8
 EOF
 
 cp -a "$HERE/rootfs/." "$root/"
@@ -62,6 +65,10 @@ cat >>"$root/etc/skel/.bashrc" <<'EOF'
 # pennair
 export PENNAIR_MONOREPO_PATH="$HOME/monorepo"
 export PENNAIR_ROS_WS_PATH="$PENNAIR_MONOREPO_PATH/ros_ws"
+# the drone's ROS domain, which uav_hardware.launch.py also uses: 6 on air-06
+case "$(hostname)" in
+air-[0-9][0-9]) export ROS_DOMAIN_ID=$((10#$(hostname | cut -d- -f2))) ;;
+esac
 source /opt/ros/jazzy/setup.bash
 # built by `pennair push`
 if [ -f "$PENNAIR_ROS_WS_PATH/install/setup.bash" ]; then
@@ -70,15 +77,26 @@ fi
 EOF
 
 # TODO: keep the config.txt and cmdlin.txt file committed
-# Free the serial port for PX4, and turn on the camera.
+# Free the serial ports for PX4, and turn on the camera.
+# GPIO14/15 carry DDS (/dev/ttyAMA0) and GPIO12/13 carry MAVLink. The same pins are
+# different UARTs on a Pi 4 and a Pi 5: UART5 (/dev/ttyAMA5) or UART4 (/dev/ttyAMA4).
 sed -i 's/console=serial0,115200 //' "$root/boot/firmware/cmdline.txt"
 cat >>"$root/boot/firmware/config.txt" <<'EOF'
 
 # pennair
-enable_uart=1
-dtoverlay=disable-bt
 camera_auto_detect=0
 dtoverlay=imx219
+
+[pi4]
+enable_uart=1
+dtoverlay=disable-bt
+dtoverlay=uart5
+
+[pi5]
+dtoverlay=uart0-pi5
+dtoverlay=uart4-pi5
+
+[all]
 EOF
 
 rm -rf "$root/usr/sbin/policy-rc.d" "$root/run/systemd" "$root/root/.cache" \
