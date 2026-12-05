@@ -1,0 +1,23 @@
+modes:
+  start:
+    mode: uav.VerticalTakeoffMode
+    params:
+      takeoff_height: 5.0 # meters
+      takeoff_method: PX4_AUTO
+    transitions:
+      complete: GPS
+
+  GPS:
+    mode: uav.NavGPSMode
+    params:
+      max_horizontal_speed: 0.5  # m/s
+      max_vertical_speed: 2.0    # m/s
+      max_heading_rate: 0.5     # rad/s
+      coordinates:
+        - [[10, 0, -5], 2, LOCAL]
+        - [[0, 0, -5], 2, LOCAL]
+    transitions:
+      complete: land
+
+  land:
+    mode: uav.LandingMode
