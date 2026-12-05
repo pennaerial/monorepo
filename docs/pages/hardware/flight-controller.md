@@ -19,9 +19,23 @@ pass flight logs to a logger on the Pi.
 | ROS 2 messages over XRCE-DDS | UART0: `/dev/ttyAMA0` | `MicroXRCEAgent` | 921600 |
 | MAVLink for QGC and optional ULog collection | Pi 4/CM4: UART5, `/dev/ttyAMA5`. Pi 5: UART4, `/dev/ttyAMA4` | `mavproxy.py` | 921600 |
 
-Both ends of each UART must use the same baud rate and protocol. Set the matching
-flight-controller port to **921600** as well, and reboot after changing its baud
-rate.
+Both ends of each UART must use the same baud rate and protocol.
+
+## Flight controller settings
+
+Set these in QGC, then reboot the flight controller. `TELx` is the port each
+connection is wired to, e.g. on an ARK FPV the TELEM connector is TELEM1 and the VTX
+connector is TELEM2.
+
+| Parameter | Value | Why |
+| --- | --- | --- |
+| `UXRCE_DDS_CFG` | the DDS port, e.g. `TELEM 2` | runs the DDS client on that port |
+| `MAV_0_CONFIG` | the MAVLink port, e.g. `TELEM 1` | runs MAVLink on that port |
+| `SER_TELx_BAUD` for both ports | 921600 | PX4's default is 57600, and the Pi uses 921600 |
+| `MAV_0_RATE` | 0 | PX4 picks the rate from the baud. The default, 1200 B/s, is too slow for log streaming |
+
+`uav_hardware.launch.py` sets the DDS namespace and domain itself, so
+`UXRCE_DDS_NS_IDX` and `UXRCE_DDS_DOM_ID` don't need setting.
 
 ## Pi pin connections
 
