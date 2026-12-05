@@ -1,4 +1,5 @@
-use server::AgentServer;
+use agent::{config::AgentConfig, server::AgentServer};
+use pennair_protocol::DEFAULT_AGENT_PORT;
 use std::env;
 use std::{
     error::Error,
@@ -12,10 +13,6 @@ use tracing_subscriber::{
     fmt::{FmtContext, FormatEvent, FormatFields, format::Writer},
     registry::LookupSpan,
 };
-
-mod heartbeat;
-mod server;
-mod timer;
 
 struct AgentLogFormat;
 
@@ -65,10 +62,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .parse()?;
 
     let port: u16 = env::var("AGENT_PORT")
-        .unwrap_or_else(|_| "8766".to_owned())
+        .unwrap_or_else(|_| DEFAULT_AGENT_PORT.to_string())
         .parse()?;
 
-    let mut agent = AgentServer::start(namespace_id, "0.0.0.0", port).await?;
+    let mut agent =
+        AgentServer::start(namespace_id, "0.0.0.0", port, AgentConfig::from_env()?).await?;
     let shutdown = tokio::select! {
         _ = agent.spin() => Ok(()),
         result = tokio::signal::ctrl_c() => result,

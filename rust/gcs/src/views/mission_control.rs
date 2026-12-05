@@ -1,6 +1,7 @@
 use crate::components::{Button, LogPanel, SideBar};
 use crate::ros::NodeHandle;
 use dioxus::prelude::*;
+use gcs::deployment::{BrowserDeployment, DeploymentClient, DeploymentProgress};
 use ros_interfaces::std_srvs;
 use std::time::Duration;
 
@@ -27,6 +28,8 @@ impl MissionControlMode {
 pub fn MissionControl() -> Element {
     let node = use_context::<NodeHandle>();
     let mut control_mode = use_signal(|| MissionControlMode::Standalone);
+    let mut server_url = use_signal(|| "ws://localhost:8765".to_owned());
+    let mut connection_status = use_signal(String::new);
 
     rsx! {
         div { class: "app-layout",
@@ -50,20 +53,31 @@ pub fn MissionControl() -> Element {
                         option { value: "fleet", "Fleet" }
                     }
 
+                    input {
+                        r#type: "url",
+                        aria_label: "Foxglove server URL",
+                        value: "{server_url}",
+                        placeholder: "ws://air-04.local:8766",
+                        oninput: move |event| server_url.set(event.value()),
+                    }
+
                     Button {
-                        label: "Connect Foxglove Bridge",
+                        label: "Connect Foxglove",
                         onclick: move |_| {
                             let node = node.clone();
+                            let url = server_url.read().clone();
                             async move {
-                                if let Err(e) = node.connect("ws://localhost:8765").await {
-                                    info!("Failed: {:?},", e);
-                                } else {
-                                    info!("Successful connect")
-                                }
+                                connection_status.set(match node.connect(&url).await {
+                                    Ok(()) => format!("Connected to {url}"),
+                                    Err(error) => format!("Connection failed: {error}"),
+                                });
                             }
                         },
                     }
                 }
+
+                p { role: "status", "{connection_status}" }
+                DeploymentPanel {}
 
                 // change view based on standalone vs fleet
                 match control_mode() {
@@ -76,6 +90,99 @@ pub fn MissionControl() -> Element {
                 }
 
             }
+        }
+    }
+}
+
+#[component]
+fn DeploymentPanel() -> Element {
+    let node = use_context::<NodeHandle>();
+    let mut token = use_signal(String::new);
+    let mut selected = use_signal(|| None::<BrowserDeployment>);
+    let mut status = use_signal(|| "Select the repository folder to deploy".to_owned());
+
+    rsx! {
+        section { class: "rounded-lg border border-slate-200 bg-whitebg p-4",
+            h2 { class: "mb-3 font-semibold", "Deploy to Raspberry Pi" }
+            div { class: "flex flex-wrap items-center gap-3",
+                input {
+                    r#type: "password",
+                    aria_label: "Deployment token",
+                    placeholder: "Deployment token",
+                    value: "{token}",
+                    oninput: move |event| token.set(event.value()),
+                }
+                input {
+                    r#type: "file",
+                    aria_label: "Repository folder",
+                    directory: true,
+                    multiple: true,
+                    onchange: move |event| {
+                        let files = event.files();
+                        async move {
+                            status.set(format!("Reading and hashing {} selected files", files.len()));
+                            match BrowserDeployment::from_selected_folder(files, true).await {
+                                Ok(deployment) => {
+                                    status.set(format!("Ready to deploy {} files", deployment.manifest.files.len()));
+                                    selected.set(Some(deployment));
+                                }
+                                Err(error) => {
+                                    selected.set(None);
+                                    status.set(format!("Folder selection failed: {error}"));
+                                }
+                            }
+                        }
+                    },
+                }
+                Button {
+                    label: "Deploy selected repository",
+                    onclick: move |_| {
+                        let node = node.clone();
+                        let token = token.read().clone();
+                        async move {
+                            let Some(mut deployment) = selected.write().take() else {
+                                status.set("Select the repository folder before deploying".into());
+                                return;
+                            };
+                            status.set("Authenticating deployment session".into());
+                            let result = match DeploymentClient::authenticate(node, token).await {
+                                Ok(mut client) => client
+                                    .deploy(&mut deployment, |progress| status.set(progress_message(progress)))
+                                    .await,
+                                Err(error) => Err(error),
+                            };
+                            selected.set(Some(deployment));
+                            if let Err(error) = result {
+                                status.set(format!("Deployment failed: {error}"));
+                            }
+                        }
+                    },
+                }
+            }
+            p { role: "status", class: "mt-3 break-words text-sm text-slate-600", "{status}" }
+        }
+    }
+}
+
+fn progress_message(progress: DeploymentProgress) -> String {
+    match progress {
+        DeploymentProgress::Prepared { files, required } => {
+            format!("Prepared {files} files. {required} require transfer")
+        }
+        DeploymentProgress::FileStaged {
+            path,
+            completed,
+            total,
+        } => {
+            format!("Staged {path} ({completed}/{total})")
+        }
+        DeploymentProgress::Activated { files, deletions } => {
+            format!("Activated {files} files and applied {deletions} deletions")
+        }
+        DeploymentProgress::BuildOutput(line) => line.line,
+        DeploymentProgress::Restarted { service } => format!("Restarted {service}"),
+        DeploymentProgress::Complete { deployment_id } => {
+            format!("Deployment {deployment_id} completed")
         }
     }
 }
