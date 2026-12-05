@@ -5,10 +5,20 @@
   plugins: {
     ros2dds: {
       nodename: "zenoh_bridge",
-      // Bridge shared topics, rosout, and the two air-04 trigger services.
+      // Bridge shared topics, rosout, camera data, and the two air-04 trigger services.
       allow: {
-        publishers: ["/uav_[0-9]+/shared/.*", "/rosout"],
-        subscribers: ["/uav_[0-9]+/shared/.*", "/rosout"],
+        publishers: [
+          "/uav_[0-9]+/shared/.*",
+          "/rosout",
+          "^/camera/image_raw/compressed$",
+          "^/camera/camera_info$",
+        ],
+        subscribers: [
+          "/uav_[0-9]+/shared/.*",
+          "/rosout",
+          "^/camera/image_raw/compressed$",
+          "^/camera/camera_info$",
+        ],
         service_servers: ["^/uav_4/mode_manager/(start_mission|failsafe)$"],
         service_clients: ["^/uav_4/mode_manager/(start_mission|failsafe)$"],
       },
