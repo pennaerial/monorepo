@@ -97,7 +97,6 @@ class SearchMode(Mode[UAV, SearchParams]):
                 *planner_args,
                 inset=self.params.coverage_inset,
                 deadline=self.params.deadline,
-                camera_offset_frd=self.params.camera_offset_frd,
             )
         else:
             self.planner = SearchPlanner(*planner_args)

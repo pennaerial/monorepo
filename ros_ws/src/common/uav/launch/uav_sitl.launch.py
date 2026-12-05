@@ -7,7 +7,9 @@ from launch.actions import (
     DeclareLaunchArgument,
     ExecuteProcess,
     OpaqueFunction,
+    SetEnvironmentVariable,
 )
+from launch.substitutions import EnvironmentVariable
 from launch_ros.actions import Node
 from pydantic import ValidationError
 from uav.utils import vehicle_camera_map
@@ -129,6 +131,13 @@ def launch_setup(context) -> list[Action]:
 
     ## create actions
     actions = []
+    if launch_sim:
+        # Set this before PX4 starts so it shares Gazebo's local transport interface.
+        actions.append(
+            SetEnvironmentVariable(
+                "GZ_IP", EnvironmentVariable("GZ_IP", default_value="127.0.0.1")
+            )
+        )
 
     mode_manager = Node(
         executable="uav_mission",

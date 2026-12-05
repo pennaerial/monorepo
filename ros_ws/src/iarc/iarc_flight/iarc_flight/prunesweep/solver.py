@@ -7,8 +7,8 @@ The planner proves the widest walkable path from the bottom-centre cell to the t
   max_clearance) is an upper bound on the true width.
 - The pessimistic map counts every cell short of passes_needed clean readings as a mine,
   so any path on it is safe at its width. When it connects at U, the answer is proven.
-- Let S be the cells joined to the start at level U on the optimistic map. Only an unread
-  cell within U - 1 of S can still move either bound, so every other cell is never flown.
+- Let S be the cells joined to the start at level U on the optimistic map. Only unread
+  cells within U - 1 of S can change whether a crossing is possible or proven at U.
 
 Drones fly lanes 2 * sight + 1 cells apart, cut down to runs of relevant rows (split where
 more than `gap` rows in a row are irrelevant). An idle drone takes the nearest unclaimed
@@ -23,13 +23,10 @@ from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
-from scipy import ndimage
 
 from iarc_flight.prunesweep import clearance
 
 Cell = tuple[int, int]
-CROSS = ndimage.generate_binary_structure(2, 1)
-SQUARE = np.ones((3, 3), dtype=bool)
 
 
 @dataclass(frozen=True)
@@ -59,7 +56,7 @@ class PruneSweepConfig:
     )
 
     @property
-    def along(self) -> int:
+    def along_track_radius(self) -> int:
         return self.sight if self.reach is None else self.reach
 
 
@@ -86,11 +83,9 @@ class PruneSweep:
         self.start = clearance.start_cell(config.width, config.height)
         self.jobs: dict[int, Job] = {}
         self.stall: dict[int, tuple[Cell, int]] = {}
-        self.candidate = None  # (U, on the 1-pass pessimistic map, path) held between calls.
-        self.path: list[Cell] = []  # Path currently aimed at.
-        self.path_width = 0
+        self._candidate: tuple[int, bool, list[Cell]] | None = None
+        self.upper_bound = 0
         self.work = None  # bool [y, x]: cells still worth reading.
-        self.done = False
         self.result = None  # {"width", "path"} once proven.
         self._positions: dict[int, Cell] = dict(positions)
         self._next_id = 0
@@ -98,131 +93,112 @@ class PruneSweep:
 
     # ---------------- Maps and proof
 
-    def _optimistic(self) -> np.ndarray:
-        return clearance.distance_to_mines(self.mines, self.config.eight_way)
+    @property
+    def done(self) -> bool:
+        return self.result is not None
 
-    def _pessimistic(self, passes: int | None = None) -> np.ndarray:
-        passes = self.config.passes_needed if passes is None else passes
-        blocked = self.mines | (self.looks < passes)
-        blocked[self.start[1], self.start[0]] = False  # The walker stands there.
+    def _verified_clearance(self, required_looks: int) -> np.ndarray:
+        blocked = self.mines | (self.looks < required_looks)
+        x, y = self.start
+        blocked[y, x] = False  # The walker stands there.
         return clearance.distance_to_mines(blocked, self.config.eight_way)
 
-    def _capped(self, k: int) -> int:
-        return min(k, self.config.max_clearance)
-
-    def check_proven(self) -> bool:
-        """Declare the answer if the optimistic and pessimistic widths meet."""
-        eight = self.config.eight_way
-        upper = self._capped(clearance.max_width(self._optimistic(), self.start, eight))
-        pessimistic = self._pessimistic()
-        if upper == 0 or clearance.connects(pessimistic, upper, self.start, eight):
-            path = clearance.shortest_path(pessimistic, upper, self.start, eight) if upper else None
-            self.done = True
-            self.result = {"width": upper if path else 0, "path": path}
-            self.path, self.path_width = path or [], upper
-            return True
-        return False
-
     def anytime_answer(self) -> dict:
-        """Best answer so far: the widest path on the pessimistic map (proven or not)."""
+        """Return the best certified path, even if its clearance is yet to be proven optimal."""
         if self.done:
             return {**self.result, "proven": True}
-        eight = self.config.eight_way
-        pessimistic = self._pessimistic()
-        k = self._capped(clearance.max_width(pessimistic, self.start, eight))
-        path = clearance.shortest_path(pessimistic, k, self.start, eight) if k else None
-        return {"width": k if path else 0, "path": path, "proven": False}
+
+        c = self.config
+        verified = self._verified_clearance(c.passes_needed)
+        width, region = clearance.widest_region(verified, self.start, c.max_clearance, c.eight_way)
+        path = clearance.shortest_path(region, self.start, c.eight_way) if width else None
+        return {"width": width, "path": path, "proven": False}
 
     # ---------------- Lanes
 
     def _build_lanes(self) -> None:
         width, r = self.config.width, self.config.sight
         pitch = 2 * r + 1
-        self.centres = sorted({min(cx, width - 1 - r) for cx in range(r, width + r, pitch)})
-        self.lane_cols = {c: [] for c in self.centres}
+        self.lane_centers = sorted({min(cx, width - 1 - r) for cx in range(r, width + r, pitch)})
+        self.lane_cols = {c: [] for c in self.lane_centers}
         for col in range(width):
-            self.lane_cols[min(self.centres, key=lambda c: (abs(c - col), c))].append(col)
+            self.lane_cols[min(self.lane_centers, key=lambda c: (abs(c - col), c))].append(col)
         n = len(self._positions)
         self.group_of = {}
         order = sorted(self._positions, key=lambda i: self._positions[i][0])
         for k, index in enumerate(order):
-            for c in self.centres[k * len(self.centres) // n : (k + 1) * len(self.centres) // n]:
+            for c in self.lane_centers[
+                k * len(self.lane_centers) // n : (k + 1) * len(self.lane_centers) // n
+            ]:
                 self.group_of[c] = index
 
     # ---------------- What is still worth reading
 
-    def _band_mask(self, path, k: int, keep) -> np.ndarray:
-        mask = np.zeros_like(self.mines)
+    def _work_tiers(self, region: np.ndarray) -> list[np.ndarray]:
+        """Return work masks in assignment priority, reusing the upper-bound region."""
         c = self.config
-        for x, y in clearance.band(path, k, c.width, c.height, c.eight_way):
-            if keep(x, y):
-                mask[y, x] = True
-        return mask
-
-    def compute_work(self) -> list[np.ndarray]:
-        """Masks of cells still worth reading, highest priority first."""
-        c = self.config
-        eight = c.eight_way
-        optimistic = self._optimistic()
-        U = self._capped(clearance.max_width(optimistic, self.start, eight))
-        mines, looks = self.mines, self.looks
-        labels, _ = ndimage.label(optimistic >= U, structure=SQUARE if eight else None)
-        S = labels == labels[self.start[1], self.start[0]]
-        near = (
-            ndimage.binary_dilation(S, structure=SQUARE if eight else CROSS, iterations=U - 1)
-            if U > 1
-            else S
-        )
-        P = c.passes_needed
-        first = 1 if (c.passes == "band" and P > 1) else P
-        tier1 = near & ~mines & (looks < first)
-        tier2 = np.zeros_like(tier1)
-        if first < P and (c.overlap or not tier1.any()):
-            path = self._candidate_path(U, optimistic)
-            if path:
-                tier2 = self._band_mask(
-                    path, U, lambda x, y: not mines[y, x] and first <= looks[y, x] < P
-                )
-        self.path_width = U
-
-        def focus_mask():
-            path = self._candidate_path(U, optimistic)
-            if not path:
-                return np.zeros_like(tier1)
-            return self._band_mask(path, U, lambda x, y: not mines[y, x] and looks[y, x] < P)
-
+        width = self.upper_bound
+        needs_reading = ~self.mines & (self.looks < c.passes_needed)
         band_only = c.cover == "band" or (
-            c.cover == "auto" and P * max(1, c.scan_slow) >= c.cost_switch
+            c.cover == "auto" and c.passes_needed * max(1, c.scan_slow) >= c.cost_switch
         )
+        prioritize_band = (
+            band_only or c.focus == "path" or (c.focus == "auto" and c.passes_needed > 1)
+        )
+
+        first_pass_only = c.passes == "band" and c.passes_needed > 1
+        near = clearance.clearance_band(region, width, c.eight_way) & needs_reading
+        first_pass = self.looks < 1
+        broad_work = near & first_pass if first_pass_only else near
+        revisit_band = first_pass_only and (c.overlap or not broad_work.any())
+        if not (prioritize_band or revisit_band):
+            return [broad_work]
+
+        path = self._candidate_path(region)
+        path_mask = np.zeros_like(self.mines)
+        if path:
+            xs, ys = zip(*path)
+            path_mask[ys, xs] = True
+        band_work = clearance.clearance_band(path_mask, width, c.eight_way) & needs_reading
         if band_only:
-            return [focus_mask()]
-        tiers = [tier1, tier2]
-        if c.focus == "path" or (c.focus == "auto" and P > 1):
-            tiers.insert(0, focus_mask())
-        return tiers
+            return [band_work]
+        if prioritize_band:
+            return [band_work, broad_work]
+        return [broad_work, band_work & ~first_pass]
 
-    def _candidate_path(self, U: int, optimistic: np.ndarray):
-        eight = self.config.eight_way
-        pess = self._pessimistic(1)
-        for dist in (pess, optimistic):
+    def _candidate_path(self, region: np.ndarray) -> list[Cell] | None:
+        """Prefer a route read once, then reuse a still-valid candidate on the chosen map."""
+        c = self.config
+        width = self.upper_bound
+        read_once = False
+        # With one required pass, the proof check has already ruled out a read route.
+        if c.passes_needed > 1:
+            one_pass = clearance.reachable_region(
+                self._verified_clearance(1), width, self.start, c.eight_way
+            )
+            if one_pass[0].any():
+                region = one_pass
+                read_once = True
+
+        if self._candidate is not None:
+            cached_width, cached_read_once, path = self._candidate
             if (
-                self.candidate
-                and self.candidate[0] == U
-                and self.candidate[1] == (dist is pess)
-                and all(dist[y, x] >= U for x, y in self.candidate[2])
+                cached_width == width
+                and cached_read_once == read_once
+                and all(region[y, x] for x, y in path)
             ):
-                return self.candidate[2]
-            path = clearance.shortest_path(dist, U, self.start, eight)
-            if path:
-                self.candidate = (U, dist is pess, path)
-                self.path = path
                 return path
-        return None
+        path = clearance.shortest_path(region, self.start, c.eight_way)
+        if path:
+            self._candidate = (width, read_once, path)
+        return path
 
-    def segments(self, mask: np.ndarray, claimed: set) -> list[tuple[int, int, int, int]]:
+    def _segments(
+        self, mask: np.ndarray, claimed: set[tuple[int, int]]
+    ) -> list[tuple[int, int, int, int]]:
         """[(lane, lo, hi, cells)] runs of rows with work in each lane, minus claimed rows."""
         out = []
-        for c in self.centres:
+        for c in self.lane_centers:
             counts = mask[:, self.lane_cols[c]].sum(axis=1)
             run = []
             for y in np.flatnonzero(counts):
@@ -238,7 +214,7 @@ class PruneSweep:
 
     # ---------------- Planning
 
-    def _steps(self, a: Cell, b: Cell) -> float:
+    def _transit_cost(self, a: Cell, b: Cell) -> float:
         dx, dy = abs(a[0] - b[0]), abs(a[1] - b[1])
         if self.config.eight_way:
             return max(dx, dy) + (2**0.5 - 1) * min(dx, dy)
@@ -252,7 +228,7 @@ class PruneSweep:
         if self.config.eight_way:
             adjacent = max(abs(pos[0] - point[0]), abs(pos[1] - point[1])) == 1
         else:
-            adjacent = self._steps(pos, point) == 1
+            adjacent = self._transit_cost(pos, point) == 1
         return adjacent and any(
             p == point and i not in self.jobs for i, p in self._positions.items() if i != index
         )
@@ -260,17 +236,49 @@ class PruneSweep:
     def plan(self, positions: dict[int, Cell], paused=frozenset()) -> dict[int, Job]:
         """Update jobs for the drones' current cells; returns {drone index: job} of busy drones.
 
-        Drones are handled in the iteration order of `positions` (use index order).
+        Existing jobs are updated in the order of `positions`. Idle drones are assigned by ID.
         """
         self._positions = dict(positions)
-        if self.done or self.check_proven():
+        if self.done:
+            return {}
+
+        c = self.config
+        optimistic = clearance.distance_to_mines(self.mines, c.eight_way)
+        self.upper_bound, region = clearance.widest_region(
+            optimistic, self.start, c.max_clearance, c.eight_way
+        )
+        if self.upper_bound == 0:
+            self.result = {"width": 0, "path": None}
             self.jobs.clear()
             return {}
-        c = self.config
-        tiers = self.compute_work()
-        work = np.logical_or.reduce(tiers)
-        self.work = work
-        height = c.height
+
+        verified = self._verified_clearance(c.passes_needed)
+        verified_region = clearance.reachable_region(
+            verified, self.upper_bound, self.start, c.eight_way
+        )
+        if verified_region[0].any():
+            self.result = {
+                "width": self.upper_bound,
+                "path": clearance.shortest_path(verified_region, self.start, c.eight_way),
+            }
+            self.jobs.clear()
+            return {}
+
+        tiers = self._work_tiers(region)
+        self.work = np.logical_or.reduce(tiers)
+        self._update_jobs(self.work)
+        idle = sorted(i for i in self._positions if i not in self.jobs and i not in paused)
+        for index in idle:
+            claimed = self._claimed_rows()
+            for tier in tiers:
+                segments = self._segments(tier, claimed)
+                if segments:
+                    self._assign_job(index, self._choose_segment(index, segments))
+                    break
+        return dict(self.jobs)
+
+    def _update_jobs(self, work: np.ndarray) -> None:
+        """Start scans at their entry and release finished or obsolete jobs."""
         for index, pos in self._positions.items():
             job = self.jobs.get(index)
             if not job:
@@ -280,28 +288,18 @@ class PruneSweep:
             self.stall[index] = (pos, ticks)
             if not job.scan and self._reached(index, job.entry):
                 job.scan = True
-            ys = sorted((job.entry[1], job.end[1]))
-            if job.scan:
-                y = pos[1]
-                ys = (y - 1, job.end[1] + 1) if job.end[1] >= y else (job.end[1] - 1, y + 1)
-            lo = max(0, ys[0] if job.scan else ys[0] - 1)
-            hi = min(height - 1, ys[1] if job.scan else ys[1] + 1)
-            left = work[lo : hi + 1, self.lane_cols[job.lane]].any()
+            start_row = pos[1] if job.scan else job.entry[1]
+            end_row = job.end[1]
+            lo = max(0, min(start_row, end_row) - 1)
+            hi = min(self.config.height - 1, max(start_row, end_row) + 1)
+            has_work = work[lo : hi + 1, self.lane_cols[job.lane]].any()
+            stall_limit = self.config.stall
             if (
-                not left
+                not has_work
                 or (job.scan and self._reached(index, job.end))
-                or (c.stall is not None and ticks >= c.stall)
+                or (stall_limit is not None and ticks >= stall_limit)
             ):
-                del self.jobs[index]
-                self.stall.pop(index, None)
-        idle = sorted(i for i in self._positions if i not in self.jobs and i not in paused)
-        for index in idle:
-            claimed = self._claimed_rows()
-            segs = next((found for tier in tiers if (found := self.segments(tier, claimed))), None)
-            if not segs:
-                continue
-            self._take(index, self._pick(index, segs))
-        return dict(self.jobs)
+                self.job_done(index)
 
     def job_done(self, index: int) -> None:
         """The executor finished (or abandoned) the drone's job: its rows go back to the pool."""
@@ -310,7 +308,7 @@ class PruneSweep:
 
     def _claimed_rows(self) -> set[tuple[int, int]]:
         claimed = set()
-        r = self.config.along
+        r = self.config.along_track_radius
         for index, job in self.jobs.items():
             a = self._positions[index][1] if job.scan else job.entry[1]
             b = job.end[1]
@@ -318,9 +316,9 @@ class PruneSweep:
                 claimed.add((job.lane, y))
         return claimed
 
-    def _flight(self, lo: int, hi: int) -> tuple[int, int]:
+    def _scan_endpoints(self, lo: int, hi: int) -> tuple[int, int]:
         """Rows to fly so a (2 * along + 1)-row view covers rows lo..hi, as (a, b) with a != b."""
-        height, r = self.config.height, self.config.along
+        height, r = self.config.height, self.config.along_track_radius
         if hi - lo >= 2 * r:
             a, b = lo + r, hi - r
         else:
@@ -329,15 +327,15 @@ class PruneSweep:
             b = a + 1 if a + 1 <= height - 1 else a - 1
         return a, b
 
-    def _pick(self, index: int, segs) -> tuple[int, Cell, Cell]:
+    def _choose_segment(self, index: int, segments) -> tuple[int, Cell, Cell]:
         c = self.config
         here = self._positions[index]
         slow = max(1, c.scan_slow)
         best, best_key = None, None
-        for lane, lo, hi, cells in segs:
-            a, b = self._flight(lo, hi)
+        for lane, lo, hi, cells in segments:
+            a, b = self._scan_endpoints(lo, hi)
             for entry, end in (((lane, a), (lane, b)), ((lane, b), (lane, a))):
-                trip = self._steps(here, entry)
+                trip = self._transit_cost(here, entry)
                 if c.assign == "rate":
                     key = -cells / (trip + abs(end[1] - entry[1]) * slow + 1)
                 else:
@@ -347,8 +345,8 @@ class PruneSweep:
                     best, best_key = (lane, entry, end), key
         return best
 
-    def _take(self, index: int, seg: tuple[int, Cell, Cell]) -> None:
-        lane, entry, end = seg
+    def _assign_job(self, index: int, segment: tuple[int, Cell, Cell]) -> None:
+        lane, entry, end = segment
         if self._positions[index] == entry:
             # Nothing is read without moving: start one row further back, or fly it reversed.
             back = (entry[0], entry[1] + (1 if end[1] < entry[1] else -1))

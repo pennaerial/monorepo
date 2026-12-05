@@ -19,6 +19,7 @@ from scipy import ndimage
 NEIGHBOURS = ((1, 0), (-1, 0), (0, -1), (0, 1))
 DIAGONALS = ((1, 1), (1, -1), (-1, 1), (-1, -1))
 SQUARE = np.ones((3, 3), dtype=bool)
+CROSS = ndimage.generate_binary_structure(2, 1)
 
 
 def start_cell(width: int, height: int) -> tuple[int, int]:
@@ -33,56 +34,43 @@ def moves(eight: bool = False) -> list[tuple[int, int, float]]:
 
 
 def distance_to_mines(blocked: np.ndarray, eight: bool = False) -> np.ndarray:
-    """Each cell's distance to the nearest blocked cell or side wall (0 on blocked cells).
-
-    Peels the free area one ring at a time: a cell survives a round if it and its side
-    neighbours (all 8 with eight=True) did, with side walls blocked and top/bottom open.
-    """
-    free = ~blocked
-    dist = free.astype(np.int32)
-    height, width = free.shape
-    offsets = (
-        [(dy, dx) for dy in range(3) for dx in range(3)]
-        if eight
-        else ((1, 1), (0, 1), (2, 1), (1, 0), (1, 2))
-    )
-    k = 1
-    while free.any():
-        padded = np.pad(free, ((1, 1), (0, 0)), constant_values=True)
-        padded = np.pad(padded, ((0, 0), (1, 1)), constant_values=False)
-        survived = np.ones_like(free)
-        for dy, dx in offsets:
-            survived &= padded[dy : dy + height, dx : dx + width]
-        free = survived
-        k += 1
-        dist[free] = k
-    return dist
+    """Distance to the nearest blocked cell or side wall (0 on blocked cells)."""
+    free_with_walls = np.pad(~blocked, ((0, 0), (1, 1)), constant_values=False)
+    metric = "chessboard" if eight else "taxicab"
+    return ndimage.distance_transform_cdt(free_with_walls, metric=metric)[:, 1:-1]
 
 
-def connects(dist: np.ndarray, k: int, start, eight: bool = False) -> bool:
-    """True if a walk from `start` to the top row exists through cells with dist >= k."""
-    if dist[start[1], start[0]] < k:
-        return False
-    labels, _ = ndimage.label(dist >= k, structure=SQUARE if eight else None)
-    return labels[start[1], start[0]] in labels[0]
+def reachable_region(dist: np.ndarray, width: int, start, eight: bool = False) -> np.ndarray:
+    """Cells reachable from the start while maintaining the requested clearance."""
+    walkable = dist >= width
+    x, y = start
+    if not walkable[y, x]:
+        return np.zeros_like(walkable)
+    labels, _ = ndimage.label(walkable, structure=SQUARE if eight else CROSS)
+    return labels == labels[y, x]
 
 
-def max_width(dist: np.ndarray, start, eight: bool = False) -> int:
-    """The largest k for which a path gets through."""
-    k = 0
-    while connects(dist, k + 1, start, eight):
-        k += 1
-    return k
+def widest_region(
+    dist: np.ndarray, start, max_clearance: int, eight: bool = False
+) -> tuple[int, np.ndarray | None]:
+    """Highest allowed clearance that reaches the far edge, and its reachable region."""
+    x, y = start
+    upper = min(int(dist[y, x]), max_clearance)
+    for width in range(upper, 0, -1):
+        region = reachable_region(dist, width, start, eight)
+        if region[0].any():
+            return width, region
+    return 0, None
 
 
-def shortest_path(dist: np.ndarray, k: int, start, eight: bool = False):
-    """Shortest path from `start` to the top row through cells with dist >= k, or None.
+def shortest_path(region: np.ndarray, start, eight: bool = False):
+    """Shortest path from the start to the far edge through the given region, or None.
 
     A* with the rows still to go as the heuristic. Returns cells from start to goal.
     """
     steps = moves(eight)
-    height, width = dist.shape
-    ok = (dist >= k).tolist()
+    height, width = region.shape
+    ok = region.tolist()
     if not ok[start[1]][start[0]]:
         return None
     best = {start: 0}
@@ -113,19 +101,10 @@ def shortest_path(dist: np.ndarray, k: int, start, eight: bool = False):
     return None
 
 
-def widest_path(dist: np.ndarray, start, eight: bool = False):
-    """(clearance, path): the widest path and the shortest of those; (0, None) if none."""
-    k = max_width(dist, start, eight)
-    return (k, shortest_path(dist, k, start, eight)) if k else (0, None)
-
-
-def band(path, k: int, width: int, height: int, eight: bool = False) -> set[tuple[int, int]]:
-    """Every cell within k - 1 steps of the path: the cells that must be mine-free for width k."""
-    h = k - 1
-    cells = set()
-    for x, y in path:
-        for yy in range(max(0, y - h), min(height, y + h + 1)):
-            reach = h if eight else h - abs(yy - y)
-            for xx in range(max(0, x - reach), min(width, x + reach + 1)):
-                cells.add((xx, yy))
-    return cells
+def clearance_band(region: np.ndarray, width: int, eight: bool = False) -> np.ndarray:
+    """Include all in-grid cells within width - 1 steps of the given cells."""
+    if width <= 1:
+        return region
+    return ndimage.binary_dilation(
+        region, structure=SQUARE if eight else CROSS, iterations=width - 1
+    )

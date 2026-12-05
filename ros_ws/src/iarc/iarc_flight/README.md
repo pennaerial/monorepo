@@ -228,15 +228,16 @@ bottom-centre cell). The planner proves the widest walkable path, as clearance i
 - The optimistic map counts unread cells as free (an upper bound on the width); the
   pessimistic map counts cells without a clean reading as mines (a lower bound). When they
   meet, the answer is proven and the drone flies home.
-- Only unread cells within U - 1 of the start's region at the optimistic width U can still
-  change the answer, so lanes are cut down to runs of those cells and nothing else is flown.
+- Only unread cells within U - 1 of the start's region at the optimistic width U can affect
+  a crossing at U. The solver reuses this region to select which lane segments to scan.
 - At each stop the solver gives the next lane run: a `move` leg to its entry at
   `transit_speed`, then a `scan` leg along the lane at `scan_speed`.
 
-Coverage (`prunesweep/coverage.py`) counts every grid cell lying wholly inside a detected
+Coverage (`survey_grid.py`) counts every grid cell lying wholly inside a detected
 frame's ground footprint, shrunk by `coverage_inset` (0.3 m) for position error, once per
 leg. Lanes are spaced from the camera footprint at the survey altitude (11 cells across,
-7 along at 3 m). Mine estimates become mine cells: with the path on cell centres, avoiding
+7 along at 3 m). `MineMap` shares one frame projector between coverage and detections
+and converts mine estimates to grid cells. With the path on cell centres, avoiding
 a mine's cell keeps the path at least 1 ft from it, as the rules require.
 
 `deadline` (seconds of search) ends the survey early with the best unproven answer. The

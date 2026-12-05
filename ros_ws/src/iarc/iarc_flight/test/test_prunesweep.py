@@ -111,7 +111,7 @@ def test_irrelevant_cells_are_never_flown():
     solver.mines[15, :] = True
     solver.mines[15, 4] = False
     solver.plan({0: (10, 29)})
-    assert solver.path_width == 1
+    assert solver.upper_bound == 1
     assert solver.work[:, :].any()
     solver.looks[:] = 1
     solver.plan({0: (10, 29)})
@@ -121,5 +121,5 @@ def test_irrelevant_cells_are_never_flown():
 def test_along_track_reach_sets_flight_rows():
     config = PruneSweepConfig(width=40, height=150, sight=5, reach=3)
     solver = PruneSweep(config, {0: (20, 149)})
-    assert solver.centres == [5, 16, 27, 34]
-    assert solver._flight(10, 30) == (13, 27)
+    assert solver.lane_centers == [5, 16, 27, 34]
+    assert solver._scan_endpoints(10, 30) == (13, 27)

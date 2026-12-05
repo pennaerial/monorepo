@@ -8,19 +8,9 @@ from collections import deque
 
 import numpy as np
 
-from iarc_flight.prunesweep import (
-    Coverage,
-    FieldGrid,
-    PruneSweep,
-    PruneSweepConfig,
-    footprint_radii,
-    mine_cells,
-)
+from iarc_flight.prunesweep import PruneSweep, PruneSweepConfig
+from iarc_flight.survey_grid import FIELD_X, FIELD_Y, Coverage, FieldGrid, footprint_radii
 from iarc_flight.trajectories.min_snap import Keyframe
-
-# Competition arena in Gazebo ENU; kept independent of the simulation package.
-FIELD_X = (-12.192, 12.192)
-FIELD_Y = (5.0, 96.44)
 
 
 def enu_to_ned(point, origin=(0.0, 0.0, 0.0)) -> np.ndarray:
@@ -32,8 +22,6 @@ def enu_to_ned(point, origin=(0.0, 0.0, 0.0)) -> np.ndarray:
 def plan_path(altitude: float = 3.0, origin=(0.0, 0.0, 0.0), mine_map=None) -> list[Keyframe]:
     """Seven alternating lanes, ending at rest, with fixed north yaw.
 
-    Placeholder policy: replace this function with the new planning algorithm.
-    mine_map is available for future planning; the placeholder does not use it.
     The 3 m survey altitude and downward X500 camera give nominal overlapping
     footprints across the whole field. No mine ground truth is used here.
     """
@@ -50,21 +38,23 @@ def plan_path(altitude: float = 3.0, origin=(0.0, 0.0, 0.0), mine_map=None) -> l
     return targets
 
 
-class SearchPlanner:
-    """Own remaining targets, deferred replacements, and automatic return home."""
+class _SurveyRoute:
+    """Manage queued waypoints, deferred replacement, and the return leg."""
 
-    def __init__(self, altitude=3.0, origin=(0, 0, 0), mine_map=None, tolerance=0.3, ground_z=0):
-        """Call the replaceable policy once and initialize a fresh route."""
-        self.mine_map = mine_map  # Live map reference for future adaptive planning.
-        self._queue = deque(plan_path(altitude, origin, mine_map))
-        self.pending_path = None
+    _home_mode = "scan"
+
+    def __init__(self, tolerance, ground_z):
+        self._targets: deque[Keyframe] | None = None
+        self.pending_path: list[Keyframe] | None = None
         self.home = None
         self.returning = self.complete = False
         self.tolerance, self.ground_z = tolerance, ground_z
 
     def set_home(self, position) -> None:
         """Capture the measured post-takeoff position as the final return target."""
-        self.home = Keyframe(x=position[0], y=position[1], z=position[2], yaw=0, mode="scan")
+        self.home = Keyframe(
+            x=position[0], y=position[1], z=position[2], yaw=0, mode=self._home_mode
+        )
 
     def replace_path(self, waypoints: list[Keyframe]) -> None:
         """Validate a replacement; the latest request wins at the next stopped waypoint."""
@@ -76,33 +66,55 @@ class SearchPlanner:
             raise ValueError("Replacement targets must be finite and above the NED ground plane")
         self.pending_path = validated
 
-    def metadata(self) -> dict:
-        """Planner details for the exported map."""
-        return {"planner": "lanes"}
+    def _apply_replacement(self) -> None:
+        self._targets, self.pending_path = deque(self.pending_path), None
+        self.returning = self.complete = False
+
+    def _survey_target(self, position, elapsed) -> Keyframe | None:
+        return None
+
+    def _needs_leg(self, position, target: Keyframe) -> bool:
+        return (
+            np.linalg.norm(np.asarray(position) - [target.x, target.y, target.z]) >= self.tolerance
+        )
 
     def next_target(self, position, elapsed: float | None = None) -> Keyframe | None:
-        """Select the next target at a stop, or report completion after returning home."""
+        """Select the next target at a stop, then return home and finish."""
         if self.home is None:
             raise RuntimeError("Set home before requesting a flight target")
         if self.pending_path is not None:
-            self._queue, self.pending_path = deque(self.pending_path), None
-            self.returning = self.complete = False
-        while True:
-            if not self._queue:
-                if self.returning:
-                    self.complete = True
-                    return None
-                self.returning = True
-                self._queue.append(self.home)
-            target = self._queue.popleft()
-            if (
-                np.linalg.norm(np.asarray(position) - [target.x, target.y, target.z])
-                >= self.tolerance
-            ):
-                return target
+            self._apply_replacement()
+        if not self.returning:
+            if self._targets is None:
+                target = self._survey_target(position, elapsed)
+                if target is not None:
+                    return target
+            else:
+                while self._targets:
+                    target = self._targets.popleft()
+                    if self._needs_leg(position, target):
+                        return target
+
+            self.returning = True
+            if self._needs_leg(position, self.home):
+                return self.home
+
+        self.complete = True
+        return None
 
 
-class PruneSweepPlanner:
+class SearchPlanner(_SurveyRoute):
+    """Fly the fixed survey route."""
+
+    def __init__(self, altitude=3.0, origin=(0, 0, 0), mine_map=None, tolerance=0.3, ground_z=0):
+        super().__init__(tolerance, ground_z)
+        self._targets = deque(plan_path(altitude, origin, mine_map))
+
+    def metadata(self) -> dict:
+        return {"planner": "lanes"}
+
+
+class PruneSweepPlanner(_SurveyRoute):
     """Single-drone PruneSweep survey with the SearchPlanner interface.
 
     At each stop it asks the solver for the drone's next lane run: a "move" leg to the run's
@@ -111,6 +123,8 @@ class PruneSweepPlanner:
     `deadline` seconds of search; the answer at that point is kept in `answer`. Then it flies
     home. A replace_path() call overrides the survey, as with SearchPlanner.
     """
+
+    _home_mode = "move"
 
     def __init__(
         self,
@@ -122,9 +136,9 @@ class PruneSweepPlanner:
         config: PruneSweepConfig | None = None,
         inset: float = 0.3,
         deadline: float | None = None,
-        camera_offset_frd=(0.0, 0.0, -0.1),
     ):
         """Build the field grid and coverage, and hook coverage into the mine map's frames."""
+        super().__init__(tolerance, ground_z)
         self.grid = FieldGrid(origin_enu=tuple(float(v) for v in origin))
         if config is None:
             sight, reach = footprint_radii(altitude, margin=inset)
@@ -132,28 +146,24 @@ class PruneSweepPlanner:
                 width=self.grid.width, height=self.grid.height, sight=sight, reach=reach, stall=None
             )
         self.config = config
-        self.coverage = Coverage(self.grid, camera_offset_frd, ground_z, inset)
+        self.coverage = Coverage(self.grid, inset)
         self.mine_map = mine_map
         if mine_map is not None:
             mine_map.coverage = self.coverage
         self.altitude, self.deadline = altitude, deadline
-        self.tolerance, self.ground_z = tolerance, ground_z
         self.solver = None
-        self.home = None
-        self.pending_path = None
-        self._manual = None  # Replacement targets, once replace_path() has overridden the survey.
         self.answer = None
         self.end_reason = None
-        self.returning = self.complete = False
 
     def set_home(self, position) -> None:
-        """Capture the post-takeoff position as the return target and start the solver."""
-        self.home = Keyframe(x=position[0], y=position[1], z=position[2], yaw=0, mode="move")
+        """Start the solver from the post-takeoff position."""
+        super().set_home(position)
         self.solver = PruneSweep(self.config, {0: self.grid.cell_of_ned(position, clamp=True)})
 
-    def replace_path(self, waypoints: list[Keyframe]) -> None:
-        """Validate a replacement; the latest request wins at the next stopped waypoint."""
-        SearchPlanner.replace_path(self, waypoints)
+    def _apply_replacement(self) -> None:
+        super()._apply_replacement()
+        if self.end_reason is None:
+            self._end_survey("replaced")
 
     def _end_survey(self, reason: str) -> None:
         self.answer = self.solver.anytime_answer()
@@ -165,7 +175,7 @@ class PruneSweepPlanner:
             return None
         self.solver.looks = self.coverage.looks
         if self.mine_map is not None:
-            self.solver.mines = mine_cells(self.mine_map.mines, self.grid)
+            self.solver.mines = self.mine_map.mine_mask(self.grid)
         cell = self.grid.cell_of_ned(position, clamp=True)
         for _ in range(3):
             job = self.solver.plan({0: cell}).get(0)
@@ -186,38 +196,6 @@ class PruneSweepPlanner:
         mode = "scan" if job.scan else "move"
         return Keyframe(x=north, y=east, z=-self.altitude, yaw=0.0, mode=mode)
 
-    def next_target(self, position, elapsed: float | None = None) -> Keyframe | None:
-        """The next leg's target at a stop, home once the survey ends, then None when done."""
-        if self.home is None:
-            raise RuntimeError("Set home before requesting a flight target")
-        if self.pending_path is not None:
-            self._manual, self.pending_path = deque(self.pending_path), None
-            self.returning = self.complete = False
-            if self.end_reason is None:
-                self._end_survey("replaced")
-        while not self.returning:
-            if self._manual is not None:
-                if not self._manual:
-                    break
-                target = self._manual.popleft()
-                if np.linalg.norm(np.asarray(position) - [target.x, target.y, target.z]) >= (
-                    self.tolerance
-                ):
-                    return target
-                continue
-            target = self._survey_target(position, elapsed)
-            if target is None:
-                break
-            return target
-        if not self.returning:
-            self.returning = True
-            if np.linalg.norm(np.asarray(position) - [self.home.x, self.home.y, self.home.z]) >= (
-                self.tolerance
-            ):
-                return self.home
-        self.complete = True
-        return None
-
     def metadata(self) -> dict:
         """Planner settings, coverage counts and the answer (path in local NED) for the map."""
         answer = None
@@ -234,7 +212,7 @@ class PruneSweepPlanner:
             "survey_end": self.end_reason,
             "answer": answer,
             "sight_cells": self.config.sight,
-            "reach_cells": self.config.along,
+            "reach_cells": self.config.along_track_radius,
             "passes": self.coverage.pass_id,
             "coverage_frames": self.coverage.frames,
             "cells_read": int((self.coverage.looks > 0).sum()),

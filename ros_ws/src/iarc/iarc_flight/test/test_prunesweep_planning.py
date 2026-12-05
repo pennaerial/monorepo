@@ -4,9 +4,10 @@ import math
 
 import numpy as np
 import pytest
-from iarc_flight.minemap import FrameContext, MineEstimate, MineMap
+from iarc_flight.minemap import FrameContext, FrameProjector, MineEstimate, MineMap
 from iarc_flight.planning import PruneSweepPlanner
-from iarc_flight.prunesweep import Coverage, FieldGrid, clearance, footprint_radii, mine_cells
+from iarc_flight.prunesweep import clearance
+from iarc_flight.survey_grid import Coverage, FieldGrid, footprint_radii
 
 HFOV, W, H = 1.74, 1280, 960  # x500_mono_cam_down (gz-models/models/mono_cam/model.sdf).
 FX = (W / 2) / math.tan(HFOV / 2)
@@ -42,18 +43,19 @@ def test_coverage_counts_cells_once_per_pass():
     grid = FieldGrid()
     coverage = Coverage(grid)
     north, east = grid.centre_ned((20, 100))
-    polygon = coverage.footprint(level_frame(north, east))
+    projector = FrameProjector(level_frame(north, east))
+    polygon = coverage.footprint(projector)
     across, along = np.ptp(polygon, axis=0)  # ENU (east, north) extents.
     assert across == pytest.approx(2 * 3.1 * math.tan(HFOV / 2))
     assert along == pytest.approx(across * H / W)
     coverage.begin_pass()
-    first = coverage.observe(level_frame(north, east))
+    first = coverage.observe(projector)
     rows, cols = np.nonzero(coverage.looks)
     assert first == len(rows) and 11 <= np.ptp(cols) + 1 <= 12 and 8 <= np.ptp(rows) + 1 <= 9
     assert (20, 100) in set(zip(cols, rows))
-    assert coverage.observe(level_frame(north, east)) == 0  # Same pass: no new readings.
+    assert coverage.observe(projector) == 0  # Same pass: no new readings.
     coverage.begin_pass()
-    assert coverage.observe(level_frame(north, east)) == first
+    assert coverage.observe(projector) == first
     assert coverage.looks.max() == 2
 
 
@@ -63,7 +65,8 @@ def test_coverage_inset_shrinks_the_read_area():
     loose, tight = Coverage(grid), Coverage(grid, inset=0.6)
     for c in (loose, tight):
         c.begin_pass()
-    assert tight.observe(level_frame(north, east)) < loose.observe(level_frame(north, east))
+    projector = FrameProjector(level_frame(north, east))
+    assert tight.observe(projector) < loose.observe(projector)
 
 
 def test_mine_cells_with_and_without_margin():
@@ -71,9 +74,11 @@ def test_mine_cells_with_and_without_margin():
     north, east = grid.centre_ned((10, 50))
     mine = MineEstimate(0, [north, east, 0.0], 0.9, 2, 0.0, 0.0)
     outside = MineEstimate(1, [0.0, 0.0, 0.0], 0.9, 2, 0.0, 0.0)  # South of the start edge.
-    assert list(zip(*np.nonzero(mine_cells([mine, outside], grid)))) == [(50, 10)]
-    assert mine_cells([mine], grid, margin=0.65).sum() == 5  # The cell and its 4 side neighbours.
-    assert mine_cells([mine], grid, min_observations=3).sum() == 0
+    mine_map = MineMap()
+    mine_map.mines = [mine, outside]
+    assert list(zip(*np.nonzero(mine_map.mine_mask(grid)))) == [(50, 10)]
+    assert mine_map.mine_mask(grid, margin=0.65).sum() == 5  # The cell and its 4 side neighbours.
+    assert mine_map.mine_mask(grid, min_observations=3).sum() == 0
 
 
 def true_mines(grid, seed, rate=0.0225):
@@ -100,7 +105,7 @@ def fly(planner, mine_map, truth, start, step=0.5, max_legs=400):
             stamp += step / 2.0
             frame = level_frame(p[0], p[1], -p[2], stamp)
             mine_map.start_frame(frame, [])
-            polygon = planner.coverage.footprint(frame)
+            polygon = planner.coverage.footprint(FrameProjector(frame))
             for row, col in zip(*np.nonzero(planner.coverage.cells_inside(polygon) & truth)):
                 north, east = grid.centre_ned((col, row))
                 mine_map.observe([north, east, 0.0], 1.0, stamp)
@@ -117,7 +122,7 @@ def test_closed_loop_survey_proves_the_true_widest_path(seed):
     assert planner.complete and planner.end_reason == "proven"
     start = clearance.start_cell(planner.grid.width, planner.grid.height)
     true_dist = clearance.distance_to_mines(truth)
-    best = min(clearance.max_width(true_dist, start), planner.config.max_clearance)
+    best, _ = clearance.widest_region(true_dist, start, planner.config.max_clearance)
     answer = planner.answer
     assert answer["proven"] and answer["width"] == best
     assert all(true_dist[y, x] >= best for x, y in answer["path"])  # Safe on the true map.
@@ -136,8 +141,11 @@ def test_closed_loop_skips_cells_that_cannot_change_the_answer():
     fly(planner, mine_map, truth, start=(0.0, 0.0, -3.0))
     assert planner.end_reason == "proven" and planner.answer["width"] == 5
     assert (planner.coverage.looks[10:-10, 36:] == 0).all()
-    band = clearance.band(planner.answer["path"], 5, planner.grid.width, planner.grid.height)
-    assert all(planner.coverage.looks[y, x] > 0 for x, y in band)  # The answer's band was read.
+    path_mask = np.zeros_like(truth)
+    for x, y in planner.answer["path"]:
+        path_mask[y, x] = True
+    band = clearance.clearance_band(path_mask, 5)
+    assert (planner.coverage.looks[band] > 0).all()  # The answer's band was read.
 
 
 def test_deadline_ends_the_survey_with_an_unproven_answer():
