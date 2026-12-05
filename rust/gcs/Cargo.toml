@@ -20,12 +20,12 @@ cdr = "0.2.4"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 sha2 = "0.10"
 toml = "1.2"
+web-time = "1"
 
 [dev-dependencies]
 foxglove = { version = "0.30.3", default-features = false, features = ["websocket"] }
-pennair-agent = { path = "../agent" }
 # runtime for #[tokio::test]
-tokio = { version = "1.53.1", features = ["rt", "macros", "time", "net"] }
+tokio = { version = "1.53.1", features = ["rt", "macros", "time", "net", "test-util"] }
 
 [features]
 default = ["desktop"]
@@ -37,6 +37,7 @@ desktop = ["dioxus/desktop"]
 mobile = ["dioxus/mobile"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+agent = { path = "../agent" }
 tokio = { version = "1.53.1", features = ["net"] }
 tokio-tungstenite = "0.30.0"
 tungstenite = "0.30.0"

@@ -1,12 +1,11 @@
-use foxglove::{ChannelBuilder, Context, Schema};
+use agent::{config::AgentConfig, server::AgentServer};
 use gcs::{
     deployment::{BrowserDeployment, DeploymentClient, DeploymentProgress},
     ros::RosNode,
 };
-use pennair_agent::{config::AgentConfig, server::AgentServer};
-use ros_interfaces::{std_msgs, RosMessage};
-use std::{fs, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
-use tokio::sync::mpsc;
+use ros_interfaces::agent_msgs::msg::AgentState;
+use std::{fs, path::PathBuf, time::Duration};
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
 const TOKEN: &str = "foxglove-deployment-test-token-0123456789";
@@ -26,7 +25,6 @@ fn unique_test_root() -> PathBuf {
 async fn gcs_deploys_through_foxglove_services() {
     let root = unique_test_root();
     let config = AgentConfig {
-        bind_address: "127.0.0.1:0".parse::<SocketAddr>().unwrap(),
         agent_name: "air-test".into(),
         token: TOKEN.into(),
         deployment_root: root.clone(),
@@ -37,49 +35,44 @@ async fn gcs_deploys_through_foxglove_services() {
         systemctl: PathBuf::from("/usr/bin/true"),
         service_name: "pennair-autonomy.service".into(),
     };
-    let context = Arc::new(Context::new());
-    let telemetry = ChannelBuilder::new("/deployment_test")
-        .context(&context)
-        .message_encoding("cdr")
-        .schema(Schema::new(
-            std_msgs::msg::String::TYPE_NAME,
-            "ros2msg",
-            &[][..],
-        ))
-        .build_raw()
-        .unwrap();
-    let (server, _, _) = AgentServer::new(config)
-        .with_context(Arc::clone(&context))
-        .start_async()
+    let mut server = AgentServer::start(12, "127.0.0.1", 0, Some(config))
         .await
         .unwrap();
     let url = format!("ws://127.0.0.1:{}", server.port());
+    let (stop_sender, stop_receiver) = oneshot::channel();
+    let server_task = tokio::spawn(async move {
+        tokio::select! {
+            _ = server.spin() => {}
+            _ = stop_receiver => {}
+        }
+        server.stop().await;
+    });
 
     let (node_handle, mut node) = RosNode::new(64);
     let node_task = tokio::spawn(async move { node.spin().await });
     node_handle.connect(&url).await.unwrap();
+    assert!(matches!(
+        node_handle.connect("ws://127.0.0.1:1").await,
+        Err(gcs::ros::NodeError::AlreadyConnected(current_url)) if current_url == url
+    ));
 
     let (telemetry_sender, mut telemetry_receiver) = mpsc::unbounded_channel();
-    let telemetry_subscription = node_handle
-        .create_subscription::<std_msgs::msg::String>("/deployment_test", 10, move |message| {
-            let _ = telemetry_sender.send(message);
-        })
-        .await
-        .unwrap();
-    while !telemetry.has_sinks() {
-        tokio::task::yield_now().await;
-    }
-    let expected_telemetry = std_msgs::msg::String {
-        data: "same Foxglove connection".into(),
-    };
-    telemetry.log(&expected_telemetry.serialize().unwrap());
-    assert_eq!(
-        timeout(Duration::from_secs(2), telemetry_receiver.recv())
+    let telemetry_subscription = timeout(Duration::from_secs(5), async {
+        let subscription = node_handle
+            .create_subscription::<AgentState>("/agent_12/state", 10, move |message| {
+                let _ = telemetry_sender.send(message);
+            })
             .await
-            .expect("telemetry timed out")
-            .expect("telemetry channel closed"),
-        expected_telemetry
-    );
+            .unwrap();
+        let telemetry = telemetry_receiver
+            .recv()
+            .await
+            .expect("telemetry channel closed");
+        assert!(telemetry.ram_available_bytes <= telemetry.ram_total_bytes);
+        subscription
+    })
+    .await
+    .expect("agent telemetry timed out");
 
     let monorepo_config = br#"[deploy]
 paths = ["monorepo.toml", "ros_ws/src/package"]
@@ -150,6 +143,7 @@ paths = ["monorepo.toml", "ros_ws/src/package"]
         .expect("node shutdown timed out")
         .unwrap()
         .unwrap();
-    server.stop().wait().await;
+    stop_sender.send(()).unwrap();
+    server_task.await.unwrap();
     fs::remove_dir_all(root).unwrap();
 }

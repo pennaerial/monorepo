@@ -2,14 +2,13 @@
 
 ## Architecture
 
-Routine deployment goes through the GCS web app and the same Foxglove WebSocket
-connection used by the rest of the GCS. There is no deployment CLI connection
-and no SSH transport in this path.
+The GCS web app deploys through the same Foxglove WebSocket connection that
+carries Pi agent telemetry.
 
 | Component | Runs on | Responsibility |
 | --- | --- | --- |
 | GCS web app | User computer | Selects the repository, reads `monorepo.toml`, hashes files, calls deployment services, and displays progress |
-| `pennair-agent` | Raspberry Pi | Hosts Foxglove deployment services, stages and verifies files, activates a deployment, builds ROS packages, and restarts autonomy |
+| `agent` | Raspberry Pi | Publishes agent state, hosts deployment services, verifies and activates files, builds ROS packages, and restarts autonomy |
 | `pennair-protocol` | GCS and Pi | Defines the typed service payloads, authentication proofs, manifests, and binary file chunks |
 | Foxglove SDK | GCS and Pi | Supplies the WebSocket connection, channel protocol, service discovery, and service calls |
 
@@ -19,25 +18,19 @@ deployment semantics.
 
 ## One connection
 
-The Pi should expose one Foxglove server, normally at
-`ws://<pi-hostname>:8765`. That server can advertise both telemetry channels and
-the `/pennair/deployment/*` services. The GCS connects once, then uses the same
-`NodeHandle` for subscriptions, ordinary ROS-facing service calls, and
-deployment service calls.
-
-Do not start `pennair-agent` and a separate `foxglove_bridge` on the same port.
-The current agent is the Foxglove SDK server for deployment. A production image
-that also needs ROS telemetry must register or forward those telemetry channels
-through this same server instead of creating a second browser connection. That
-ROS telemetry integration still requires Pi testing.
+The agent serves `/agent_<id>/state` and the `/pennair/deployment/*` services
+at `ws://<pi-hostname>:8766`. Set `PENNAIR_AGENT_TOKEN` to enable deployment.
+The GCS uses the same `NodeHandle` for agent state subscriptions and deployment
+calls. The separate ROS bridge remains responsible for general ROS topics and
+services on port 8765.
 
 ## Deployment sequence
 
 1. The user enters the Pi URL and deployment token in Mission Control and connects.
 2. The user selects the repository folder in the browser.
 3. The GCS reads the selected `monorepo.toml` and retains only `[deploy].paths`.
-4. The GCS hashes those files and requests the Pi's active inventory.
-5. The GCS authenticates with a challenge and HMAC-SHA-256 proof.
+4. The GCS hashes those files and authenticates with a challenge and HMAC-SHA-256 proof.
+5. The GCS requests the Pi's active inventory.
 6. The GCS sends a signed manifest and the Pi identifies missing files.
 7. Missing files are sent in resumable binary chunks over Foxglove service calls.
 8. The Pi verifies every SHA-256 digest before activating the staged tree.
@@ -84,15 +77,16 @@ native end-to-end test using harmless build and restart substitutes. The test
 authenticates, transfers files, activates them, builds, restarts, deploys the
 same tree again, and confirms that unchanged files are not retransmitted.
 
-The browser target compiles, but a real browser, ARM64 Pi, ROS environment,
-systemd service, Wi-Fi interruption, TLS, and combined telemetry plus deployment
-server have not yet been exercised.
+The loopback test also receives agent state through the same connection.
+Browser runtime, ARM64 Pi, ROS, systemd, interrupted Wi-Fi, and TLS checks remain
+pending.
 
 Agent configuration:
 
 | Variable | Default |
 | --- | --- |
-| `PENNAIR_AGENT_BIND` | `0.0.0.0:8765` |
+| `AGENT_PORT` | `8766` |
+| `PENNAIR_AGENT_TOKEN` | Unset, deployment disabled |
 | `PENNAIR_AGENT_ROOT` | `$HOME/monorepo` |
 | `PENNAIR_AGENT_ROS_SETUP` | `/opt/ros/jazzy/setup.sh` |
 | `PENNAIR_AGENT_COLCON` | `colcon` |

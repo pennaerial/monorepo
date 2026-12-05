@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 pub const PROTOCOL_VERSION: u16 = 1;
-pub const DEFAULT_AGENT_PORT: u16 = 8765;
+pub const DEFAULT_AGENT_PORT: u16 = 8766;
 pub const MAX_FILE_CHUNK_SIZE: usize = 64 * 1024;
 pub const FOXGLOVE_JSON_ENCODING: &str = "json";
 pub const FOXGLOVE_FILE_CHUNK_ENCODING: &str = "pennair.file-chunk.v1";

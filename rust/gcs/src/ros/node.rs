@@ -25,6 +25,7 @@ const DEFAULT_SERVICE_ENCODING: &str = "cdr";
 #[derive(Debug)]
 pub enum NodeError {
     NodeStopped,
+    AlreadyConnected(String),
     Foxglove(FoxgloveClientError),
     ServiceNotAdvertised(String),
     ServiceTypeMismatch {
@@ -42,6 +43,10 @@ impl fmt::Display for NodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NodeStopped => write!(f, "ROS node is not running"),
+            Self::AlreadyConnected(url) => write!(
+                f,
+                "Already connected to {url}. Reopen GCS to switch servers."
+            ),
             Self::Foxglove(error) => write!(f, "{error}"),
             Self::ServiceNotAdvertised(name) => write!(f, "service {name} is not advertised"),
             Self::ServiceTypeMismatch {
@@ -74,6 +79,7 @@ struct PendingSubscription {
 
 pub struct RosNode {
     foxglove_client: FoxgloveClient,
+    connected_url: Option<String>,
     /// client allows only one subscription per channelId
     subscriptions: HashMap<SubscriptionId, Vec<Box<dyn SubscriptionSinkBase>>>,
     /// for subscription on topics that haven't been advertised yet
@@ -96,6 +102,7 @@ impl RosNode {
         };
         let node = Self {
             foxglove_client: FoxgloveClient::new(),
+            connected_url: None,
             subscriptions: HashMap::new(),
             pending_subscribes: HashMap::new(),
             node_command_receiver: receiver,
@@ -135,12 +142,20 @@ impl RosNode {
             NodeCommand::Connect { url, reply } => {
                 debug!("connect command received");
                 let result = if self.foxglove_client.is_connected() {
-                    Ok(()) // handle already connected case
+                    match self.connected_url.as_ref() {
+                        Some(connected_url) if *connected_url != url => {
+                            Err(NodeError::AlreadyConnected(connected_url.clone()))
+                        }
+                        _ => Ok(()),
+                    }
                 } else {
-                    self.foxglove_client
-                        .connect(&url)
-                        .await
-                        .map_err(NodeError::Foxglove)
+                    match self.foxglove_client.connect(&url).await {
+                        Ok(()) => {
+                            self.connected_url = Some(url);
+                            Ok(())
+                        }
+                        Err(error) => Err(NodeError::Foxglove(error)),
+                    }
                 };
                 if reply.send(result).is_err() {
                     debug!("Connect caller dropped response receiver");

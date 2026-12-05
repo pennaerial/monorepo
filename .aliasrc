@@ -23,6 +23,12 @@ alias cbcc="colcon build --cmake-args -DCMAKE_EXPORT_COMPILE_COMMANDS=ON && ln -
 alias cbp='colcon build --packages-select'
 alias cbpsi='colcon build --symlink-install --packages-select'
 
+rustbuild() (
+    cd -- "${_pennair_alias_root}/rust" &&
+        cargo build --workspace --exclude gcs &&
+        dx build -p gcs --platform desktop
+)
+
 # rm -rf's the build and install of each specified package
 cleanp() {
     if [[ $# -eq 0 ]]; then

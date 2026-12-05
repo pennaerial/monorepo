@@ -1,13 +1,10 @@
-use pennair_protocol::DEFAULT_AGENT_PORT;
 use std::{
     env,
     error::Error,
-    net::SocketAddr,
     path::{Path, PathBuf},
 };
 
 pub struct AgentConfig {
-    pub bind_address: SocketAddr,
     pub agent_name: String,
     pub token: String,
     pub deployment_root: PathBuf,
@@ -20,15 +17,15 @@ pub struct AgentConfig {
 }
 
 impl AgentConfig {
-    pub fn from_env() -> Result<Self, Box<dyn Error>> {
-        let bind_address = env::var("PENNAIR_AGENT_BIND")
-            .unwrap_or_else(|_| format!("0.0.0.0:{DEFAULT_AGENT_PORT}"))
-            .parse()?;
+    pub fn from_env() -> Result<Option<Self>, Box<dyn Error>> {
+        let token = match env::var("PENNAIR_AGENT_TOKEN") {
+            Ok(token) => token,
+            Err(env::VarError::NotPresent) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
         let agent_name = env::var("PENNAIR_AGENT_NAME")
             .or_else(|_| env::var("HOSTNAME"))
             .unwrap_or_else(|_| "pennair-agent".into());
-        let token =
-            env::var("PENNAIR_AGENT_TOKEN").map_err(|_| "PENNAIR_AGENT_TOKEN must be set")?;
         if token.len() < 32 {
             return Err("PENNAIR_AGENT_TOKEN must contain at least 32 characters".into());
         }
@@ -59,8 +56,7 @@ impl AgentConfig {
         let service_name =
             env::var("PENNAIR_AGENT_SERVICE").unwrap_or_else(|_| "pennair-autonomy.service".into());
 
-        Ok(Self {
-            bind_address,
+        Ok(Some(Self {
             agent_name,
             token,
             deployment_root,
@@ -70,6 +66,6 @@ impl AgentConfig {
             sudo,
             systemctl,
             service_name,
-        })
+        }))
     }
 }
