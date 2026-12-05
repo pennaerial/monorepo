@@ -107,12 +107,15 @@ pub struct Environment {
 pub struct AptSource {
     pub architectures: Vec<String>,
     pub uri: String,
+    #[serde(default)]
+    pub allowed_mirrors: Vec<String>,
     pub suites: Vec<String>,
 }
 
 /// Shared settings and sources from `[apt.repositories.<name>]`.
 #[derive(Debug, Deserialize)]
 pub struct AptRepository {
+    pub managed_source_file: Option<String>,
     pub prod_snapshot: String,
     pub os: String,
     pub signed_by: String,

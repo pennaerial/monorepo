@@ -143,6 +143,7 @@ repository_policy = "snapshot"  # pin package versions for reproducibility
 
 # Ubuntu-only APT repository; select sources matching the host architecture.
 [apt.repositories.ubuntu]
+managed_source_file = "pennair-ubuntu.sources"
 prod_snapshot = "20261013T000000Z"
 os = "ubuntu"
 signed_by = "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
@@ -151,6 +152,7 @@ components = ["main", "universe"]
 [[apt.repositories.ubuntu.sources]]
 architectures = ["amd64"]
 uri = "http://archive.ubuntu.com/ubuntu"
+allowed_mirrors = ["http://us.archive.ubuntu.com/ubuntu"]
 suites = ["noble", "noble-updates"]
 
 [[apt.repositories.ubuntu.sources]]
@@ -169,6 +171,7 @@ suites = ["noble", "noble-updates", "noble-security"]
 ###################################
 
 [apt.repositories.ros2]
+managed_source_file = "pennair-ros2.sources"
 prod_snapshot = "2026-10-05"
 # Snapshot sources require the separate ROS snapshots signing key.
 os = "ubuntu"
