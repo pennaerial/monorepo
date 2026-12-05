@@ -5,10 +5,12 @@
   plugins: {
     ros2dds: {
       nodename: "zenoh_bridge",
-      // Only topics under /uav_<n>/shared/ cross the mesh.
+      // Bridge shared topics, rosout, and the two air-04 trigger services.
       allow: {
-        publishers: ["/uav_[0-9]+/shared/.*"],
-        subscribers: ["/uav_[0-9]+/shared/.*"],
+        publishers: ["/uav_[0-9]+/shared/.*", "/rosout"],
+        subscribers: ["/uav_[0-9]+/shared/.*", "/rosout"],
+        service_servers: ["^/uav_4/mode_manager/(start_mission|failsafe)$"],
+        service_clients: ["^/uav_4/mode_manager/(start_mission|failsafe)$"],
       },
     },
   },

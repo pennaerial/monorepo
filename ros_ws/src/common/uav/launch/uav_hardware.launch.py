@@ -262,7 +262,7 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 Args.MAVPROXY,
-                default_value="false",
+                default_value="true",
                 description="Forward MAVLink to QGC at 10.10.0.254:14550.",
             ),
             DeclareLaunchArgument(

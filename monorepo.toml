@@ -9,6 +9,7 @@ packages = [
     "curl",
     "ros-jazzy-apriltag",
     "ros-jazzy-ros-base",
+    "ros-jazzy-rmw-cyclonedds-cpp", # for zenoh bridge
     "ros-jazzy-cv-bridge",
     "ros-jazzy-image-transport",
     "ros-jazzy-camera-info-manager",
