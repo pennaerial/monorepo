@@ -5,7 +5,7 @@ use ros_interfaces::std_srvs;
 use std::time::Duration;
 
 const SERVICE_TIMEOUT: Duration = Duration::from_secs(5);
-const DRONE_ONE: &'static str = "uav_4";
+const DRONE_ONE: &'static str = "uav_0";
 
 // For single vs fleet vehicle launches
 #[derive(Clone, Copy, PartialEq)]

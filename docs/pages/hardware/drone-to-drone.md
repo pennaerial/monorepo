@@ -19,9 +19,9 @@ ROS 2 service calls pass through Zenoh when both the service client and server
 use Cyclone DDS. Set `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp` when launching ROS
 on the drone and when running the service client on the laptop or another drone.
 
-The current bridge config allows `/uav_4/mode_manager/start_mission` and
-`/uav_4/mode_manager/failsafe`. From a laptop with its bridge connected to
-`air-04`, run the client in the laptop's ROS domain (0):
+The bridge config allows `start_mission` and `failsafe` under
+`/uav_<n>/mode_manager/` for namespace IDs 0 through 9. For example, from a
+laptop with its bridge connected to `air-04`, run the client in ROS domain 0:
 
 ```bash
 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp ROS_DOMAIN_ID=0 \
