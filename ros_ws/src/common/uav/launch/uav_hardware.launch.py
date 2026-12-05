@@ -41,6 +41,7 @@ class Args(StrEnum):
     ENABLE_ULOG = "ulog"
     MAVPROXY = "mavproxy"
     PEERS = "peers"
+    CHECK_DDS = "check_dds"
 
 
 def pi_mavlink_uart() -> str:
@@ -200,8 +201,10 @@ def launch_setup(context) -> list[Action]:
             )
             actions.append(ulog_logger)
 
-    if pi is None:
+    if pi is None or not is_truthy(config[Args.CHECK_DDS]):
         return actions
+
+    # TODO: move this check to pi agent
 
     # Sets PX4's DDS namespace and domain to this drone's, rebooting PX4 if they changed.
     # Everything else starts only if that works: with the wrong settings, our nodes
@@ -248,7 +251,12 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 Args.NS_ID,
                 default_value="",
-                description="Integer namespace id for the vehicle. An id of 6 makes the namespace uav_6. Defaults to the Pi's number (6 on air-06), or 0 off a Pi.",
+                description=(
+                    "Vehicle namespace ID. An explicit value overrides the Pi number for "
+                    "the namespace only. For example, ns_id:=9 on air-06 uses uav_9 "
+                    "in ROS domain 6. If omitted, the namespace ID defaults to the Pi "
+                    "number, or 0 off a Pi."
+                ),
             ),
             DeclareLaunchArgument(
                 Args.AIRFRAME,
@@ -269,6 +277,11 @@ def generate_launch_description():
                 Args.PEERS,
                 default_value="",
                 description="Other drones' numbers for the Zenoh bridge to connect to, e.g. 4,6. Only needed if the drones don't find each other on the mesh.",
+            ),
+            DeclareLaunchArgument(
+                Args.CHECK_DDS,
+                default_value="false",
+                description="Check and update PX4's DDS settings before starting on a Pi.",
             ),
             OpaqueFunction(function=launch_setup),
         ]
