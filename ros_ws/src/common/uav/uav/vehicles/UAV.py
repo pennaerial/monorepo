@@ -50,7 +50,6 @@ class UAV(Vehicle):
         node: Node,
         camera_offsets=[0, 0, 0],
         vehicle_name: str = "uav",
-        px4_topic_prefix: str = "fmu",
     ):
         super().__init__(
             node,
@@ -60,7 +59,6 @@ class UAV(Vehicle):
             image_topic="camera",
             camera_info_topic="camera_info",
             camera_service_name="camera_data",
-            px4_topic_prefix=px4_topic_prefix,
         )
         self.node = node
 

@@ -3,14 +3,14 @@
 Each drone's namespace is its Pi's number: `air-06` is `uav_6`. `ns_id:=` at launch
 overrides it.
 
-Every Pixhawk gets the same two settings, whichever Pi it's paired with:
+PX4's topics are under the same namespace, `/uav_6/fmu/...`, as in SITL, and in the
+drone's ROS domain. Nothing needs setting by hand on the Pixhawk: at launch,
+`px4_dds_params.py` sets `UXRCE_DDS_NS_IDX` and `UXRCE_DDS_DOM_ID` to the drone's
+number over MAVLink. When they change, which only happens after moving a Pixhawk to
+another drone, the script reboots the Pixhawk. It never does that while armed.
 
-| Parameter | Value | Why |
-| --- | --- | --- |
-| `UXRCE_DDS_DOM_ID` | `255` | lets the Pi put PX4's topics in the drone's ROS domain |
-| `UXRCE_DDS_NS_IDX` | `-1` (default) | PX4's topics are `/fmu/...` with no namespace |
-
-PX4 needs no namespace because each drone's topics stay in its own domain.
+If the script can't set them, the launch stops, because our nodes wouldn't find
+PX4's topics.
 
 On a Pi, `uav_hardware.launch.py` also puts the drone in its own ROS domain, taken from
 the hostname (`air-06` is domain 6), and starts `zenoh-bridge-ros2dds`.

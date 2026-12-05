@@ -9,8 +9,11 @@ from launch.actions import (
     DeclareLaunchArgument,
     ExecuteProcess,
     OpaqueFunction,
+    RegisterEventHandler,
     SetEnvironmentVariable,
+    Shutdown,
 )
+from launch.event_handlers import OnProcessExit
 from launch.events import matches_action
 from launch.events.process import SignalProcess
 from launch_ros.actions import Node
@@ -38,6 +41,17 @@ class Args(StrEnum):
     ENABLE_ULOG = "ulog"
     MAVPROXY = "mavproxy"
     PEERS = "peers"
+
+
+def pi_mavlink_uart() -> str:
+    """The Pi UART wired to the flight controller's MAVLink port, on GPIO12/13.
+
+    Those pins are UART5 on a Pi 4 and UART4 on a Pi 5. image/build.sh enables both.
+    """
+    model_file = Path("/proc/device-tree/model")
+    model = model_file.read_text() if model_file.exists() else ""
+    is_pi5 = "Raspberry Pi 5" in model or "Compute Module 5" in model
+    return "/dev/ttyAMA4" if is_pi5 else "/dev/ttyAMA5"
 
 
 def launch_setup(context) -> list[Action]:
@@ -94,8 +108,6 @@ def launch_setup(context) -> list[Action]:
                 "vehicle_name": vehicle_ns,
                 "vehicle_class": airframe.airframe_class.name,
                 "auto_launch": False,
-                # PX4 has no namespace on hardware. This drone's own domain keeps it apart.
-                "px4_topic_prefix": "/fmu",
             }
         ],
         output="screen",
@@ -105,8 +117,6 @@ def launch_setup(context) -> list[Action]:
     # --dev /dev/ttyAMA0 is the Pi UART used for the XRCE-DDS connection.
     middleware = ExecuteProcess(
         cmd=["MicroXRCEAgent", "serial", "--dev", "/dev/ttyAMA0", "-b", "921600"],
-        # puts PX4's topics in this drone's domain. Only applies when UXRCE_DDS_DOM_ID is 255.
-        additional_env={"XRCE_DOMAIN_ID_OVERRIDE": str(pi)} if pi is not None else {},
         output="screen",
         name="MicroXRCEAgent",
     )
@@ -133,12 +143,12 @@ def launch_setup(context) -> list[Action]:
         middleware,
     ]
 
-    # /dev/ttyAMA5 is the Pi UART used for the MAVLink connection.
-    # one process owns UART5 and the flags select its UDP destinations
+    mavlink_uart = pi_mavlink_uart()
+    # one process owns the MAVLink UART and the flags select its UDP destinations
     if enable_mavproxy or enable_ulog:
         mavproxy_cmd = [
             "mavproxy.py",
-            "--master=/dev/ttyAMA5",
+            f"--master={mavlink_uart}",
             "--baudrate=921600",
             "--non-interactive",
             "--default-modules=output",
@@ -190,7 +200,36 @@ def launch_setup(context) -> list[Action]:
             )
             actions.append(ulog_logger)
 
-    return actions
+    if pi is None:
+        return actions
+
+    # Sets PX4's DDS namespace and domain to this drone's, rebooting PX4 if they changed.
+    # Everything else starts only if that works: with the wrong settings, our nodes
+    # wouldn't find PX4's topics. It also needs the MAVLink UART to itself, before mavproxy.
+    px4_dds_params = ExecuteProcess(
+        cmd=[
+            "/usr/bin/python3",
+            "-u",
+            str(Path(get_package_share_directory("uav")) / "scripts" / "px4_dds_params.py"),
+            mavlink_uart,
+            "--ns-idx",
+            str(ns_id),
+            "--domain",
+            str(pi),
+        ],
+        output="screen",
+        name="px4_dds_params",
+    )
+
+    def after_check(event, _context):
+        if event.returncode == 0:
+            return actions
+        return [Shutdown(reason="PX4's DDS settings couldn't be set. See px4_dds_params above.")]
+
+    return [
+        px4_dds_params,
+        RegisterEventHandler(OnProcessExit(target_action=px4_dds_params, on_exit=after_check)),
+    ]
 
 
 def generate_launch_description():

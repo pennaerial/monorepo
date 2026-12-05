@@ -14,13 +14,11 @@ class Multicopter(UAV):
         node: Node,
         camera_offsets=[0, 0, 0],
         vehicle_name: str = "uav",
-        px4_topic_prefix: str = "fmu",
     ):
         super().__init__(
             node,
             camera_offsets=camera_offsets,
             vehicle_name=vehicle_name,
-            px4_topic_prefix=px4_topic_prefix,
         )
 
     @property

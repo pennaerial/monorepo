@@ -67,7 +67,7 @@ setup(
         ),
         (
             "share/uav/scripts",
-            ["scripts/mavlink_ulog_streaming.py"],
+            ["scripts/mavlink_ulog_streaming.py", "scripts/px4_dds_params.py"],
         ),
         # (
         #     os.path.join("share", package_name),

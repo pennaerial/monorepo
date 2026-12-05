@@ -21,10 +21,8 @@ class Vehicle(ABC):
         image_topic: str | None = None,
         camera_info_topic: str | None = None,
         camera_service_name: str | None = None,
-        px4_topic_prefix: str = "fmu",
     ):
         self.node = node
-        self.px4_topic_prefix = px4_topic_prefix.rstrip("/")
         self.name = name
         self.has_camera = bool(has_camera)
         self.camera_namespace = self._normalize_namespace(camera_namespace)
@@ -54,7 +52,7 @@ class Vehicle(ABC):
 
     def px4_transport_path(self, suffix: str) -> str:
         clean_suffix = suffix.lstrip("/")
-        return f"{self.px4_topic_prefix}/{clean_suffix}"
+        return f"fmu/{clean_suffix}"
 
     @property
     def logger(self):

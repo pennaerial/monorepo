@@ -25,12 +25,6 @@ uav_mission:
     validation:
       not_empty<>: []
 
-  px4_topic_prefix:
-    type: string
-    default_value: "fmu"
-    description: "Where PX4's topics are. \"fmu\" is under the vehicle namespace (SITL, where vehicles share a DDS domain). \"/fmu\" is PX4 with no namespace (hardware, where each drone has its own domain)."
-    read_only: true
-
   vehicle_class:
     type: string
     default_value: "MULTICOPTER"

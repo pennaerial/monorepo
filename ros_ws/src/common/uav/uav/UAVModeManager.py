@@ -41,7 +41,6 @@ class UAVModeManager(ModeManager):
         vehicle_kwargs = {
             "camera_offsets": camera_offsets,
             "vehicle_name": vehicle_name,
-            "px4_topic_prefix": self.params.px4_topic_prefix,
         }
 
         # TODO: use dependency injection here instead
