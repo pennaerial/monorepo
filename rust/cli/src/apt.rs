@@ -106,10 +106,11 @@ pub fn find_missing_apt_indexes(
                     .iter()
                     .any(|mirror| uri == mirror.trim_end_matches('/'));
 
+            // For a flat repository, apt reports no release, component or architecture
             uri_matches
-                && target.release.as_deref() == Some(index.release.as_str())
-                && target.component.as_deref() == Some(index.component.as_str())
-                && target.architecture.as_deref() == Some(index.architecture.as_str())
+                && target.release.as_deref().unwrap_or("/") == index.release
+                && target.component.as_deref().unwrap_or_default() == index.component
+                && target.architecture.as_deref().unwrap_or_default() == index.architecture
         });
 
         if !is_configured {
@@ -138,9 +139,15 @@ pub fn plan_sources_file(
         let source_matches = repository.sources.iter().any(|source| {
             source.uri == index.repo_uri
                 && source.suites.contains(&index.release)
-                && source.architectures.contains(&index.architecture)
+                && (index.architecture.is_empty()
+                    || source.architectures.contains(&index.architecture))
         });
-        if !source_matches || !repository.components.contains(&index.component) {
+        let component_matches = if repository.components.is_empty() {
+            index.component.is_empty()
+        } else {
+            repository.components.contains(&index.component)
+        };
+        if !source_matches || !component_matches {
             return Err(format!(
                 "APT index {} {} {} {} does not belong to the selected repository",
                 index.repo_uri, index.release, index.component, index.architecture
@@ -168,13 +175,39 @@ pub fn plan_sources_file(
         if !contents.is_empty() {
             contents.push('\n');
         }
-        writeln!(
-            contents,
-            "Types: deb\nURIs: {uri}\nSuites: {suite}\nComponents: {components}\nArchitectures: {architecture}\nSigned-By: {signed_by}"
-        )?;
+        if repository.components.is_empty() {
+            // apt rejects Components when the suite is "/"
+            writeln!(
+                contents,
+                "Types: deb\nURIs: {uri}\nSuites: {suite}\nSigned-By: {signed_by}"
+            )?;
+        } else {
+            writeln!(
+                contents,
+                "Types: deb\nURIs: {uri}\nSuites: {suite}\nComponents: {components}\nArchitectures: {architecture}\nSigned-By: {signed_by}"
+            )?;
+        }
     }
 
     Ok(contents)
+}
+
+/// Downloads a repository's signing key to its `signed_by` path on the host.
+pub fn install_key(host: Option<&str>, repository: &AptRepository) -> Result<(), Box<dyn Error>> {
+    let path = &repository.signed_by;
+    let url = repository
+        .key_url
+        .as_deref()
+        .ok_or_else(|| format!("{path} is missing, and there's no key_url to download it from"))?;
+    // Some keys are published as text and some as binary (ROS's is binary). apt wants
+    // binary in a .gpg file, and `gpg --dearmor` converts text and leaves binary as is.
+    // The key goes through a temp file because a shell variable would corrupt binary.
+    let (url, path) = (sh::shell_quote(url), sh::shell_quote(path));
+    let cmd = format!(
+        "tmp=$(mktemp) && trap 'rm -f \"$tmp\"' EXIT && curl -fsSL {url} -o \"$tmp\" \
+         && sudo gpg --batch --yes --dearmor -o {path} \"$tmp\""
+    );
+    sh::run(host, &cmd)
 }
 
 /// Fully installed APT packages and their versions.
@@ -229,6 +262,14 @@ mod tests {
     const UBUNTU_ARCHIVE: &str = "http://archive.ubuntu.com/ubuntu";
     const UBUNTU_SECURITY: &str = "http://security.ubuntu.com/ubuntu";
     const ROS_ARCHIVE: &str = "http://packages.ros.org/ros2/ubuntu";
+    const FLAT_URI: &str = "https://example.org/apt/";
+
+    fn flat_index() -> RequiredAptIndex {
+        RequiredAptIndex {
+            architecture: String::new(),
+            ..required_index(FLAT_URI, "/", "")
+        }
+    }
 
     fn repository(signed_by: &str, sources: &[(&str, &str)]) -> AptRepository {
         AptRepository {
@@ -236,6 +277,7 @@ mod tests {
             prod_snapshot: String::new(),
             os: "ubuntu".to_owned(),
             signed_by: signed_by.to_owned(),
+            key_url: None,
             components: vec!["main".to_owned(), "universe".to_owned()],
             sources: sources
                 .iter()
@@ -319,6 +361,31 @@ mod tests {
              Architectures: amd64\n\
              Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n"
         );
+    }
+
+    #[test]
+    fn plan_sources_file_renders_flat_repository() {
+        let mut flat = repository("/usr/share/keyrings/example.gpg", &[(FLAT_URI, "/")]);
+        flat.components.clear();
+
+        assert_eq!(
+            plan_sources_file(&flat, &[flat_index()]).unwrap(),
+            "Types: deb\n\
+             URIs: https://example.org/apt/\n\
+             Suites: /\n\
+             Signed-By: /usr/share/keyrings/example.gpg\n"
+        );
+    }
+
+    #[test]
+    fn find_missing_matches_flat_repository() {
+        // what apt-get indextargets prints for a "Suites: /" entry
+        let line = format!(
+            "{FLAT_URI}\t\t$(COMPONENT)\t$(ARCHITECTURE)\t/etc/apt/sources.list.d/flat.sources:1"
+        );
+        let configured = AptIndexTarget::parse(&line).unwrap();
+
+        assert!(find_missing_apt_indexes(&[flat_index()], &[configured]).is_empty());
     }
 
     #[test]

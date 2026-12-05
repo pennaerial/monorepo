@@ -44,11 +44,6 @@ cp /etc/resolv.conf "$root/run/systemd/resolve/stub-resolv.conf"
 printf '#!/bin/sh\nexit 101\n' >"$root/usr/sbin/policy-rc.d"
 chmod +x "$root/usr/sbin/policy-rc.d"
 
-# TODO: Have cli own the key download as well
-# Install the key referenced by the ROS 2 source that deps sync generates.
-curl -fsSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key |
-	gpg --dearmor -o "$root/usr/share/keyrings/ros2-archive-keyring.gpg"
-
 install -m 755 "$PENNAIR" "$root/usr/local/bin/pennair"
 cp "$HERE/../monorepo.toml" "$root/tmp/monorepo.toml"
 
