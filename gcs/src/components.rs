@@ -2,7 +2,7 @@ mod button;
 pub use button::Button;
 
 mod map;
-pub use map::MapView;
+pub use map::{MapSidePanel, MapView};
 
 mod sidebar;
 pub use sidebar::SideBar;

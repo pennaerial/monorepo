@@ -3,22 +3,22 @@ use dioxus::prelude::*;
 use super::LAYER_STYLE;
 use crate::map::{use_map_state, Viewport};
 
-/// The planned route to the target, drawn dashed (it's where to go, not where we've been).
+/// The planned route to the goal edge, drawn dashed (it's where to go, not where we've been).
 #[component]
 pub fn PathLayer(viewport: Viewport) -> Element {
     let map_state = use_map_state();
-    let route: Vec<_> = map_state
-        .read()
+    let state = map_state.read();
+    let route: Vec<_> = state
         .route
         .iter()
-        .map(|point| viewport.project(*point))
+        .map(|point| viewport.project(state.field.to_field(*point)))
         .collect();
     let points = route
         .iter()
         .map(|p| format!("{:.1},{:.1}", p.x, p.y))
         .collect::<Vec<_>>()
         .join(" ");
-    // Turn points between the start and the target.
+    // Turn points between the person and the goal edge.
     let waypoints = route.len().saturating_sub(1);
 
     rsx! {

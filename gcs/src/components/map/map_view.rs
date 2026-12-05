@@ -6,12 +6,12 @@ use super::grid_layer::GridLayer;
 use super::marker_layer::MarkerLayer;
 use super::path_layer::PathLayer;
 use crate::components::Button;
-use crate::map::{use_map_state, GeoBounds, ScreenPoint, Viewport, FIELD};
+use crate::map::{use_map_state, Field, ScreenPoint, Viewport};
 
-/// Zoom limits, in standard web-map zoom levels. 15 shows ~4 km across a laptop
-/// screen; 23 is ~2 cm per pixel.
-const MIN_ZOOM: f64 = 15.0;
-const MAX_ZOOM: f64 = 23.0;
+/// Zoom limits, as log2(pixels per metre): -2 is 4 m per pixel (~3 km across a laptop
+/// screen), 6 is 64 px per metre (~1.5 cm per pixel).
+const MIN_ZOOM: f64 = -2.0;
+const MAX_ZOOM: f64 = 6.0;
 /// Zoom levels per pixel of wheel scroll.
 const WHEEL_ZOOM_PER_PIXEL: f64 = 0.002;
 /// Wheel events in "lines" (some mice) are converted at this many pixels per line.
@@ -33,15 +33,25 @@ fn wheel_pixels(delta: WheelDelta, page_height: f64) -> f64 {
 }
 
 /// Fills its parent; size it with the container (e.g. a div with a fixed height).
-/// Opens fitted to `field` (default: `crate::map::FIELD`), which is also outlined and
-/// anchors the grid.
+/// Draws the field upright with the goal edge on the right, and opens fitted to it.
 #[component]
-pub fn MapView(#[props(default = FIELD)] field: GeoBounds) -> Element {
+pub fn MapView() -> Element {
     let map_state = use_map_state();
-    // Center/zoom are placeholders until the first resize, which fits `field`.
-    let mut viewport = use_signal(|| Viewport::new(field.min, 19.0, MIN_ZOOM, MAX_ZOOM));
+    // Center/zoom are placeholders until the first resize, which fits the field.
+    let mut viewport =
+        use_signal(|| Viewport::new(Field::bounds().center(), 3.0, MIN_ZOOM, MAX_ZOOM));
+    // The field is fitted once, when the map first gets a real size. After that a resize
+    // keeps the zoom and centre, so it just shows more or less of the area.
     let mut fitted = use_signal(|| false);
     let mut gestures = use_signal(Gestures::default);
+
+    // Re-fit whenever the field moves (calibration). The memo only notifies when the
+    // field itself changes, not on every mine/drone update.
+    let field = use_memo(move || map_state.read().field);
+    use_effect(move || {
+        field();
+        viewport.write().fit_bounds(Field::bounds(), FIT_PADDING_PX);
+    });
 
     rsx! {
         div { style: "position: relative; width: 100%; height: 100%; overflow: hidden; background: #f4f4f5;",
@@ -54,8 +64,7 @@ pub fn MapView(#[props(default = FIELD)] field: GeoBounds) -> Element {
                     if let Ok(size) = e.get_border_box_size() {
                         let mut view = viewport.write();
                         view.resize(size.width, size.height);
-                        // Fit once, as soon as the map has a real size.
-                        if !fitted() && view.fit_bounds(field, FIT_PADDING_PX) {
+                        if !fitted() && view.fit_bounds(Field::bounds(), FIT_PADDING_PX) {
                             fitted.set(true);
                         }
                     }
@@ -81,37 +90,20 @@ pub fn MapView(#[props(default = FIELD)] field: GeoBounds) -> Element {
                     view.zoom_at(anchor, zoom);
                 },
 
-                // Bottom to top: grid, planned route, markers.
-                GridLayer { viewport: viewport(), field }
+                // Bottom to top: grid + field, planned route, markers.
+                GridLayer { viewport: viewport() }
                 PathLayer { viewport: viewport() }
                 MarkerLayer { viewport: viewport() }
             }
 
-            div { style: "position: absolute; bottom: 12px; right: 12px; display: flex; flex-direction: column; gap: 8px;",
+            // A row along the bottom, pinned to the right edge of the map.
+            div { style: "position: absolute; right: 12px; bottom: 12px; display: flex; flex-direction: row; gap: 8px;",
                 Button { label: "+", onclick: move |_| viewport.write().zoom_by(1.0) }
                 Button { label: "−", onclick: move |_| viewport.write().zoom_by(-1.0) }
                 Button {
                     label: "Field",
                     onclick: move |_| {
-                        viewport.write().fit_bounds(field, FIT_PADDING_PX);
-                    },
-                }
-                Button {
-                    label: "Fit all",
-                    onclick: move |_| {
-                        let bounds = map_state.read().bounds();
-                        if let Some(bounds) = bounds {
-                            viewport.write().fit_bounds(bounds, FIT_PADDING_PX);
-                        }
-                    },
-                }
-                Button {
-                    label: "Me",
-                    onclick: move |_| {
-                        let person = map_state.read().person;
-                        if let Some(position) = person {
-                            viewport.write().center = position;
-                        }
+                        viewport.write().fit_bounds(Field::bounds(), FIT_PADDING_PX);
                     },
                 }
             }

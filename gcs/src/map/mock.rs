@@ -1,124 +1,129 @@
 //! Debug-only fake data so the map can be developed without ROS. Not in release builds.
 //!
-//! - An (invisible) drone flies a lawnmower survey over the field and reports mines.
-//! - A person starts south of the field and walks to a target north of it.
+//! - Drone 1 flies a lawnmower survey over the field and reports mines.
+//! - Drone 2 reports for a few seconds, then goes silent (to show a stale drone).
+//! - A person starts just before the start edge and walks the long way to the goal edge.
 //! - A placeholder "planner" re-plans the person's route around known mines every tick.
+//!
+//! Everything is laid out in field coordinates from the current `MapState::field`, so it
+//! follows the field when you calibrate.
 
 use std::time::Duration;
 
 use dioxus::prelude::*;
 
 use super::state::MapStateSignal;
-use super::{GeoBounds, GeoPoint, Mine, MineId, MineStatus};
+use super::{DroneId, FieldPoint, Mine, MineId, MineStatus, FIELD_LENGTH_M, FIELD_WIDTH_M};
 
 const TICK: Duration = Duration::from_millis(200);
 const DRONE_M_PER_TICK: f64 = 1.0; // 5 m/s
 const WALK_M_PER_TICK: f64 = 0.1; // 0.5 m/s, careful walking pace
 const LANE_SPACING_M: f64 = 5.0;
 const TICKS_PER_MINE: u32 = 30;
+/// Drone 2 stops reporting after this many ticks (10 s).
+const DRONE_2_SILENT_AFTER: u32 = 50;
 /// How far the mock route keeps from a mine.
 const CLEARANCE_M: f64 = 4.0;
+/// Where the person starts each run: just before the start edge, a bit right of centre.
+const START: FieldPoint = FieldPoint::new(-3.0, -FIELD_WIDTH_M * 0.2);
 
-pub fn use_mock_feed(mut state: MapStateSignal, field: GeoBounds) {
+pub fn use_mock_feed(mut state: MapStateSignal) {
     use_future(move || async move {
-        let survey = Survey::over(field);
-        let start = field.min.offset_m(-8.0, field.width_m() * 0.15);
-        let target = field
-            .min
-            .offset_m(field.height_m() + 6.0, field.width_m() * 0.85);
-
+        let survey = Survey::over_field();
         let mut tick = 0u32;
-        let mut person = start;
+        let mut person = state.read().field.to_geo(START);
         loop {
             tokio::time::sleep(TICK).await;
             // The write lock is dropped at the end of each iteration, before the next await.
             let mut map = state.write();
+            let field = map.field;
+            let here = field.to_field(person);
 
-            if person.distance_m(target) < WALK_M_PER_TICK {
-                // Arrived: start over.
-                *map = Default::default();
+            if here.x >= FIELD_LENGTH_M {
+                // Reached the goal edge: start over (keeping the calibration).
+                map.mines.clear();
+                map.drones.clear();
+                map.route.clear();
                 tick = 0;
-                person = start;
+                person = field.to_geo(START);
+                map.person = Some(person);
                 continue;
             }
 
-            // Drone: keep surveying and reporting mines until the pattern is done.
-            let flown = f64::from(tick) * DRONE_M_PER_TICK;
-            if flown < survey.length_m() && tick % TICKS_PER_MINE == 0 {
+            // Drone 1: keep surveying and reporting mines; hover once the pattern is done.
+            let flown = (f64::from(tick) * DRONE_M_PER_TICK).min(survey.length_m());
+            let drone = survey.position(flown);
+            map.drones.report(DroneId(1), field.to_geo(drone));
+            if flown < survey.length_m() && tick.is_multiple_of(TICKS_PER_MINE) {
                 let id = tick / TICKS_PER_MINE;
-                let position = survey
-                    .position(flown)
-                    .offset_m(jitter(id, 1) * 2.5, jitter(id, 2) * 3.0);
+                let near =
+                    FieldPoint::new(drone.x + jitter(id, 2) * 3.0, drone.y + jitter(id, 1) * 2.5);
                 map.mines.upsert(Mine {
                     id: MineId(id),
-                    position,
-                    status: MineStatus::Detected,
+                    position: field.to_geo(near),
+                    status: MineStatus::NeedsCheck,
                 });
+                // The previous one has had its second pass by now.
                 if let Some(previous) = id.checked_sub(1) {
                     map.mines
                         .set_status(MineId(previous), MineStatus::Confirmed);
                 }
             }
 
+            // Drone 2: parked near the start corner, then the link "drops".
+            if tick < DRONE_2_SILENT_AFTER {
+                let parked = FieldPoint::new(-6.0, FIELD_WIDTH_M / 2.0 + 4.0);
+                map.drones.report(DroneId(2), field.to_geo(parked));
+            }
+
             // Planner: route from where the person is now, then take one step along it.
-            let mines: Vec<GeoPoint> = map.mines.iter().map(|mine| mine.position).collect();
-            let route = plan_around(person, target, &mines);
-            person = step_toward(person, route[1], WALK_M_PER_TICK);
+            let mines: Vec<FieldPoint> = map
+                .mines
+                .iter()
+                .map(|mine| field.to_field(mine.position))
+                .collect();
+            let route = plan_around(here, &mines);
+            person = field.to_geo(step_toward(here, route[1], WALK_M_PER_TICK));
 
             map.person = Some(person);
-            map.target = Some(target);
-            map.route = route;
+            map.route = route.into_iter().map(|p| field.to_geo(p)).collect();
             tick += 1;
         }
     });
 }
 
-/// Placeholder planner, NOT a real one: a straight line with one sidestep per nearby mine.
-/// It can still pass close to mines that are clustered together. The real planner
-/// replaces this and just writes `MapState::route`.
-fn plan_around(from: GeoPoint, to: GeoPoint, mines: &[GeoPoint]) -> Vec<GeoPoint> {
-    // Work in metres relative to `from`: `along` the line, and `left` of it.
-    let (north, east) = to.local_m(from);
-    let length = north.hypot(east);
-    if length < 1e-6 {
-        return vec![from, to];
-    }
-    let (dir_n, dir_e) = (north / length, east / length);
-
-    let mut detours: Vec<(f64, f64)> = mines
+/// Placeholder planner, NOT a real one: straight across to the goal edge, with one
+/// sidestep per nearby mine. It can still pass close to mines that are clustered
+/// together. The real planner replaces this and just writes `MapState::route`.
+fn plan_around(from: FieldPoint, mines: &[FieldPoint]) -> Vec<FieldPoint> {
+    let goal = FieldPoint::new(FIELD_LENGTH_M, from.y);
+    let mut detours: Vec<FieldPoint> = mines
         .iter()
-        .filter_map(|mine| {
-            let (n, e) = mine.local_m(from);
-            let along = n * dir_n + e * dir_e;
-            let left = n * dir_e - e * dir_n; // dot product with the left vector below
-            let near_line = (0.0..length).contains(&along) && left.abs() < CLEARANCE_M;
-            // Step to whichever side of the mine is closer to the line.
-            near_line.then(|| (along, left - left.signum() * CLEARANCE_M))
+        .filter(|mine| (from.x..goal.x).contains(&mine.x) && (mine.y - from.y).abs() < CLEARANCE_M)
+        // Step to whichever side of the mine is closer to the straight line.
+        .map(|mine| {
+            let side = if mine.y >= from.y { -1.0 } else { 1.0 };
+            FieldPoint::new(mine.x, mine.y + side * CLEARANCE_M)
         })
         // A sidestep onto where we already stand would stall the walk forever.
-        .filter(|&(along, left): &(f64, f64)| along.hypot(left) > 0.5)
+        .filter(|detour| detour.distance(from) > 0.5)
         .collect();
-    detours.sort_by(|a, b| a.0.total_cmp(&b.0));
+    detours.sort_by(|a, b| a.x.total_cmp(&b.x));
 
-    // Back from (along, left) to a lat/lon. The "left" unit vector, as (north, east),
-    // is (dir_e, -dir_n): e.g. heading north (1, 0), left is west (0, -1).
-    let to_geo = |(along, left): (f64, f64)| {
-        from.offset_m(along * dir_n + left * dir_e, along * dir_e - left * dir_n)
-    };
     std::iter::once(from)
-        .chain(detours.into_iter().map(to_geo))
-        .chain(std::iter::once(to))
+        .chain(detours)
+        .chain(std::iter::once(goal))
         .collect()
 }
 
 /// Moves up to `step_m` from `from` toward `to`, without overshooting.
-fn step_toward(from: GeoPoint, to: GeoPoint, step_m: f64) -> GeoPoint {
-    let (north, east) = to.local_m(from);
-    let distance = north.hypot(east);
+fn step_toward(from: FieldPoint, to: FieldPoint, step_m: f64) -> FieldPoint {
+    let distance = from.distance(to);
     if distance <= step_m {
         return to;
     }
-    from.offset_m(north / distance * step_m, east / distance * step_m)
+    let t = step_m / distance;
+    FieldPoint::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t)
 }
 
 /// Deterministic pseudo-random number in [-1, 1) so mines don't sit in a perfect row.
@@ -130,46 +135,42 @@ fn jitter(id: u32, salt: u32) -> f64 {
     f64::from(hash >> 8) / f64::from(1u32 << 24) * 2.0 - 1.0
 }
 
-/// The drone's back-and-forth east/west lanes, stepping north between them.
+/// Drone 1's back-and-forth lanes along the field's length, stepping across between them.
 struct Survey {
-    origin: GeoPoint,
-    lane_length_m: f64,
     lane_count: u32,
 }
 
 impl Survey {
-    fn over(area: GeoBounds) -> Self {
+    fn over_field() -> Self {
         Self {
-            origin: area.min,
-            lane_length_m: area.width_m(),
-            lane_count: (area.height_m() / LANE_SPACING_M).floor() as u32 + 1,
+            lane_count: (FIELD_WIDTH_M / LANE_SPACING_M).floor() as u32 + 1,
         }
     }
 
     /// Distance flown from the first lane's start to the last lane's end.
     fn length_m(&self) -> f64 {
-        f64::from(self.lane_count) * (self.lane_length_m + LANE_SPACING_M) - LANE_SPACING_M
+        f64::from(self.lane_count) * (FIELD_LENGTH_M + LANE_SPACING_M) - LANE_SPACING_M
     }
 
     /// Position after flying `distance_m` along the pattern.
-    fn position(&self, distance_m: f64) -> GeoPoint {
-        let lane_with_turn = self.lane_length_m + LANE_SPACING_M;
+    fn position(&self, distance_m: f64) -> FieldPoint {
+        let lane_with_turn = FIELD_LENGTH_M + LANE_SPACING_M;
         let lane = (distance_m / lane_with_turn).floor();
         let along = distance_m % lane_with_turn;
-        let eastbound = lane as u32 % 2 == 0;
+        let forward = (lane as u32).is_multiple_of(2);
+        let lane_y = -FIELD_WIDTH_M / 2.0 + lane * LANE_SPACING_M;
 
-        let (north, east) = if along < self.lane_length_m {
-            let east = if eastbound {
+        if along < FIELD_LENGTH_M {
+            let x = if forward {
                 along
             } else {
-                self.lane_length_m - along
+                FIELD_LENGTH_M - along
             };
-            (lane * LANE_SPACING_M, east)
+            FieldPoint::new(x, lane_y)
         } else {
-            // Turning: fly north to the next lane at the end we finished on.
-            let east = if eastbound { self.lane_length_m } else { 0.0 };
-            (lane * LANE_SPACING_M + (along - self.lane_length_m), east)
-        };
-        self.origin.offset_m(north, east)
+            // Turning: step across to the next lane at the end we finished on.
+            let x = if forward { FIELD_LENGTH_M } else { 0.0 };
+            FieldPoint::new(x, lane_y + (along - FIELD_LENGTH_M))
+        }
     }
 }

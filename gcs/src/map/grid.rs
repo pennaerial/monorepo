@@ -1,7 +1,7 @@
 //! Metric grid: square cells of a round size (1 m, 2 m, 5 m, 10 m, ...) anchored to a point.
 //! The cell size grows as you zoom out so squares never get too small to read.
 
-use super::{GeoPoint, ScreenPoint, Viewport};
+use super::{FieldPoint, ScreenPoint, Viewport};
 
 /// Candidate cell sizes, smallest first.
 const NICE_SPACINGS_M: [f64; 12] = [
@@ -20,48 +20,42 @@ pub struct Grid {
 
 /// Lines for the part of the grid that's on screen. `anchor` sits on a grid corner,
 /// so the squares stay put relative to the field while you pan.
-pub fn grid(viewport: &Viewport, anchor: GeoPoint, min_cell_px: f64) -> Grid {
+pub fn grid(viewport: &Viewport, anchor: FieldPoint, min_cell_px: f64) -> Grid {
     let meters_per_px = viewport.meters_per_pixel();
     let spacing_m = NICE_SPACINGS_M
         .into_iter()
         .find(|spacing| spacing / meters_per_px >= min_cell_px)
         .unwrap_or(NICE_SPACINGS_M[NICE_SPACINGS_M.len() - 1]);
 
-    // The screen's extent in metres north/east of the anchor.
-    let corners = [
-        ScreenPoint::new(0.0, 0.0),
-        ScreenPoint::new(viewport.width, 0.0),
-        ScreenPoint::new(0.0, viewport.height),
-        ScreenPoint::new(viewport.width, viewport.height),
-    ]
-    .map(|corner| viewport.unproject(corner).local_m(anchor));
-    let (north_min, north_max) = min_max(corners.iter().map(|&(north, _)| north));
-    let (east_min, east_max) = min_max(corners.iter().map(|&(_, east)| east));
+    // The screen's extent in field metres. The map isn't rotated, so two corners do.
+    let top_left = viewport.unproject(ScreenPoint::new(0.0, 0.0));
+    let bottom_right = viewport.unproject(ScreenPoint::new(viewport.width, viewport.height));
+    let (x_min, x_max) = (top_left.x, bottom_right.x);
+    let (y_min, y_max) = (bottom_right.y, top_left.y);
 
-    // Grid line indices on screen along one axis.
-    let indices = |min: f64, max: f64| {
-        let first = (min / spacing_m).ceil() as i64;
-        let last = (max / spacing_m).floor() as i64;
+    // Grid line indices on screen along one axis, relative to the anchor.
+    let indices = |min: f64, max: f64, anchor: f64| {
+        let first = ((min - anchor) / spacing_m).ceil() as i64;
+        let last = ((max - anchor) / spacing_m).floor() as i64;
         first..=last
     };
-    let columns = indices(east_min, east_max);
-    let rows = indices(north_min, north_max);
-    let count = columns.clone().count() + rows.clone().count();
-    if count > MAX_LINES {
+    let columns = indices(x_min, x_max, anchor.x);
+    let rows = indices(y_min, y_max, anchor.y);
+    if columns.clone().count() + rows.clone().count() > MAX_LINES {
         return Grid {
             spacing_m,
             lines: Vec::new(),
         };
     }
 
-    let project = |north: f64, east: f64| viewport.project(anchor.offset_m(north, east));
+    let project = |x: f64, y: f64| viewport.project(FieldPoint::new(x, y));
     let vertical = columns.map(|i| {
-        let east = i as f64 * spacing_m;
-        (project(north_min, east), project(north_max, east))
+        let x = anchor.x + i as f64 * spacing_m;
+        (project(x, y_min), project(x, y_max))
     });
     let horizontal = rows.map(|i| {
-        let north = i as f64 * spacing_m;
-        (project(north, east_min), project(north, east_max))
+        let y = anchor.y + i as f64 * spacing_m;
+        (project(x_min, y), project(x_max, y))
     });
     Grid {
         spacing_m,
@@ -69,29 +63,23 @@ pub fn grid(viewport: &Viewport, anchor: GeoPoint, min_cell_px: f64) -> Grid {
     }
 }
 
-fn min_max(values: impl Iterator<Item = f64>) -> (f64, f64) {
-    values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-        (lo.min(v), hi.max(v))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const PENN: GeoPoint = GeoPoint::new(39.9522, -75.1932);
+    const ANCHOR: FieldPoint = FieldPoint::new(0.0, -15.24);
 
     fn viewport(zoom: f64) -> Viewport {
-        let mut viewport = Viewport::new(PENN, zoom, 0.0, 24.0);
+        let mut viewport = Viewport::new(FieldPoint::new(40.0, 0.0), zoom, -4.0, 8.0);
         viewport.resize(800.0, 600.0);
         viewport
     }
 
     #[test]
     fn cells_are_big_enough_but_not_huge() {
-        for zoom in [15.0, 17.0, 19.3, 21.0, 23.0] {
+        for zoom in [-1.5, 0.0, 2.3, 4.0, 6.0] {
             let viewport = viewport(zoom);
-            let grid = grid(&viewport, PENN, 40.0);
+            let grid = grid(&viewport, ANCHOR, 40.0);
             let cell_px = grid.spacing_m / viewport.meters_per_pixel();
             // Each step in the 1-2-5 series is at most 2.5x the last.
             assert!(
@@ -103,8 +91,8 @@ mod tests {
 
     #[test]
     fn lines_cover_the_screen() {
-        let viewport = viewport(19.0);
-        let grid = grid(&viewport, PENN, 40.0);
+        let viewport = viewport(3.0);
+        let grid = grid(&viewport, ANCHOR, 40.0);
         let cell_px = grid.spacing_m / viewport.meters_per_pixel();
         let xs: Vec<f64> = grid
             .lines
@@ -119,9 +107,9 @@ mod tests {
 
     #[test]
     fn anchor_is_on_a_grid_corner() {
-        let viewport = viewport(19.0);
-        let anchor = viewport.project(PENN);
-        let grid = grid(&viewport, PENN, 40.0);
+        let viewport = viewport(3.0);
+        let anchor = viewport.project(ANCHOR);
+        let grid = grid(&viewport, ANCHOR, 40.0);
         assert!(grid
             .lines
             .iter()
