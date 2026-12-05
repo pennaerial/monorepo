@@ -199,11 +199,13 @@ pub fn install_key(host: Option<&str>, repository: &AptRepository) -> Result<(),
         .key_url
         .as_deref()
         .ok_or_else(|| format!("{path} is missing, and there's no key_url to download it from"))?;
-    // Keys are published as text, and apt wants the binary format in a .gpg file.
-    // `key=$(...) &&` stops if the download fails, instead of writing an empty key.
+    // Some keys are published as text and some as binary (ROS's is binary). apt wants
+    // binary in a .gpg file, and `gpg --dearmor` converts text and leaves binary as is.
+    // The key goes through a temp file because a shell variable would corrupt binary.
     let (url, path) = (sh::shell_quote(url), sh::shell_quote(path));
     let cmd = format!(
-        "key=$(curl -fsSL {url}) && printf '%s\\n' \"$key\" | sudo gpg --batch --yes --dearmor -o {path}"
+        "tmp=$(mktemp) && trap 'rm -f \"$tmp\"' EXIT && curl -fsSL {url} -o \"$tmp\" \
+         && sudo gpg --batch --yes --dearmor -o {path} \"$tmp\""
     );
     sh::run(host, &cmd)
 }
