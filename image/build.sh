@@ -52,6 +52,9 @@ chroot "$root" /bin/bash -e <<'EOF'
 export DEBIAN_FRONTEND=noninteractive
 pennair --manifest /tmp/monorepo.toml deps sync --prod
 apt-get clean
+# Laptops send their locale over ssh, usually en_US.UTF-8, and bash warns
+# on every command if it isn't installed.
+locale-gen en_US.UTF-8
 EOF
 
 cp -a "$HERE/rootfs/." "$root/"
