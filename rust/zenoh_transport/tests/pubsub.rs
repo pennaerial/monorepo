@@ -42,14 +42,20 @@ async fn subscriber_rejects_payload_too_short_for_its_ros_type() -> zenoh::Resul
         .expect("timed out waiting for the published ROS message")
         .expect_err("an Int32 payload is too short to decode as Float64");
     let diagnostic = error.to_string();
-    assert!(diagnostic.starts_with(&format!(
-        "failed to decode 8 CDR bytes on `{key}` as `std_msgs/msg/Float64`:"
-    )), "{diagnostic}");
+    assert!(
+        diagnostic.starts_with(&format!(
+            "failed to decode 8 CDR bytes on `{key}` as `std_msgs/msg/Float64`:"
+        )),
+        "{diagnostic}"
+    );
     let io_error = error
         .source()
         .and_then(|source| source.source())
         .and_then(|source| source.downcast_ref::<io::Error>());
-    assert_eq!(io_error.map(io::Error::kind), Some(io::ErrorKind::UnexpectedEof));
+    assert_eq!(
+        io_error.map(io::Error::kind),
+        Some(io::ErrorKind::UnexpectedEof)
+    );
     Ok(())
 }
 
@@ -95,7 +101,10 @@ async fn subscriber_recovers_after_a_malformed_sample() -> zenoh::Result<()> {
         .source()
         .and_then(|source| source.source())
         .and_then(|source| source.downcast_ref::<io::Error>());
-    assert_eq!(io_error.map(io::Error::kind), Some(io::ErrorKind::UnexpectedEof));
+    assert_eq!(
+        io_error.map(io::Error::kind),
+        Some(io::ErrorKind::UnexpectedEof)
+    );
 
     publisher.publish(Int32 { data: 42 }).await?;
     let received = timeout(Duration::from_secs(5), subscriber.recv())
