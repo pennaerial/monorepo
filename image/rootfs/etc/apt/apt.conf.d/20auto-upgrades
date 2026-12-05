@@ -1,0 +1,5 @@
+// Replaces Ubuntu's file of the same name to turn off automatic updates. They hold
+// apt's lock at random times and upgrade packages on a drone without anyone noticing.
+// `pennair deps sync` installs what the drones need.
+APT::Periodic::Update-Package-Lists "0";
+APT::Periodic::Unattended-Upgrade "0";
