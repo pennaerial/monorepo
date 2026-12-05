@@ -1,4 +1,5 @@
 use ros_interfaces::{RosMessage, RosService};
+use std::time::Duration;
 use std::marker::PhantomData;
 use zenoh::{
     Session,
@@ -15,10 +16,20 @@ pub async fn open_peer(config: Option<Config>) -> zenoh::Result<zenoh::Session> 
     zenoh::open(config).await
 }
 
+fn require_concrete_key(key: &str) -> zenoh::Result<()> {
+    if key.contains('*') {
+        return Err(
+            format!("typed ROS operations require a concrete Zenoh key, got `{key}`").into(),
+        );
+    }
+    Ok(())
+}
+
 pub async fn create_publisher<T: RosMessage>(
     session: &Session,
     topic: &str,
 ) -> zenoh::Result<ZenohPublisher<T>> {
+    require_concrete_key(topic)?;
     let publisher = session.declare_publisher(topic.to_owned()).await?;
     Ok(ZenohPublisher::new(publisher))
 }
@@ -27,6 +38,7 @@ pub async fn create_subscriber<T: RosMessage>(
     session: &Session,
     topic: &str,
 ) -> zenoh::Result<ZenohSubscriber<T>> {
+    require_concrete_key(topic)?;
     let subscriber = session.declare_subscriber(topic.to_owned()).await?;
     Ok(ZenohSubscriber::new(subscriber))
 }
@@ -35,8 +47,16 @@ pub async fn create_subscriber<T: RosMessage>(
 pub async fn create_querier<S: RosService>(
     session: &Session,
     service: &str,
+    timeout: Option<Duration>,
 ) -> zenoh::Result<ZenohQuerier<S>> {
-    let querier = session.declare_querier(service.to_owned()).await?;
+    require_concrete_key(service)?;
+    let mut builder = session.declare_querier(service.to_owned());
+
+    if let Some(timeout) = timeout {
+        builder = builder.timeout(timeout);
+    }
+
+    let querier = builder.await?;
     Ok(ZenohQuerier::new(querier))
 }
 
@@ -45,6 +65,7 @@ pub async fn create_queryable<S: RosService>(
     service: &str,
     callback: Box<dyn Fn(S::Request) -> S::Response + Send + Sync>,
 ) -> zenoh::Result<ZenohQueryable<S>> {
+    require_concrete_key(service)?;
     let queryable = session.declare_queryable(service.to_owned()).await?;
     Ok(ZenohQueryable::new(queryable, callback))
 }
@@ -87,7 +108,36 @@ impl<T: RosMessage> ZenohSubscriber<T> {
     pub async fn recv(&self) -> zenoh::Result<T> {
         let sample = self.subscriber.recv_async().await?;
         let bytes = sample.payload().to_bytes();
-        Ok(T::deserialize(bytes.as_ref())?)
+        Ok(T::deserialize(bytes.as_ref()).map_err(|source| SubscriberDecodeError {
+            key: sample.key_expr().to_string(),
+            expected_type: T::TYPE_NAME,
+            payload_len: bytes.len(),
+            source: source.into(),
+        })?)
+    }
+}
+
+#[derive(Debug)]
+struct SubscriberDecodeError {
+    key: String,
+    expected_type: &'static str,
+    payload_len: usize,
+    source: zenoh::Error,
+}
+
+impl std::fmt::Display for SubscriberDecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "failed to decode {} CDR bytes on `{}` as `{}`: {}",
+            self.payload_len, self.key, self.expected_type, self.source
+        )
+    }
+}
+
+impl std::error::Error for SubscriberDecodeError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.source.as_ref())
     }
 }
 
