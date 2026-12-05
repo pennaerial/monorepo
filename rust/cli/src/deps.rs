@@ -68,6 +68,14 @@ fn describe_offset(offset: i64) -> String {
     format!("{amount} {unit}{plural} {direction}")
 }
 
+/// Sets a host's clock from this machine's. Pis have no hardware clock.
+pub fn set_clock(host: &str) -> Result<(), Box<dyn Error>> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let cmd =
+        format!("sudo date -u -s @{now} > /dev/null && sudo systemctl restart systemd-timesyncd");
+    sh::run(Some(host), &cmd)
+}
+
 /// Installs missing apt and python packages, then checks again.
 /// Needs internet and sudo only when something is missing.
 pub fn sync(
@@ -83,11 +91,7 @@ pub fn sync(
     }
 
     if let (Some(host), Some(offset)) = (host, clock_offset(host)?) {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-        let cmd = format!(
-            "sudo date -u -s @{now} > /dev/null && sudo systemctl restart systemd-timesyncd"
-        );
-        sh::run(Some(host), &cmd)?;
+        set_clock(host)?;
         println!(
             "clock was {}; set it from this machine",
             describe_offset(offset)
