@@ -4,15 +4,14 @@
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <rclcpp/rclcpp.hpp>
 
-///Class to read in drone pose and create a costmap based off of that
+/// Class to read in drone pose and create a costmap based off of that
 class DroneCostmap : public rclcpp::Node
 {
 public:
   DroneCostmap();
 
 private:
-  void drone_pose_callback(
-      geometry_msgs::msg::PoseStamped::SharedPtr msg);
+  void drone_pose_callback(geometry_msgs::msg::PoseStamped::SharedPtr msg);
 
   void publish_costmap();
 
