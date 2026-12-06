@@ -27,6 +27,10 @@ setup(
             glob(os.path.join("missions", "*.yaml")),
         ),
         (
+            os.path.join("share", package_name, "config"),
+            [os.path.join("config", "apriltag_map.yaml")],
+        ),
+        (
             os.path.join("share", package_name, "urdf"),
             glob(os.path.join("urdf", "*.urdf.xacro")),
         ),
@@ -49,6 +53,7 @@ setup(
     entry_points={
         "console_scripts": [
             "payload_mission = payload.payload_mission:main",
+            "apriltag_localizer = payload.apriltag_localizer:main",
         ],
     },
 )
