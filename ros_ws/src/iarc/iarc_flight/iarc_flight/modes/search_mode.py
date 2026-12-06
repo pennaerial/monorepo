@@ -74,10 +74,9 @@ class SearchMode(Mode[UAV, SearchParams]):
 
     def on_enter(self) -> None:
         """Reset the survey and map, subscribe to sensors, and arm stop sources."""
-        if self.trigger is not None:
-            self.stop_planner = StopPlanner.existing(self.node)
-            if self.stop_planner is None:
-                raise ValueError("A stoppable SearchMode requires a StopMode in the mission")
+        self.stop_planner = StopPlanner.existing(self.node)
+        if self.stop_planner is None:
+            raise ValueError("SearchMode requires a StopMode in the mission")
         self.mine_map = MineMap(
             self.params.association_radius, self.params.camera_offset_frd, self.params.ground_z
         )
@@ -90,7 +89,6 @@ class SearchMode(Mode[UAV, SearchParams]):
         )
         self.perception = Perception(self.node, self.vehicle, self.params, self.mine_map)
         self._leg_active = False
-        self._hold = None
         self._status, self._reason = "continue", "search active"
         self._elapsed = self._settling = self._planning_elapsed = 0.0
         self._last_flight_time = None
@@ -115,20 +113,16 @@ class SearchMode(Mode[UAV, SearchParams]):
             raise RuntimeError("Search mode is not active")
         self.planner.replace_path(waypoints)
 
-    def _publish_hold(self) -> None:
-        """Request a stationary, north-facing hold at the stored NED position."""
-        if self._hold is not None:
-            self.vehicle.publish_trajectory_setpoint(self._hold, np.zeros(3), np.zeros(3), 0.0)
+    def _publish_stop(self, state: np.ndarray) -> None:
+        """Brake while waiting, without latching a mission stop."""
+        self.stop_planner.publish(self.stop_planner.step(state))
 
     def _fail(self, reason: str) -> None:
-        """Cancel planning, hold position, and report failure for the landing transition."""
-        self._status, self._reason = "failed", reason
+        """Cancel planning and hand braking to the mission's StopMode."""
+        self._status, self._reason = "stop", reason
         self.follower.cancel_planning()
-        pos = self.vehicle.local_position
-        if pos is not None:
-            self._hold = np.array([pos.x, pos.y, pos.z])
         self.node.get_logger().error(f"Search failed: {reason}")
-        self._publish_hold()
+        self.stop_planner.engage()
 
     def _start_leg(self, state) -> None:
         """Select the next target and request a minimum-snap leg from the stopped drone."""
@@ -136,7 +130,7 @@ class SearchMode(Mode[UAV, SearchParams]):
         if self._target is None:
             self._status, self._reason = "complete", "survey and return home complete"
             self.log(self._reason)
-            self._publish_hold()
+            self._publish_stop(state)
             return
         config = MinSnapConfig(
             keyframes=[self._target.model_copy(update={"mode": "scan"})],
@@ -145,7 +139,6 @@ class SearchMode(Mode[UAV, SearchParams]):
             a_max={"scan": self.params.scan_acceleration},
         )
         self.follower.set_trajectory(config)
-        self._hold = state[:3].copy()
         self._settling = self._planning_elapsed = 0.0
         self._leg_active = True
         self.log(
@@ -161,14 +154,14 @@ class SearchMode(Mode[UAV, SearchParams]):
             return
         state = np.array([pos.x, pos.y, pos.z, pos.vx, pos.vy, pos.vz])
 
-        # RTK/service stopping takes priority over camera, clock and survey holds.
+        # Stopping takes priority over camera, clock and survey processing.
         if self.check_status() == "stop":
-            self.follower.cancel_planning()    
-            self.stop_planner.publish(self.stop_planner.step(state))
+            self.follower.cancel_planning()
+            self._publish_stop(state)
+            return
 
-        # Keep steep planner reference updated
-        if self.stop_planner is not None:
-            self.stop_planner.step(state)
+        # Keep the stop planner reference updated.
+        self.stop_planner.step(state)
 
         # Detector imports have their own bounded startup deadline. Give camera
         # synchronization its full timeout after the worker has initialized.
@@ -179,15 +172,13 @@ class SearchMode(Mode[UAV, SearchParams]):
         if health.state in ("stale", "failed"):
             self._fail(f"Perception unavailable: {health.reason}")
             return
-        
+
         # DDS adjusts PX4 message timestamps to its agent's epoch; use Gazebo's
         # bridged clock directly. Worker/camera deadlines remain wall-time.
         flight_dt = dt
         if self.params.use_sim_clock:
             if self.perception.clock_time is None:
-                if self.planner.home is None:
-                    self._hold = state[:3].copy()
-                self._publish_hold()
+                self._publish_stop(state)
                 if self._elapsed > self.params.camera_timeout:
                     self._fail(
                         "No simulation clock received; use_sim_clock=false is required on hardware"
@@ -200,24 +191,21 @@ class SearchMode(Mode[UAV, SearchParams]):
             )
             self._last_flight_time = self.perception.clock_time
 
-        
         if self.planner.home is None:
-            self._hold = state[:3].copy()
             self.planner.set_home(state[:3])
 
-
         if self._status != "continue":
-            self._publish_hold()
+            self._publish_stop(state)
             return
         if health.state != "ready":
-            self._publish_hold()
+            self._publish_stop(state)
             if self._elapsed > self.params.camera_timeout:
                 self._fail(f"Perception startup timed out: {health.reason}")
             return
         try:
             if not self._leg_active:
                 if np.linalg.norm(state[3:]) >= self.params.speed_tolerance:
-                    self._publish_hold()
+                    self._publish_stop(state)
                     self._settling += flight_dt
                     if self._settling > self.params.settle_timeout:
                         self._fail("Aircraft did not stop before starting a leg")
@@ -238,7 +226,6 @@ class SearchMode(Mode[UAV, SearchParams]):
                     and np.linalg.norm(state[3:]) < self.params.speed_tolerance
                 ):
                     self._completed_legs += 1
-                    self._hold = target
                     self._leg_active = False
                     self._settling = 0.0
                 else:

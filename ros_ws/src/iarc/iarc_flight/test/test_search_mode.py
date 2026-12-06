@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from iarc_flight.modes import search_mode
 from iarc_flight.modes.search_mode import SearchMode, SearchParams
+from iarc_flight.modes.stop_mode import StopMode, StopParams
 from iarc_flight.perception import PerceptionStatus
 from iarc_flight.trajectories.min_snap import Keyframe
 
@@ -40,10 +41,13 @@ def mode(monkeypatch, tmp_path, fake_perception):
     node = Mock()
     vehicle = SimpleNamespace(
         name="uav_test",
-        local_position=SimpleNamespace(x=0, y=0, z=-3, vx=0, vy=0, vz=0),
+        local_position=SimpleNamespace(x=0, y=0, z=-3, vx=0, vy=0, vz=0, heading=0),
+        yaw=0,
         vehicle_attitude=SimpleNamespace(q=[1, 0, 0, 0]),
         publish_trajectory_setpoint=Mock(),
     )
+    stop = StopMode()
+    stop.initialize(node, vehicle, StopParams())
     mode = SearchMode()
     mode.initialize(
         node, vehicle, SearchParams(output_path=str(tmp_path / "map.json"), use_sim_clock=False)
@@ -109,7 +113,8 @@ def test_full_search_and_return_exports_explicit_placeholder_map(mode):
             break
     assert mode.check_status() == "complete"
     assert mode._completed_legs == 9  # Eight survey targets, then home.
-    np.testing.assert_allclose(mode._hold, [0, 0, -3])
+    home = mode.planner.home
+    np.testing.assert_allclose([home.x, home.y, home.z], [0, 0, -3])
     mode.on_exit()
     data = json.loads(open(mode.params.output_path).read())
     assert data["search_complete"] is True
@@ -129,7 +134,8 @@ def test_empty_replacement_at_home_finishes_without_zero_length_plan(mode):
 
 def test_wait_for_camera_then_fail_without_starting_path(mode):
     mode.on_update(11)
-    assert mode.check_status() == "failed"
+    assert mode.check_status() == "stop"
+    assert mode.stop_planner.engaged
     assert mode.follower.config is None
     mode.vehicle.publish_trajectory_setpoint.assert_called()
 
@@ -140,17 +146,17 @@ def test_planning_and_settling_failures(mode):
     mode.follower.complete = True  # Trajectory ended, aircraft has not reached target.
     mode.vehicle.local_position.x = 2.0
     mode.on_update(11)
-    assert mode.check_status() == "failed"
+    assert mode.check_status() == "stop"
     np.testing.assert_allclose(
         mode.vehicle.publish_trajectory_setpoint.call_args.args[0], [2, 0, -3]
     )
 
 
-def test_planner_exception_becomes_landing_transition(mode):
+def test_planner_exception_becomes_stop_transition(mode):
     feed_camera(mode)
     mode.follower.on_update = Mock(side_effect=RuntimeError("planner failed"))
     mode.on_update(0.1)
-    assert mode.check_status() == "failed"
+    assert mode.check_status() == "stop"
     assert "planner failed" in mode._reason
 
 
@@ -158,7 +164,7 @@ def test_planning_timeout(mode):
     feed_camera(mode)
     mode.follower.on_update = Mock()  # Trajectory remains None while planning.
     mode.on_update(31)
-    assert mode.check_status() == "failed"
+    assert mode.check_status() == "stop"
     assert "timed out" in mode._reason
 
 
@@ -194,7 +200,7 @@ def test_missing_sim_clock_prevents_flight(mode):
     feed_camera(mode)
     mode.params.use_sim_clock = True
     mode.on_update(11)
-    assert mode.check_status() == "failed"
+    assert mode.check_status() == "stop"
     assert "No simulation clock" in mode._reason
     assert mode.follower.config is None
 
@@ -221,6 +227,8 @@ def test_real_ros_context_shutdown_saves_map(monkeypatch, tmp_path, fake_percept
     output = tmp_path / "shutdown_map.json"
     mode = SearchMode()
     try:
+        stop = StopMode()
+        stop.initialize(node, vehicle, StopParams())
         mode.initialize(node, vehicle, SearchParams(output_path=str(output)))
         mode.on_enter()
         context.shutdown()
@@ -241,6 +249,6 @@ def test_lost_perception_ends_search_without_another_flight_update(mode, state):
     mode.follower.on_update = Mock()
     mode.perception.status = PerceptionStatus(state, "Camera or detector unavailable")
     mode.on_update(0.1)
-    assert mode.check_status() == "failed"
+    assert mode.check_status() == "stop"
     assert "Camera or detector unavailable" in mode._reason
     mode.follower.on_update.assert_not_called()

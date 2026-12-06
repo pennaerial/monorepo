@@ -178,6 +178,49 @@ def make_search(mission, tmp_path, sources, use_sim_clock=False):
     return mode
 
 
+@pytest.mark.parametrize("sources", [[], ["service"]])
+def test_search_failure_hands_braking_to_stop_mode(mission, tmp_path, sources):
+    _, vehicle, stop = mission
+    mode = make_search(mission, tmp_path, sources)
+    mode.on_enter()
+    try:
+        mode.perception.status = PerceptionStatus("failed", "Camera unavailable")
+        mode.on_update(0.1)
+        assert mode.check_status() == "stop"
+        assert mode.stop_planner.engaged
+        assert 0 < vehicle.publish_trajectory_setpoint.call_args.args[1][0] < 2
+        mode.perception.update = Mock(side_effect=AssertionError("Search resumed after failure"))
+        mode.on_update(0.1)
+        mode.perception.update.assert_not_called()
+    finally:
+        mode.on_exit()
+    stop.on_enter()
+    assert stop.planner is mode.stop_planner
+    assert stop.planner.engaged
+    stop.on_update(0.1)
+    stop.on_exit()
+    exported = json.loads((tmp_path / "map.json").read_text())
+    assert not exported["search_complete"]
+    assert "Camera unavailable" in exported["reason"]
+
+
+def test_search_wait_brakes_without_latching_stop(mission, tmp_path):
+    _, vehicle, _ = mission
+    mode = make_search(mission, tmp_path, [])
+    mode.on_enter()
+    try:
+        mode.on_update(0.1)
+        assert mode.check_status() == "continue"
+        assert not mode.stop_planner.engaged
+        assert 0 < vehicle.publish_trajectory_setpoint.call_args.args[1][0] < 2
+        vehicle.local_position.vx = 0
+        mode.perception.status = PerceptionStatus("ready", "Synchronized frames available")
+        mode.on_update(0.1)
+        assert mode.follower.planning is not None
+    finally:
+        mode.on_exit()
+
+
 @pytest.mark.parametrize("phase", ["waiting", "planning", "tracking"])
 def test_search_service_stop_overrides_startup_planning_and_tracking(mission, tmp_path, phase):
     _, vehicle, _ = mission
