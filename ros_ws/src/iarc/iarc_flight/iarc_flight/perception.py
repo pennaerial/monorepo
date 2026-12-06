@@ -36,19 +36,10 @@ class PerceptionStatus:
     reason: str
 
 
-class PlaceholderDetector:
-    name = "placeholder"
-    available = False
-
-    def detect(self, image, context):
-        return []
-
-
 class Perception:
     def __init__(self, node, vehicle, config, mine_map, detector=None):
         self.node, self.vehicle, self.config, self.mine_map = node, vehicle, config, mine_map
         self.detector = detector if detector is not None else SimMineDetector()
-        self.detector_factory = type(self.detector)
         self.running = False
 
     def start(self):
@@ -188,8 +179,8 @@ class Perception:
 
     def metadata(self):
         return dict(
-            detector=self.detector_factory.name,
-            detection_available=self.detector_factory.available,
+            detector=self.detector.name,
+            detection_available=self.detector.available,
             frames_received=self.frames_received,
             frames_processed=self.frames_processed,
             frames_dropped=self.frames_dropped,

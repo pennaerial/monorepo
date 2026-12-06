@@ -47,12 +47,12 @@ class SearchParams(ParamsBase, PerceptionConfig):
     id="iarc_flight.SearchMode",
     params_cls=SearchParams,
     targets=[UAV],
-    transition_labels=["complete", "failed", "stop"],
+    transition_labels=["complete", "stop"],
 )
 class SearchMode(Mode[UAV, SearchParams]):
     """Single-drone survey with prototype image detection and mine-map export."""
 
-    transition_labels = ("complete", "failed", "stop")
+    transition_labels = ("complete", "stop")
 
     def initialize(self, node, vehicle: UAV, params: SearchParams) -> None:
         """Prepare the trajectory follower and RTK/stop helpers at mission load."""
@@ -170,8 +170,7 @@ class SearchMode(Mode[UAV, SearchParams]):
         # Read perception health before advancing the survey.
         self.perception.update()
         health = self.perception.status
-        if health.state != "starting":
-            self._elapsed += dt
+        self._elapsed += dt
         if health.state in ("stale", "failed"):
             self._fail(f"Perception unavailable: {health.reason}")
             return
@@ -273,7 +272,7 @@ class SearchMode(Mode[UAV, SearchParams]):
             )
             self.log(
                 f"Mine map saved: {path} ({len(self.mine_map.mines)} mines, "
-                f"{self.perception.frames_processed} frames; detector={self.perception.detector_factory.name})"
+                f"{self.perception.frames_processed} frames; detector={self.detector.name})"
             )
         except (OSError, ValueError) as exc:
             self.node.get_logger().error(f"Cannot save mine map to {path}: {exc}")

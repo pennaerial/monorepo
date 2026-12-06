@@ -17,7 +17,7 @@ class SimMineDetector:
     available = True
 
     def __init__(self):
-        """Import OpenCV inside the detector worker, away from the flight loop."""
+        """Load OpenCV when the detector is constructed, before flight."""
         import cv2
 
         self.cv = cv2

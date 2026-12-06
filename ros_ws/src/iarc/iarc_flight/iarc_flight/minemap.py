@@ -45,23 +45,6 @@ def body_to_ned(quaternion) -> np.ndarray:
     )
 
 
-def project_detection(
-    detection: PixelDetection,
-    context: FrameContext,
-    camera_offset_frd=(0.0, 0.0, -0.1),
-    ground_z: float = 0.0,
-) -> np.ndarray | None:
-    """Intersect a downward-X500 optical ray with a flat local-NED ground plane.
-
-    Optical right/down/forward map to body right/back/down. Mount offset is
-    body FRD; the SDF's camera is 0.1 m above the X500 body origin.
-    """
-    try:
-        return FrameProjector(context, camera_offset_frd, ground_z).project(detection)
-    except (ValueError, np.linalg.LinAlgError):
-        return None
-
-
 class FrameProjector:
     """Cache camera geometry once for all detections belonging to one image."""
 

@@ -6,11 +6,10 @@ import numpy as np
 import pytest
 from iarc_flight.minemap import (
     FrameContext,
+    FrameProjector,
     MineMap,
     PixelDetection,
-    project_detection,
 )
-from iarc_flight.perception import PlaceholderDetector
 
 
 @pytest.fixture
@@ -21,14 +20,18 @@ def frame():
 
 
 def test_downward_projection_axes_and_mount_offset(frame):
-    np.testing.assert_allclose(project_detection(PixelDetection(100, 100, 1), frame), [10, 20, 0])
     np.testing.assert_allclose(
-        project_detection(PixelDetection(150, 100, 1), frame), [10, 21.55, 0]
+        FrameProjector(frame).project(PixelDetection(100, 100, 1)), [10, 20, 0]
     )
-    np.testing.assert_allclose(project_detection(PixelDetection(100, 50, 1), frame), [11.55, 20, 0])
+    np.testing.assert_allclose(
+        FrameProjector(frame).project(PixelDetection(150, 100, 1)), [10, 21.55, 0]
+    )
+    np.testing.assert_allclose(
+        FrameProjector(frame).project(PixelDetection(100, 50, 1)), [11.55, 20, 0]
+    )
     rotated = replace(frame, attitude=(math.sqrt(0.5), 0, 0, math.sqrt(0.5)))
     np.testing.assert_allclose(
-        project_detection(PixelDetection(150, 100, 1), rotated), [8.45, 20, 0]
+        FrameProjector(rotated).project(PixelDetection(150, 100, 1)), [8.45, 20, 0]
     )
 
 
@@ -38,12 +41,13 @@ def test_reject_bad_pixels_calibration_attitude_and_upward_rays(frame):
         PixelDetection(200, 0, 1),
         PixelDetection(100, 100, float("nan")),
     ]:
-        assert project_detection(pixel, frame) is None
+        assert FrameProjector(frame).project(pixel) is None
     centre = PixelDetection(100, 100, 1)
-    assert project_detection(centre, replace(frame, k=(0,) * 9)) is None
-    assert project_detection(centre, replace(frame, attitude=(0, 0, 0, 0))) is None
-    assert project_detection(centre, replace(frame, attitude=(0, 1, 0, 0))) is None
-    assert project_detection(centre, replace(frame, position=(0, 0, 3))) is None
+    for bad_frame in (replace(frame, k=(0,) * 9), replace(frame, attitude=(0, 0, 0, 0))):
+        with pytest.raises(ValueError):
+            FrameProjector(bad_frame)
+    assert FrameProjector(replace(frame, attitude=(0, 1, 0, 0))).project(centre) is None
+    assert FrameProjector(replace(frame, position=(0, 0, 3))).project(centre) is None
 
 
 def test_mapping_association_and_json(tmp_path):
@@ -66,15 +70,10 @@ def test_mapping_association_and_json(tmp_path):
     assert len(list(path.parent.iterdir())) == 1  # No temporary file left behind.
 
 
-def test_placeholder_does_not_invent_mines(frame, tmp_path):
-    detector = PlaceholderDetector()
-    assert detector.detect(object(), frame) == []
-    assert detector.available is False
+def test_empty_map_exports_without_inventing_mines(tmp_path):
     path = tmp_path / "map.json"
-    MineMap().save(path, {"detector": detector.name, "detection_available": detector.available})
-    data = json.loads(path.read_text())
-    assert data["mines"] == []
-    assert data["detection_available"] is False
+    MineMap().save(path, {})
+    assert json.loads(path.read_text())["mines"] == []
 
 
 def test_frame_projection_is_cached(frame, monkeypatch):

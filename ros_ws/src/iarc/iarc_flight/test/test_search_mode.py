@@ -62,13 +62,7 @@ def feed_camera(mode):
     mode.perception.status = PerceptionStatus("ready", "Synchronized frames available")
 
 
-def test_detector_startup_holds_flight_without_using_camera_startup_deadline(mode):
-    mode.perception.status = PerceptionStatus("starting", "Initializing mine detector")
-    mode.on_update(mode.params.camera_timeout + 1)
-    assert mode.check_status() == "continue"
-    assert mode.follower.config is None
-    assert mode._elapsed == 0
-    mode.perception.status = PerceptionStatus("waiting", "Waiting for first mine detector result")
+def test_camera_startup_waits_without_starting_tracking(mode):
     mode.on_update(1)
     assert mode.check_status() == "continue"
     assert mode.follower.config is None

@@ -303,3 +303,38 @@ def test_search_mission_runs_without_spoof_gps_and_keeps_manual_stop(mission, tm
         assert mode.check_status() == "stop"
     finally:
         mode.on_exit()
+
+
+def test_search_slow_solve_holds_time_then_timeout_discards_late_result(mission, tmp_path):
+    _, vehicle, stop = mission
+    vehicle.local_position.vx = 0
+    mode = make_search(mission, tmp_path, [])
+    mode.on_enter()
+    pending = mode.follower.planning[0]
+    pending.set_running_or_notify_cancel()
+    try:
+        mode.perception.status = PerceptionStatus("ready", "Camera ready")
+        for _ in range(3):
+            mode.on_update(1)
+        assert mode.check_status() == "continue"
+        assert mode.follower.t == 0
+        assert mode.follower.trajectory is None
+        assert mode.follower.planning[0] is pending
+        np.testing.assert_allclose(vehicle.publish_trajectory_setpoint.call_args.args[1], 0)
+        mode.on_update(mode.params.planning_timeout)
+        assert mode.check_status() == "stop"
+        assert "planning timed out" in mode._reason
+        assert mode.stop_planner.engaged
+        assert mode.follower.planning is None
+        # Future.cancel() cannot kill a running solve. Its late result must remain ignored.
+        assert pending.running()
+        pending.set_result((Mock(), 60.0))
+        mode.follower.on_update = Mock(side_effect=AssertionError("Tracking resumed after timeout"))
+        mode.on_update(0.1)
+        mode.follower.on_update.assert_not_called()
+        assert mode.follower.trajectory is None
+    finally:
+        mode.on_exit()
+    stop.on_enter()
+    stop.on_update(0.1)
+    stop.on_exit()

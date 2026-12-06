@@ -20,7 +20,6 @@ modes:
       stop_on: [service]
     transitions:
       complete: land
-      failed: land
       stop: stop
   stop:
     mode: iarc_flight.StopMode
