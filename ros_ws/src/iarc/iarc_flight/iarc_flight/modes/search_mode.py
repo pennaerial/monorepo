@@ -125,7 +125,7 @@ class SearchMode(Mode[UAV, SearchParams]):
         self._status, self._reason = "failed", reason
         self.follower.cancel_planning()
         pos = self.vehicle.local_position
-        if pos is not None and np.all(np.isfinite([pos.x, pos.y, pos.z])):
+        if pos is not None:
             self._hold = np.array([pos.x, pos.y, pos.z])
         self.node.get_logger().error(f"Search failed: {reason}")
         self._publish_hold()
@@ -155,35 +155,31 @@ class SearchMode(Mode[UAV, SearchParams]):
 
     def on_update(self, time_delta: float) -> None:
         """Prioritize braking, process imagery, and advance the survey one leg at a time."""
+        pos = self.vehicle.local_position
+        dt = max(0.0, time_delta)
+        if pos is None:
+            return
+        state = np.array([pos.x, pos.y, pos.z, pos.vx, pos.vy, pos.vz])
+
         # RTK/service stopping takes priority over camera, clock and survey holds.
         if self.check_status() == "stop":
-            self.follower.cancel_planning()
-            pos = self.vehicle.local_position
-            if pos is not None:
-                state = np.array([pos.x, pos.y, pos.z, pos.vx, pos.vy, pos.vz])
-                if np.all(np.isfinite(state)):
-                    self.stop_planner.publish(self.stop_planner.step(state))
-            return
-        self.perception.update()
-        health = self.perception.status
-        dt = max(0.0, time_delta)
+            self.follower.cancel_planning()    
+            self.stop_planner.publish(self.stop_planner.step(state))
+
+        # Keep steep planner reference updated
+        if self.stop_planner is not None:
+            self.stop_planner.step(state)
+
         # Detector imports have their own bounded startup deadline. Give camera
         # synchronization its full timeout after the worker has initialized.
+        self.perception.update()
+        health = self.perception.status
         if health.state != "starting":
             self._elapsed += dt
         if health.state in ("stale", "failed"):
             self._fail(f"Perception unavailable: {health.reason}")
             return
-        pos = self.vehicle.local_position
-        if pos is None:
-            self._publish_hold()
-            return
-        state = np.array([pos.x, pos.y, pos.z, pos.vx, pos.vy, pos.vz])
-        if not np.all(np.isfinite(state)):
-            self._publish_hold()
-            return
-        if self.stop_planner is not None:
-            self.stop_planner.step(state)
+        
         # DDS adjusts PX4 message timestamps to its agent's epoch; use Gazebo's
         # bridged clock directly. Worker/camera deadlines remain wall-time.
         flight_dt = dt
@@ -203,9 +199,13 @@ class SearchMode(Mode[UAV, SearchParams]):
                 else max(0.0, self.perception.clock_time - self._last_flight_time)
             )
             self._last_flight_time = self.perception.clock_time
+
+        
         if self.planner.home is None:
             self._hold = state[:3].copy()
             self.planner.set_home(state[:3])
+
+
         if self._status != "continue":
             self._publish_hold()
             return
