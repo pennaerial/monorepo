@@ -25,7 +25,12 @@ version = "0.1.0"
 dependencies = [
  "cdr",
  "foxglove",
+ "hex",
+ "pennair-protocol",
+ "rand 0.9.5",
  "ros_interfaces",
+ "serde_json",
+ "sha2",
  "sysinfo",
  "tokio",
  "tracing",
@@ -2424,17 +2429,27 @@ name = "gcs"
 version = "0.1.0"
 dependencies = [
  "agent",
+ "bytes",
  "cdr",
  "chrono",
  "dioxus",
  "foxglove",
  "futures-util",
+ "gloo-timers",
+ "hex",
+ "js-sys",
+ "pennair-protocol",
  "ros_interfaces",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tokio-tungstenite 0.30.0",
+ "toml 1.2.1+spec-1.1.0",
  "tungstenite 0.30.0",
+ "wasm-bindgen",
+ "web-sys",
+ "web-time",
 ]
 
 [[package]]
@@ -4636,6 +4651,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "88b39c9bfcfc231068454382784bb460aae594343fb030d46e9f50a645418412"
 dependencies = [
  "base64ct",
+]
+
+[[package]]
+name = "pennair-protocol"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "hmac",
+ "ros_interfaces",
+ "sha2",
 ]
 
 [[package]]

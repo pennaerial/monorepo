@@ -1,0 +1,12 @@
+module pennair_deployment_interfaces {
+  module srv {
+    struct Inventory_Request {
+      uint8 structure_needs_at_least_one_member;
+    };
+    struct Inventory_Response {
+      // Empty when there is no active deployment.
+      string deployment_id;
+      sequence<string> files;
+    };
+  };
+};

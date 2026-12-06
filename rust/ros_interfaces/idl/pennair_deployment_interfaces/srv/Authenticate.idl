@@ -1,0 +1,10 @@
+module pennair_deployment_interfaces {
+  module srv {
+    struct Authenticate_Request {
+      uint8 proof[32];
+    };
+    struct Authenticate_Response {
+      boolean authenticated;
+    };
+  };
+};

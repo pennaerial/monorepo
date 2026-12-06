@@ -1,0 +1,14 @@
+#include "pennair_deployment_interfaces/msg/DeploymentManifest.idl"
+
+module pennair_deployment_interfaces {
+  module srv {
+    struct Prepare_Request {
+      pennair_deployment_interfaces::msg::DeploymentManifest manifest;
+      uint8 proof[32];
+    };
+    struct Prepare_Response {
+      string deployment_id;
+      sequence<string> required_files;
+    };
+  };
+};

@@ -1,0 +1,9 @@
+module pennair_deployment_interfaces {
+  module msg {
+    struct DeploymentFile {
+      string path;
+      uint64 size;
+      string sha256;
+    };
+  };
+};

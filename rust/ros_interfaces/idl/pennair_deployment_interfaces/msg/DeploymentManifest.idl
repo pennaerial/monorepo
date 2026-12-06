@@ -1,0 +1,12 @@
+#include "pennair_deployment_interfaces/msg/DeploymentFile.idl"
+
+module pennair_deployment_interfaces {
+  module msg {
+    struct DeploymentManifest {
+      string deployment_id;
+      sequence<pennair_deployment_interfaces::msg::DeploymentFile> files;
+      sequence<string> deletions;
+      boolean restart;
+    };
+  };
+};

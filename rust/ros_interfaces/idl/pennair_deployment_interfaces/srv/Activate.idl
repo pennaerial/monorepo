@@ -1,0 +1,13 @@
+module pennair_deployment_interfaces {
+  module srv {
+    struct Activate_Request {
+      string deployment_id;
+      uint8 proof[32];
+    };
+    struct Activate_Response {
+      string deployment_id;
+      uint64 files;
+      uint64 deletions;
+    };
+  };
+};

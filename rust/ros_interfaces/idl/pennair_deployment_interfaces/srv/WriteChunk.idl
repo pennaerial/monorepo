@@ -1,0 +1,12 @@
+module pennair_deployment_interfaces {
+  module srv {
+    struct WriteChunk_Request {
+      uint64 offset;
+      sequence<uint8, 65536> data;
+    };
+    struct WriteChunk_Response {
+      string path;
+      uint64 next_offset;
+    };
+  };
+};

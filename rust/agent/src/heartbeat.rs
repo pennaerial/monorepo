@@ -42,8 +42,8 @@ mod tests {
 
     #[test]
     fn decodes_known_bytes() {
-        let heartbeat = AgentHeartbeat::from_bytes(&[b'P', b'A', 12, 0x22, 0x3e])
-            .expect("valid heartbeat");
+        let heartbeat =
+            AgentHeartbeat::from_bytes(&[b'P', b'A', 12, 0x22, 0x3e]).expect("valid heartbeat");
 
         assert_eq!(heartbeat.namespace_id, 12);
         assert_eq!(heartbeat.port, 8766);

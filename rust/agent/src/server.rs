@@ -3,8 +3,8 @@ use foxglove::{
     websocket::service::{Request, Service, ServiceSchema},
 };
 
-use crate::heartbeat::AgentHeartbeat;
 use crate::timer::Timer;
+use crate::{config::AgentConfig, deployment, heartbeat::AgentHeartbeat};
 use cdr;
 use ros_interfaces::{RosMessage, RosService, agent_msgs::msg::AgentState};
 use std::error::Error;
@@ -57,16 +57,20 @@ impl AgentServer {
         namespace_id: u8,
         host: impl Into<String>, // can be moved into config
         port: u16,               // can be moved into config
+        deployment_config: Option<AgentConfig>,
     ) -> Result<Self, Box<dyn Error>> {
         let host: String = host.into();
         let context = foxglove::Context::new();
-        let server = foxglove::WebSocketServer::new()
-            .context(&context)
+        let mut server = context
+            .websocket_server()
             .bind(host.clone(), port)
             .capabilities([foxglove::websocket::Capability::Services])
-            .supported_encodings(["cdr"])
-            .start()
-            .await?;
+            .supported_encodings(["cdr"]);
+        if let Some(config) = deployment_config {
+            server = server.services(deployment::create_services(config)?);
+        }
+        let server = server.start().await?;
+        let port = server.port();
         tracing::info!("Pi agent listening on {host}:{port}");
         tracing::info!("Namespace ID: {namespace_id}");
         let system = sysinfo::System::new()?;
@@ -177,6 +181,10 @@ impl AgentServer {
 
     pub async fn stop(self) {
         self.server.stop().wait().await;
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
     }
 }
 
