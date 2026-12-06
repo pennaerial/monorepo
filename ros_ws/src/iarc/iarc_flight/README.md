@@ -174,11 +174,13 @@ clock. Approximate pose matching can produce mapping errors during motion.
 
 `planning.py` still defines the simulation field and camera footprint. Adapt
 those assumptions for a different camera, field or hardware. The nominal survey
-has eight lane targets followed by home. `TrajectoryFollower` generates and
-tracks each leg; search waits for position and speed tolerances before advancing.
+has eight lane targets followed by home. `TrajectoryFollower` generates one
+minimum-snap trajectory through the entire route, with no forced stops at
+intermediate waypoints. Search checks position and speed only at the final home
+point before completing. The route is fixed for the duration of the search.
 
 On exit the map is saved to `/tmp/iarc/<vehicle_name>/mine_map.json` (override
-with `output_path`). JSON includes detector/frame counts, completion/reason,
+with `output_path`). JSON includes detector/frame counts, completion/reason, planned waypoint count,
 world origin, and mine IDs, local-NED positions, confidence and observation counts.
 Export is a simple JSON write. Ground truth is never fed into detection or mapping.
 

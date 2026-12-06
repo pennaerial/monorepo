@@ -1,11 +1,10 @@
 """Replaceable high-level search policy and route management, independent of ROS.
 
-Replace plan_path() with as planner; return local-NED Keyframes. Route
-return-home handling live in SearchPlanner, not in the flight mode.
+Replace plan_path() with a planner returning local-NED Keyframes.
+SearchPlanner captures one fixed route and appends the return home.
 """
 
 import math
-from collections import deque
 
 import numpy as np
 
@@ -49,38 +48,19 @@ def plan_path(altitude: float = 4.0, origin=(0.0, 0.0, 0.0), mine_map=None) -> l
 
 
 class SearchPlanner:
-    """Own remaining targets, and automatic return home."""
+    """Capture the complete survey route once, including the return home."""
 
-    def __init__(self, altitude=4.0, origin=(0, 0, 0), mine_map=None, tolerance=0.3, ground_z=0):
-        """Call the replaceable policy once and initialize a fresh route."""
-        self.mine_map = mine_map  # Live map reference for future adaptive planning.
-        self._queue = deque(plan_path(altitude, origin, mine_map))
-        self.pending_path = None
+    def __init__(self, altitude=4.0, origin=(0, 0, 0), mine_map=None):
+        self.waypoints = plan_path(altitude, origin, mine_map)
         self.home = None
-        self.returning = self.complete = False
-        self.tolerance, self.ground_z = tolerance, ground_z
 
     def set_home(self, position) -> None:
-        """Capture the measured post-takeoff position as the final return target."""
+        """Finalize the route at search entry, skipping consecutive coincident targets."""
         self.home = Keyframe(x=position[0], y=position[1], z=position[2], yaw=0, mode="scan")
-
-    def next_target(self, position) -> Keyframe | None:
-        """Select the next target at a stop, or report completion after returning home."""
-        if self.home is None:
-            raise RuntimeError("Set home before requesting a flight target")
-        if self.pending_path is not None:
-            self._queue, self.pending_path = deque(self.pending_path), None
-            self.returning = self.complete = False
-        while True:
-            if not self._queue:
-                if self.returning:
-                    self.complete = True
-                    return None
-                self.returning = True
-                self._queue.append(self.home)
-            target = self._queue.popleft()
-            if (
-                np.linalg.norm(np.asarray(position) - [target.x, target.y, target.z])
-                >= self.tolerance
-            ):
-                return target
+        route, previous = [], np.asarray(position)
+        for target in [*self.waypoints, self.home]:
+            point = np.array([target.x, target.y, target.z])
+            if np.linalg.norm(point - previous) > 1e-6:
+                route.append(target)
+                previous = point
+        self.waypoints = route

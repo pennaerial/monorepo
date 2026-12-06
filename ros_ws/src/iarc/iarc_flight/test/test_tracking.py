@@ -48,23 +48,17 @@ def test_existing_track_mode_holds_plans_tracks_and_completes(context):
     mode.on_exit()
 
 
-def test_obsolete_running_plan_cannot_replace_new_plan(context):
+def test_cancel_discards_running_planning_result(context):
     _, node, vehicle = context
     follower = TrajectoryFollower()
     follower.initialize(node, vehicle, TrackParams(trajectory=config()))
     follower.on_update(0.1)
-    obsolete = follower.planning[0]
-    obsolete.set_running_or_notify_cancel()
-    follower.set_trajectory(config(10))
-    follower.on_update(0.1)
-    current = follower.planning[0]
-    obsolete.set_result(tracking.timed_build(config(4), np.array([1, 2, -3]), 0))
-    follower.on_update(0.1)
+    pending = follower.planning[0]
+    pending.set_running_or_notify_cancel()
+    follower.cancel_planning()
+    pending.set_result(tracking.timed_build(config(), np.array([1, 2, -3]), 0))
+    assert follower.planning is None
     assert follower.trajectory is None
-    current.set_result(tracking.timed_build(config(10), np.array([1, 2, -3]), 0))
-    follower.on_update(0.1)
-    follower.on_update(2)
-    np.testing.assert_allclose(vehicle.publish_trajectory_setpoint.call_args.args[0], [10, 2, -3])
 
 
 def test_circle_mission_still_uses_shared_follower(context):

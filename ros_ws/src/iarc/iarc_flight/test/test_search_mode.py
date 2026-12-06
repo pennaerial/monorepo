@@ -8,21 +8,17 @@ from iarc_flight.modes import search_mode
 from iarc_flight.modes.search_mode import SearchMode, SearchParams
 from iarc_flight.modes.stop_mode import StopMode, StopParams
 from iarc_flight.perception import PerceptionStatus
-from iarc_flight.trajectories.min_snap import Keyframe
 
 
 class FakeFollower:
     def initialize(self, node, vehicle, params):
+        self.params = params
         self.trajectory = None
         self.config = None
         self.complete = False
 
-    def set_trajectory(self, config):
-        self.config = config
-        self.complete = False
-        self.trajectory = None
-
     def on_update(self, dt):
+        self.config = self.params.trajectory
         self.trajectory = object()
 
     def check_status(self):
@@ -77,56 +73,44 @@ def test_detector_startup_holds_flight_without_using_camera_startup_deadline(mod
     assert mode.follower.config is not None
 
 
-def finish_leg(mode):
-    p, k = mode.vehicle.local_position, mode._target
-    p.x, p.y, p.z = k.x, k.y, k.z
-    mode.follower.complete = True
-    mode.on_update(0.1)
-
-
-def test_latest_path_waits_until_aircraft_stops(mode):
+def test_all_waypoints_are_configured_once_without_stopping_between_them(mode):
     feed_camera(mode)
+    mode.vehicle.local_position.vx = 1  # No pre-leg speed gate.
     mode.on_update(0.1)
-    old_target = mode._target
-    mode.planner.replace_path([Keyframe(x=20, y=1, z=-3, yaw=0)])
-    mode.planner.replace_path([Keyframe(x=30, y=2, z=-3, yaw=0)])
-    mode.on_update(0.1)
-    assert mode._target is old_target
-    finish_leg(mode)
-    assert not mode._leg_active
-    mode.vehicle.local_position.vx = 1
-    mode.on_update(0.1)
-    assert mode._target is old_target
-    mode.vehicle.local_position.vx = 0
-    mode.on_update(0.1)
-    assert (mode._target.x, mode._target.y) == (30, 2)
+    config = mode.follower.config
+    assert len(config.keyframes) == 9
+    assert config.keyframes == mode.planner.waypoints
+    assert config.keyframes[-1] == mode.planner.home
+    mode.vehicle.local_position.x = config.keyframes[0].x
+    mode.vehicle.local_position.y = config.keyframes[0].y
+    mode._publish_stop = Mock()
+    for _ in range(3):
+        mode.on_update(0.1)
+    assert mode.follower.config is config
+    assert mode.check_status() == "continue"
+    mode._publish_stop.assert_not_called()
 
 
 def test_full_search_and_return_exports_explicit_placeholder_map(mode):
     feed_camera(mode)
-    for _ in range(50):
-        if mode._leg_active:
-            finish_leg(mode)
-        else:
-            mode.on_update(0.1)
-        if mode.check_status() == "complete":
-            break
+    mode.on_update(0.1)
+    mode.follower.complete = True
+    mode.on_update(0.1)  # Already at the final home position in this fixture.
     assert mode.check_status() == "complete"
-    assert mode._completed_legs == 9  # Eight survey targets, then home.
     home = mode.planner.home
     np.testing.assert_allclose([home.x, home.y, home.z], [0, 0, -3])
     mode.on_exit()
     data = json.loads(open(mode.params.output_path).read())
     assert data["search_complete"] is True
+    assert data["planned_waypoints"] == 9
     assert data["mines"] == [] and data["detection_available"] is False
     assert data["detector"] == "placeholder"
     assert not mode.perception.running
 
 
-def test_empty_replacement_at_home_finishes_without_zero_length_plan(mode):
+def test_empty_survey_finishes_at_home_without_zero_length_plan(mode):
+    mode.planner.waypoints = []  # A planner that returns no survey targets.
     feed_camera(mode)
-    mode.planner.replace_path([])
-    mode.on_update(0.1)
     mode.on_update(0.1)
     assert mode.check_status() == "complete"
     assert mode.follower.config is None
@@ -152,6 +136,22 @@ def test_planning_and_settling_failures(mode):
     )
 
 
+def test_elapsed_trajectory_waits_for_final_home_arrival(mode):
+    feed_camera(mode)
+    mode.on_update(0.1)
+    mode.follower.complete = True
+    mode.vehicle.local_position.x = 2
+    mode.on_update(0.1)
+    assert mode.check_status() == "continue"
+    mode.vehicle.local_position.x = 0
+    mode.vehicle.local_position.vx = 1
+    mode.on_update(0.1)
+    assert mode.check_status() == "continue"
+    mode.vehicle.local_position.vx = 0
+    mode.on_update(0.1)
+    assert mode.check_status() == "complete"
+
+
 def test_planner_exception_becomes_stop_transition(mode):
     feed_camera(mode)
     mode.follower.on_update = Mock(side_effect=RuntimeError("planner failed"))
@@ -166,13 +166,6 @@ def test_planning_timeout(mode):
     mode.on_update(31)
     assert mode.check_status() == "stop"
     assert "timed out" in mode._reason
-
-
-def test_invalid_replacement_does_not_change_pending_path(mode):
-    mode.planner.replace_path([Keyframe(x=10, y=0, z=-3, yaw=0)])
-    with pytest.raises(ValueError):
-        mode.planner.replace_path([Keyframe(x=float("nan"), y=0, z=-3, yaw=0)])
-    assert mode.planner.pending_path[0].x == 10
 
 
 def test_export_failure_does_not_escape_mode_exit(mode):

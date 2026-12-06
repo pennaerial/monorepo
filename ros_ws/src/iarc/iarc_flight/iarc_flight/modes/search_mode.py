@@ -59,7 +59,7 @@ class SearchMode(Mode[UAV, SearchParams]):
         self.node, self.vehicle, self.params = node, vehicle, params
         self.detector = SimMineDetector()  # Load OpenCV before flight, not during mode entry.
         self.follower = TrajectoryFollower()
-        # A valid initial config; no trajectory is executed until a leg is selected.
+        # A valid initial config; the full route is assigned once search is ready.
         initial = MinSnapConfig(keyframes=[Keyframe(x=0, y=0, z=-params.altitude, yaw=0, T=1)])
         self.follower.initialize(
             node, vehicle, TrackParams(trajectory=initial, controller=params.controller)
@@ -88,17 +88,17 @@ class SearchMode(Mode[UAV, SearchParams]):
             self.params.altitude,
             self.params.world_origin_enu,
             self.mine_map,
-            self.params.position_tolerance,
-            self.params.ground_z,
         )
         self.perception = Perception(
             self.node, self.vehicle, self.params, self.mine_map, detector=self.detector
         )
-        self._leg_active = False
+        self._planned = False
+        self.follower.cancel_planning()
+        self.follower.trajectory = None
+        self.follower.t = 0.0
         self._status, self._reason = "continue", "search active"
         self._elapsed = self._settling = self._planning_elapsed = 0.0
         self._last_flight_time = None
-        self._completed_legs = 0
         self._running = True
         self.clock_time = None
         self.clock_sub = (
@@ -131,30 +131,8 @@ class SearchMode(Mode[UAV, SearchParams]):
         self.node.get_logger().error(f"Search failed: {reason}")
         self.stop_planner.engage()
 
-    def _start_leg(self, state) -> None:
-        """Select the next target and request a minimum-snap leg from the stopped drone."""
-        self._target = self.planner.next_target(state[:3])
-        if self._target is None:
-            self._status, self._reason = "complete", "survey and return home complete"
-            self.log(self._reason)
-            self._publish_stop(state)
-            return
-        config = MinSnapConfig(
-            keyframes=[self._target.model_copy(update={"mode": "scan"})],
-            time_optimal=True,
-            v_max={"scan": self.params.scan_speed},
-            a_max={"scan": self.params.scan_acceleration},
-        )
-        self.follower.set_trajectory(config)
-        self._settling = self._planning_elapsed = 0.0
-        self._leg_active = True
-        self.log(
-            f"Leg {self._completed_legs + 1}: "
-            f"NED ({self._target.x:.2f}, {self._target.y:.2f}, {self._target.z:.2f})"
-        )
-
     def on_update(self, time_delta: float) -> None:
-        """Prioritize braking, process imagery, and advance the survey one leg at a time."""
+        """Prioritize braking, process imagery, and track the single survey trajectory."""
         dt = max(0.0, time_delta)
         pos = self.vehicle.local_position
         if pos is None:
@@ -201,45 +179,53 @@ class SearchMode(Mode[UAV, SearchParams]):
             )
             self._last_flight_time = self.clock_time
 
-        if self._status != "continue":
-            self._publish_stop(state)
-            return
         if health.state != "ready":
             self._publish_stop(state)
             if self._elapsed > self.params.camera_timeout:
                 self._fail(f"Perception startup timed out: {health.reason}")
             return
         try:
-            if not self._leg_active:
-                if np.linalg.norm(state[3:]) >= self.params.speed_tolerance:
+            if not self._planned:
+                if not self.planner.waypoints:
+                    self._status, self._reason = "complete", "survey and return home complete"
                     self._publish_stop(state)
-                    self._settling += flight_dt
-                    if self._settling > self.params.settle_timeout:
-                        self._fail("Aircraft did not stop before starting a leg")
                     return
-                self._start_leg(state)
-                if self._status != "continue":
-                    return
+                config = MinSnapConfig(
+                    keyframes=[
+                        k.model_copy(update={"mode": "scan"}) for k in self.planner.waypoints
+                    ],
+                    time_optimal=True,
+                    v_max={"scan": self.params.scan_speed},
+                    a_max={"scan": self.params.scan_acceleration},
+                )
+                self.follower.params = self.follower.params.model_copy(
+                    update={"trajectory": config}
+                )
+                self._planned = True
+                self.log(
+                    f"Planning one survey trajectory through {len(config.keyframes)} waypoints"
+                )
             self.follower.on_update(flight_dt)
             if self.follower.trajectory is None:
                 self._planning_elapsed += dt
                 if self._planning_elapsed > self.params.planning_timeout:
                     self._fail("Minimum-snap planning timed out")
+                    return
             if self.follower.check_status() == "complete":
-                # Elapsed trajectory time alone does not confirm the drone has arrived.
-                target = np.array([self._target.x, self._target.y, self._target.z])
+                # Trajectory can finish but drone can still be behind so we need to continue
+                home = self.planner.home
+                target = np.array([home.x, home.y, home.z])
                 if (
                     np.linalg.norm(state[:3] - target) < self.params.position_tolerance
                     and np.linalg.norm(state[3:]) < self.params.speed_tolerance
                 ):
-                    self._completed_legs += 1
-                    self._leg_active = False
-                    self._settling = 0.0
+                    self._status, self._reason = "complete", "survey and return home complete"
+                    self.log(self._reason)
                 else:
                     self._settling += flight_dt
                     if self._settling > self.params.settle_timeout:
                         self._fail(
-                            "Aircraft did not settle at the completed waypoint "
+                            "Aircraft did not settle at home "
                             f"(error={np.linalg.norm(state[:3] - target):.2f} m, "
                             f"speed={np.linalg.norm(state[3:]):.2f} m/s)"
                         )
@@ -283,7 +269,7 @@ class SearchMode(Mode[UAV, SearchParams]):
                     **self.perception.metadata(),
                     "search_complete": self._status == "complete",
                     "reason": self._reason,
-                    "completed_legs": self._completed_legs,
+                    "planned_waypoints": len(self.planner.waypoints),
                 },
             )
             self.log(

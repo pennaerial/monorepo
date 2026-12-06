@@ -62,7 +62,28 @@ def test_policy_can_be_replaced_without_modifying_the_flight_mode(monkeypatch):
     )
     planner = planning.SearchPlanner(mine_map=observations)
     planner.set_home([0, 0, -3])
-    assert planner.next_target([0, 0, -3]) == target
-    assert planner.next_target([10, 2, -3]) == planner.home
-    assert planner.next_target([0, 0, -3]) is None
-    assert planner.complete
+    assert planner.waypoints == [target, planner.home]
+
+
+def test_route_skips_only_coincident_points_and_keeps_close_waypoints(monkeypatch):
+    from iarc_flight import planning
+    from iarc_flight.trajectories.min_snap import Keyframe
+
+    targets = [Keyframe(x=x, y=0, z=-3, yaw=0) for x in (0, 1, 1, 1.1)]
+    monkeypatch.setattr(planning, "plan_path", lambda *args: targets)
+    planner = planning.SearchPlanner()
+    planner.set_home([0, 0, -3])
+    assert [k.x for k in planner.waypoints] == [1, 1.1, 0]
+
+
+def test_single_minsnap_passes_intermediate_waypoints_in_motion():
+    from iarc_flight.trajectories.min_snap import Keyframe, MinSnapConfig
+
+    trajectory = MinSnapConfig(
+        keyframes=[Keyframe(x=x, y=0, z=-3, yaw=0, T=2) for x in (2, 4, 6)]
+    ).build(np.array([0, 0, -3]), 0)
+    for t, x in ((2, 2), (4, 4)):
+        point = trajectory.sample(t)
+        np.testing.assert_allclose(point.position, [x, 0, -3], atol=1e-8)
+        assert np.linalg.norm(point.velocity) > 0.1
+    np.testing.assert_allclose(trajectory.sample(6).velocity, 0, atol=1e-8)

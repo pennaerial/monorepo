@@ -170,17 +170,6 @@ class TrajectoryFollower:
         """Write an informational message with the shared follower prefix."""
         self.node.get_logger().info(f"[TrajectoryFollower] {message}")
 
-    def set_trajectory(self, config: TrajectoryConfig) -> None:
-        """Start from the measured position on the next update; caller must first stop.
-
-        Dropping the old future prevents a late result from installing an obsolete plan.
-        A running process job may finish, but only the new future is ever consumed.
-        """
-        self.cancel_planning()
-        self.params = self.params.model_copy(update={"trajectory": config})
-        self.trajectory = None
-        self.t = 0.0
-
     def cancel_planning(self) -> None:
         """Cancel queued planning and discard the result of any already-running job."""
         if self.planning is not None:
