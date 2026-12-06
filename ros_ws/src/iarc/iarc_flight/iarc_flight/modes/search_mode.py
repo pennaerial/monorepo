@@ -103,16 +103,6 @@ class SearchMode(Mode[UAV, SearchParams]):
         # TODO: exchange mine observations and search assignments with other drones.
         # TODO: register per-drone local NED maps in a shared frame before merging them.
 
-    def replace_path(self, waypoints: list[Keyframe]) -> None:
-        """Queue remaining local-NED targets; latest request wins at the next stop.
-
-        Call from the mode manager's ROS executor, not the detection worker. An
-        empty path finishes the survey and returns home. Return-home is automatic.
-        """
-        if not self._running or self._status != "continue":
-            raise RuntimeError("Search mode is not active")
-        self.planner.replace_path(waypoints)
-
     def _publish_stop(self, state: np.ndarray) -> None:
         """Brake while waiting, without latching a mission stop."""
         self.stop_planner.publish(self.stop_planner.step(state))
@@ -148,11 +138,15 @@ class SearchMode(Mode[UAV, SearchParams]):
 
     def on_update(self, time_delta: float) -> None:
         """Prioritize braking, process imagery, and advance the survey one leg at a time."""
-        pos = self.vehicle.local_position
         dt = max(0.0, time_delta)
+        pos = self.vehicle.local_position
         if pos is None:
             return
         state = np.array([pos.x, pos.y, pos.z, pos.vx, pos.vy, pos.vz])
+
+        # Get a valid home ASAP
+        if self.planner.home is None:
+            self.planner.set_home(state[:3])
 
         # Stopping takes priority over camera, clock and survey processing.
         if self.check_status() == "stop":
@@ -190,9 +184,6 @@ class SearchMode(Mode[UAV, SearchParams]):
                 else max(0.0, self.perception.clock_time - self._last_flight_time)
             )
             self._last_flight_time = self.perception.clock_time
-
-        if self.planner.home is None:
-            self.planner.set_home(state[:3])
 
         if self._status != "continue":
             self._publish_stop(state)
