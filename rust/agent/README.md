@@ -74,6 +74,13 @@ The GCS compares the selected files with the Pi inventory, resumes partial
 files, verifies SHA-256 hashes, activates the staged tree, runs the fixed colcon
 build, and optionally restarts `pennair-autonomy.service`.
 
+Deployment protocol v2 uses CDR-encoded services generated from the IDLs in
+`rust/ros_interfaces/idl/pennair_deployment_interfaces`. Update the GCS and
+agent together when upgrading from the earlier JSON-based deployment protocol.
+The agent still reads existing deployment manifests from `.pennair/current.json`.
+To regenerate the Rust bindings, run `python3 rust/ros_interfaces/generate_rs.py`
+in a ROS Python environment. The checked-in bindings are used by regular builds.
+
 Plain `ws://` is suitable only for local development on a trusted network. An
 HTTPS-hosted GCS also requires `wss://`; TLS termination and certificate
 provisioning are not implemented in this checkpoint.

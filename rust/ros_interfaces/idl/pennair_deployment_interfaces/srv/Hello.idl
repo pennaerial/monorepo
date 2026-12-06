@@ -1,0 +1,12 @@
+module pennair_deployment_interfaces {
+  module srv {
+    struct Hello_Request {
+      uint16 protocol_version;
+    };
+    struct Hello_Response {
+      uint16 protocol_version;
+      string agent_name;
+      string auth_challenge;
+    };
+  };
+};

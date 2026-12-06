@@ -1,10 +1,17 @@
 use dioxus::html::FileData;
 use pennair_protocol::{
     activation_proof_message, authentication_proof, build_proof_message, calculate_deployment_id,
-    deployment_proof_message, encode_file_chunk, foxglove_service_for_operation,
-    restart_proof_message, validate_deployment_manifest, BuildOutputLine, DeploymentFile,
-    DeploymentManifest, Request, RequestOperation, Response, ResponseResult, FOXGLOVE_SERVICE_TYPE,
-    MAX_FILE_CHUNK_SIZE, PROTOCOL_VERSION, SERVICE_WRITE_CHUNK,
+    deployment_proof_message, restart_proof_message, validate_deployment_manifest,
+    MAX_FILE_CHUNK_SIZE, PROTOCOL_VERSION, SERVICE_ACTIVATE, SERVICE_AUTHENTICATE,
+    SERVICE_BEGIN_FILE, SERVICE_BUILD, SERVICE_COMPLETE_FILE, SERVICE_HEALTH, SERVICE_HELLO,
+    SERVICE_INVENTORY, SERVICE_PREPARE, SERVICE_RESTART, SERVICE_WRITE_CHUNK,
+};
+use ros_interfaces::{
+    pennair_deployment_interfaces::{
+        msg::{BuildOutputLine, DeploymentFile, DeploymentManifest},
+        srv,
+    },
+    RosService,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -20,7 +27,7 @@ const SERVICE_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const BUILD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DeploymentProgress {
     Prepared {
         files: usize,
@@ -32,8 +39,8 @@ pub enum DeploymentProgress {
         total: usize,
     },
     Activated {
-        files: usize,
-        deletions: usize,
+        files: u64,
+        deletions: u64,
     },
     BuildOutput(BuildOutputLine),
     Restarted {
@@ -48,7 +55,6 @@ pub struct DeploymentClient {
     node: NodeHandle,
     token: String,
     challenge: String,
-    next_request_id: u64,
 }
 
 impl DeploymentClient {
@@ -60,37 +66,48 @@ impl DeploymentClient {
             node,
             token,
             challenge: String::new(),
-            next_request_id: 1,
         };
-        match client
-            .request(RequestOperation::Hello {
-                client_name: "pennair-gcs".into(),
-            })
-            .await?
-        {
-            ResponseResult::Hello { auth_challenge, .. } => {
-                client.challenge = auth_challenge;
-            }
-            result => return Err(unexpected("hello", result)),
+        let hello = client
+            .call::<srv::Hello>(
+                SERVICE_HELLO,
+                &srv::Hello_Request {
+                    protocol_version: PROTOCOL_VERSION,
+                },
+                REQUEST_TIMEOUT,
+            )
+            .await?;
+        if hello.protocol_version != PROTOCOL_VERSION {
+            return Err(format!(
+                "agent returned protocol {}, expected {PROTOCOL_VERSION}",
+                hello.protocol_version
+            ));
         }
+        client.challenge = hello.auth_challenge;
         let proof = authentication_proof(&client.token, &client.challenge);
-        match client
-            .request(RequestOperation::Authenticate { proof })
-            .await?
-        {
-            ResponseResult::Authenticated => Ok(client),
-            result => Err(unexpected("authentication", result)),
+        let response = client
+            .call::<srv::Authenticate>(
+                SERVICE_AUTHENTICATE,
+                &srv::Authenticate_Request { proof },
+                REQUEST_TIMEOUT,
+            )
+            .await?;
+        if !response.authenticated {
+            return Err("agent declined deployment authentication".into());
         }
+        Ok(client)
     }
 
     pub async fn health(&mut self) -> Result<(String, u64), String> {
-        match self.request(RequestOperation::Health).await? {
-            ResponseResult::Health {
-                agent_name,
-                uptime_seconds,
-            } => Ok((agent_name, uptime_seconds)),
-            result => Err(unexpected("health", result)),
-        }
+        let response = self
+            .call::<srv::Health>(
+                SERVICE_HEALTH,
+                &srv::Health_Request {
+                    structure_needs_at_least_one_member: 0,
+                },
+                REQUEST_TIMEOUT,
+            )
+            .await?;
+        Ok((response.agent_name, response.uptime_seconds))
     }
 
     pub async fn deploy(
@@ -98,7 +115,7 @@ impl DeploymentClient {
         deployment: &mut BrowserDeployment,
         mut on_progress: impl FnMut(DeploymentProgress),
     ) -> Result<(), String> {
-        let (_, active_files) = self.inventory().await?;
+        let active_files = self.inventory().await?;
         deployment.reconcile_inventory(active_files)?;
         let required_files = self.prepare(deployment.manifest.clone()).await?;
         on_progress(DeploymentProgress::Prepared {
@@ -129,14 +146,15 @@ impl DeploymentClient {
 
         let (files, deletions) = self.activate(&deployment.manifest.deployment_id).await?;
         on_progress(DeploymentProgress::Activated { files, deletions });
-        let (success, exit_code, output) = self.build(&deployment.manifest.deployment_id).await?;
-        for line in output {
+        let build = self.build(&deployment.manifest.deployment_id).await?;
+        for line in build.output {
             on_progress(DeploymentProgress::BuildOutput(line));
         }
-        if !success {
-            return Err(match exit_code {
-                Some(code) => format!("build failed with exit code {code}"),
-                None => "build terminated without an exit code".into(),
+        if !build.success {
+            return Err(if build.exit_code_valid {
+                format!("build failed with exit code {}", build.exit_code)
+            } else {
+                "build terminated without an exit code".into()
             });
         }
         if deployment.manifest.restart {
@@ -149,207 +167,157 @@ impl DeploymentClient {
         Ok(())
     }
 
-    async fn inventory(&mut self) -> Result<(Option<String>, Vec<String>), String> {
-        match self.request(RequestOperation::DeploymentInventory).await? {
-            ResponseResult::DeploymentInventory {
-                deployment_id,
-                files,
-            } => Ok((deployment_id, files)),
-            result => Err(unexpected("inventory", result)),
-        }
+    async fn inventory(&self) -> Result<Vec<String>, String> {
+        let response = self
+            .call::<srv::Inventory>(
+                SERVICE_INVENTORY,
+                &srv::Inventory_Request {
+                    structure_needs_at_least_one_member: 0,
+                },
+                REQUEST_TIMEOUT,
+            )
+            .await?;
+        Ok(response.files)
     }
 
-    async fn prepare(&mut self, manifest: DeploymentManifest) -> Result<Vec<String>, String> {
-        let proof = authentication_proof(
-            &self.token,
-            &deployment_proof_message(&self.challenge, &manifest.deployment_id),
-        );
-        match self
-            .request(RequestOperation::PrepareDeployment { manifest, proof })
-            .await?
-        {
-            ResponseResult::DeploymentPrepared { required_files, .. } => Ok(required_files),
-            result => Err(unexpected("prepare", result)),
-        }
+    async fn prepare(&self, manifest: DeploymentManifest) -> Result<Vec<String>, String> {
+        let deployment_id = manifest.deployment_id.clone();
+        let proof = self.operation_proof(&deployment_id, deployment_proof_message);
+        let response = self
+            .call::<srv::Prepare>(
+                SERVICE_PREPARE,
+                &srv::Prepare_Request { manifest, proof },
+                REQUEST_TIMEOUT,
+            )
+            .await?;
+        check_deployment_id(&deployment_id, &response.deployment_id)?;
+        Ok(response.required_files)
     }
 
     async fn transfer_file(
-        &mut self,
+        &self,
         deployment_id: &str,
         file: &DeploymentFile,
         contents: &[u8],
     ) -> Result<(), String> {
-        let mut offset = match self
-            .request(RequestOperation::BeginFile {
-                deployment_id: deployment_id.into(),
-                path: file.path.clone(),
-            })
-            .await?
-        {
-            ResponseResult::FileReady { path, offset } if path == file.path => offset,
-            result => return Err(unexpected("begin file", result)),
-        };
-        if offset > contents.len() as u64 {
+        let response = self
+            .call::<srv::BeginFile>(
+                SERVICE_BEGIN_FILE,
+                &srv::BeginFile_Request {
+                    deployment_id: deployment_id.into(),
+                    path: file.path.clone(),
+                },
+                REQUEST_TIMEOUT,
+            )
+            .await?;
+        let mut offset = response.offset;
+        if response.path != file.path || offset > contents.len() as u64 {
+            return Err(format!("unexpected begin-file response for {}", file.path));
+        }
+
+        while offset < contents.len() as u64 {
+            let end = (offset as usize + MAX_FILE_CHUNK_SIZE).min(contents.len());
+            let response = self
+                .call::<srv::WriteChunk>(
+                    SERVICE_WRITE_CHUNK,
+                    &srv::WriteChunk_Request {
+                        offset,
+                        data: contents[offset as usize..end].to_vec(),
+                    },
+                    REQUEST_TIMEOUT,
+                )
+                .await?;
+            if response.path != file.path || response.next_offset != end as u64 {
+                return Err(format!(
+                    "unexpected chunk acknowledgement for {}",
+                    file.path
+                ));
+            }
+            offset = response.next_offset;
+        }
+
+        let response = self
+            .call::<srv::CompleteFile>(
+                SERVICE_COMPLETE_FILE,
+                &srv::CompleteFile_Request {
+                    deployment_id: deployment_id.into(),
+                    path: file.path.clone(),
+                },
+                REQUEST_TIMEOUT,
+            )
+            .await?;
+        if response.path != file.path {
             return Err(format!(
-                "agent returned an invalid offset for {}",
+                "unexpected complete-file response for {}",
                 file.path
             ));
         }
-        while offset < contents.len() as u64 {
-            let end = (offset as usize + MAX_FILE_CHUNK_SIZE).min(contents.len());
-            let request_id = self.next_id();
-            let frame = encode_file_chunk(request_id, offset, &contents[offset as usize..end])?;
-            let response = self
-                .call_service(SERVICE_WRITE_CHUNK, frame, request_id, REQUEST_TIMEOUT)
-                .await?;
-            offset = match response.result {
-                ResponseResult::ChunkAccepted { path, next_offset }
-                    if path == file.path && next_offset == end as u64 =>
-                {
-                    next_offset
-                }
-                result => return Err(unexpected("file chunk", result)),
-            };
-        }
-        match self
-            .request(RequestOperation::CompleteFile {
-                deployment_id: deployment_id.into(),
-                path: file.path.clone(),
-            })
-            .await?
-        {
-            ResponseResult::FileCompleted { path } if path == file.path => Ok(()),
-            result => Err(unexpected("complete file", result)),
-        }
+        Ok(())
     }
 
-    async fn activate(&mut self, deployment_id: &str) -> Result<(usize, usize), String> {
-        let proof = authentication_proof(
-            &self.token,
-            &activation_proof_message(&self.challenge, deployment_id),
-        );
-        match self
-            .request(RequestOperation::ActivateDeployment {
-                deployment_id: deployment_id.into(),
-                proof,
-            })
-            .await?
-        {
-            ResponseResult::DeploymentActivated {
-                deployment_id: response_id,
-                files,
-                deletions,
-            } if response_id == deployment_id => Ok((files, deletions)),
-            result => Err(unexpected("activate", result)),
-        }
-    }
-
-    async fn build(
-        &mut self,
-        deployment_id: &str,
-    ) -> Result<(bool, Option<i32>, Vec<BuildOutputLine>), String> {
-        let proof = authentication_proof(
-            &self.token,
-            &build_proof_message(&self.challenge, deployment_id),
-        );
-        match self
-            .request_with_timeout(
-                RequestOperation::BuildDeployment {
+    async fn activate(&self, deployment_id: &str) -> Result<(u64, u64), String> {
+        let response = self
+            .call::<srv::Activate>(
+                SERVICE_ACTIVATE,
+                &srv::Activate_Request {
                     deployment_id: deployment_id.into(),
-                    proof,
+                    proof: self.operation_proof(deployment_id, activation_proof_message),
+                },
+                REQUEST_TIMEOUT,
+            )
+            .await?;
+        check_deployment_id(deployment_id, &response.deployment_id)?;
+        Ok((response.files, response.deletions))
+    }
+
+    async fn build(&self, deployment_id: &str) -> Result<srv::Build_Response, String> {
+        let response = self
+            .call::<srv::Build>(
+                SERVICE_BUILD,
+                &srv::Build_Request {
+                    deployment_id: deployment_id.into(),
+                    proof: self.operation_proof(deployment_id, build_proof_message),
                 },
                 BUILD_TIMEOUT,
             )
-            .await?
-        {
-            ResponseResult::BuildCompleted {
-                deployment_id: response_id,
-                success,
-                exit_code,
-                output,
-            } if response_id == deployment_id => Ok((success, exit_code, output)),
-            result => Err(unexpected("build", result)),
-        }
-    }
-
-    async fn restart(&mut self, deployment_id: &str) -> Result<String, String> {
-        let proof = authentication_proof(
-            &self.token,
-            &restart_proof_message(&self.challenge, deployment_id),
-        );
-        match self
-            .request(RequestOperation::RestartService {
-                deployment_id: deployment_id.into(),
-                proof,
-            })
-            .await?
-        {
-            ResponseResult::ServiceRestarted {
-                deployment_id: response_id,
-                service,
-            } if response_id == deployment_id => Ok(service),
-            result => Err(unexpected("restart", result)),
-        }
-    }
-
-    async fn request(&mut self, operation: RequestOperation) -> Result<ResponseResult, String> {
-        self.request_with_timeout(operation, REQUEST_TIMEOUT).await
-    }
-
-    async fn request_with_timeout(
-        &mut self,
-        operation: RequestOperation,
-        timeout: Duration,
-    ) -> Result<ResponseResult, String> {
-        let service = foxglove_service_for_operation(&operation);
-        let request_id = self.next_id();
-        let payload = serde_json::to_vec(&Request::new(request_id, operation))
-            .map_err(|error| error.to_string())?;
-        let response = self
-            .call_service(service, payload, request_id, timeout)
             .await?;
-        match response.result {
-            ResponseResult::Error { code, message } => Err(format!("{code}: {message}")),
-            result => Ok(result),
-        }
+        check_deployment_id(deployment_id, &response.deployment_id)?;
+        Ok(response)
     }
 
-    async fn call_service(
+    async fn restart(&self, deployment_id: &str) -> Result<String, String> {
+        let response = self
+            .call::<srv::Restart>(
+                SERVICE_RESTART,
+                &srv::Restart_Request {
+                    deployment_id: deployment_id.into(),
+                    proof: self.operation_proof(deployment_id, restart_proof_message),
+                },
+                REQUEST_TIMEOUT,
+            )
+            .await?;
+        check_deployment_id(deployment_id, &response.deployment_id)?;
+        Ok(response.service)
+    }
+
+    fn operation_proof(
+        &self,
+        deployment_id: &str,
+        proof_message: fn(&str, &str) -> String,
+    ) -> [u8; 32] {
+        authentication_proof(&self.token, &proof_message(&self.challenge, deployment_id))
+    }
+
+    async fn call<S: RosService>(
         &self,
         service: &str,
-        payload: Vec<u8>,
-        request_id: u64,
+        request: &S::Request,
         timeout: Duration,
-    ) -> Result<Response, String> {
+    ) -> Result<S::Response, String> {
         let started = Instant::now();
         loop {
-            match self
-                .node
-                .call_raw_service(
-                    service,
-                    Some(FOXGLOVE_SERVICE_TYPE),
-                    payload.clone(),
-                    timeout,
-                )
-                .await
-            {
-                Ok(bytes) => {
-                    let response: Response =
-                        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-                    if response.protocol_version != PROTOCOL_VERSION {
-                        return Err(format!(
-                            "agent returned protocol {}, expected {PROTOCOL_VERSION}",
-                            response.protocol_version
-                        ));
-                    }
-                    if response.request_id != request_id {
-                        return Err(format!(
-                            "agent returned request {}, expected {request_id}",
-                            response.request_id
-                        ));
-                    }
-                    return Ok(response);
-                }
+            match self.node.call_service::<S>(service, request, timeout).await {
+                Ok(response) => return Ok(response),
                 Err(NodeError::ServiceNotAdvertised(_))
                     if started.elapsed() < SERVICE_DISCOVERY_TIMEOUT =>
                 {
@@ -359,11 +327,15 @@ impl DeploymentClient {
             }
         }
     }
+}
 
-    fn next_id(&mut self) -> u64 {
-        let id = self.next_request_id;
-        self.next_request_id = self.next_request_id.wrapping_add(1);
-        id
+fn check_deployment_id(expected: &str, actual: &str) -> Result<(), String> {
+    if expected == actual {
+        Ok(())
+    } else {
+        Err(format!(
+            "agent returned deployment {actual}, expected {expected}"
+        ))
     }
 }
 
@@ -499,10 +471,6 @@ struct BrowserConfig {
 #[derive(Deserialize)]
 struct BrowserDeployConfig {
     paths: Vec<String>,
-}
-
-fn unexpected(operation: &str, result: ResponseResult) -> String {
-    format!("unexpected {operation} response: {result:?}")
 }
 
 #[cfg(not(target_arch = "wasm32"))]

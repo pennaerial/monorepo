@@ -1,15 +1,20 @@
 use crate::config::AgentConfig;
-use foxglove::Schema;
-use foxglove::websocket::service::{ClientId, Request as FoxgloveRequest, Service, ServiceSchema};
+use foxglove::websocket::service::{ClientId, Service, ServiceSchema};
 use pennair_protocol::{
-    BuildOutputLine, DeploymentFile, DeploymentManifest, FOXGLOVE_FILE_CHUNK_ENCODING,
-    FOXGLOVE_JSON_ENCODING, FOXGLOVE_SERVICE_TYPE, OutputStream, PROTOCOL_VERSION, Request,
-    RequestOperation, Response, ResponseResult, SERVICE_WRITE_CHUNK, activation_proof_message,
-    build_proof_message, decode_file_chunk, deployment_proof_message, foxglove_json_service_names,
-    foxglove_service_for_operation, restart_proof_message, validate_deployment_manifest,
-    verify_authentication_proof,
+    MAX_FILE_CHUNK_SIZE, PROTOCOL_VERSION, SERVICE_ACTIVATE, SERVICE_AUTHENTICATE,
+    SERVICE_BEGIN_FILE, SERVICE_BUILD, SERVICE_COMPLETE_FILE, SERVICE_HEALTH, SERVICE_HELLO,
+    SERVICE_INVENTORY, SERVICE_PREPARE, SERVICE_RESTART, SERVICE_WRITE_CHUNK,
+    activation_proof_message, build_proof_message, deployment_proof_message, restart_proof_message,
+    validate_deployment_manifest, verify_authentication_proof,
 };
 use rand::RngCore;
+use ros_interfaces::{
+    RosMessage, RosService,
+    pennair_deployment_interfaces::{
+        msg::{BuildOutputLine, DeploymentFile, DeploymentManifest},
+        srv,
+    },
+};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
@@ -63,7 +68,6 @@ struct ServerState {
 
 #[derive(Default)]
 struct Session {
-    greeted: bool,
     authenticated: bool,
     challenge: Option<String>,
     pending_deployment: Option<DeploymentManifest>,
@@ -78,319 +82,238 @@ struct ActiveTransfer {
     received: u64,
 }
 
+type DeploymentError = (&'static str, String);
+type DeploymentResult<T> = Result<T, DeploymentError>;
+
 fn deployment_services(state: Arc<ServerState>) -> Vec<Service> {
-    let request_schema = Schema::new(
-        "pennair.deployment.Request",
-        "jsonschema",
-        br#"{"type":"object"}"#,
-    );
-    let response_schema = Schema::new(
-        "pennair.deployment.Response",
-        "jsonschema",
-        br#"{"type":"object"}"#,
-    );
-    let mut services = Vec::new();
-    for &name in foxglove_json_service_names() {
-        let schema = ServiceSchema::new(FOXGLOVE_SERVICE_TYPE)
-            .with_request(FOXGLOVE_JSON_ENCODING, request_schema.clone())
-            .with_response(FOXGLOVE_JSON_ENCODING, response_schema.clone());
-        let service_state = Arc::clone(&state);
-        services.push(
-            Service::builder(name, schema).blocking_handler_fn(move |request| {
-                Ok::<Vec<u8>, String>(handle_foxglove_json_request(request, &service_state))
-            }),
-        );
-    }
-    let chunk_schema = ServiceSchema::new(FOXGLOVE_SERVICE_TYPE)
-        .with_request(
-            FOXGLOVE_FILE_CHUNK_ENCODING,
-            Schema::new("pennair.deployment.FileChunk", "", &[][..]),
-        )
-        .with_response(FOXGLOVE_JSON_ENCODING, response_schema);
-    services.push(
-        Service::builder(SERVICE_WRITE_CHUNK, chunk_schema).blocking_handler_fn(move |request| {
-            Ok::<Vec<u8>, String>(handle_foxglove_chunk_request(request, &state))
+    vec![
+        deployment_service::<srv::Hello>(SERVICE_HELLO, &state, hello),
+        deployment_service::<srv::Authenticate>(SERVICE_AUTHENTICATE, &state, authenticate),
+        deployment_service::<srv::Health>(SERVICE_HEALTH, &state, |_, _, state| {
+            Ok(srv::Health_Response {
+                agent_name: state.agent_name.clone(),
+                uptime_seconds: state.started_at.elapsed().as_secs(),
+            })
         }),
-    );
-    services
+        deployment_service::<srv::Inventory>(SERVICE_INVENTORY, &state, |_, _, state| {
+            let (deployment_id, files) =
+                deployment_inventory(state).map_err(|message| ("inventory_error", message))?;
+            Ok(srv::Inventory_Response {
+                deployment_id: deployment_id.unwrap_or_default(),
+                files,
+            })
+        }),
+        deployment_service::<srv::Prepare>(SERVICE_PREPARE, &state, prepare_deployment),
+        deployment_service::<srv::BeginFile>(
+            SERVICE_BEGIN_FILE,
+            &state,
+            |request, session, state| {
+                let offset = begin_file(session, state, &request.deployment_id, &request.path)?;
+                Ok(srv::BeginFile_Response {
+                    path: request.path,
+                    offset,
+                })
+            },
+        ),
+        deployment_service::<srv::WriteChunk>(
+            SERVICE_WRITE_CHUNK,
+            &state,
+            |request, session, _| write_chunk(request, session),
+        ),
+        deployment_service::<srv::CompleteFile>(
+            SERVICE_COMPLETE_FILE,
+            &state,
+            |request, session, state| {
+                complete_file(session, state, &request.deployment_id, &request.path)?;
+                Ok(srv::CompleteFile_Response { path: request.path })
+            },
+        ),
+        deployment_service::<srv::Activate>(SERVICE_ACTIVATE, &state, |request, session, state| {
+            verify_operation_proof(
+                session,
+                state,
+                &request.deployment_id,
+                &request.proof,
+                activation_proof_message,
+            )?;
+            let result = activate_deployment(session, state, &request.deployment_id)?;
+            Ok(srv::Activate_Response {
+                deployment_id: request.deployment_id,
+                files: result.files as u64,
+                deletions: result.deletions as u64,
+            })
+        }),
+        deployment_service::<srv::Build>(SERVICE_BUILD, &state, |request, session, state| {
+            verify_operation_proof(
+                session,
+                state,
+                &request.deployment_id,
+                &request.proof,
+                build_proof_message,
+            )?;
+            build_deployment(state, &request.deployment_id)
+        }),
+        deployment_service::<srv::Restart>(SERVICE_RESTART, &state, |request, session, state| {
+            verify_operation_proof(
+                session,
+                state,
+                &request.deployment_id,
+                &request.proof,
+                restart_proof_message,
+            )?;
+            restart_service(state, &request.deployment_id)?;
+            Ok(srv::Restart_Response {
+                deployment_id: request.deployment_id,
+                service: state.service_name.clone(),
+            })
+        }),
+    ]
 }
 
-fn handle_foxglove_json_request(request: FoxgloveRequest, state: &ServerState) -> Vec<u8> {
-    let client_id = request.client_id();
-    let service_name = request.service_name().to_owned();
-    let response = if request.encoding() != FOXGLOVE_JSON_ENCODING {
-        Response::error(
-            0,
-            "invalid_encoding",
-            format!(
-                "expected {FOXGLOVE_JSON_ENCODING}, received {}",
-                request.encoding()
-            ),
-        )
-    } else {
-        match serde_json::from_slice::<Request>(request.payload()) {
-            Ok(request) if foxglove_service_for_operation(&request.operation) != service_name => {
-                Response::error(
-                    request.request_id,
-                    "service_mismatch",
-                    format!(
-                        "{} requests must use {}",
-                        service_name,
-                        foxglove_service_for_operation(&request.operation)
-                    ),
-                )
+fn deployment_service<S: RosService>(
+    name: &'static str,
+    state: &Arc<ServerState>,
+    handler: impl Fn(S::Request, &mut Session, &ServerState) -> DeploymentResult<S::Response>
+    + Send
+    + Sync
+    + 'static,
+) -> Service {
+    let state = Arc::clone(state);
+    let requires_authentication = !matches!(name, SERVICE_HELLO | SERVICE_AUTHENTICATE);
+    Service::builder(name, ServiceSchema::new(S::TYPE_NAME)).blocking_handler_fn(
+        move |request| -> Result<Vec<u8>, String> {
+            let mut sessions = state.sessions.lock().unwrap();
+            let session = sessions.entry(request.client_id()).or_default();
+            if requires_authentication {
+                require_authentication(session).map_err(format_error)?;
             }
-            Ok(request) => {
-                let mut sessions = state.sessions.lock().unwrap();
-                let session = sessions.entry(client_id).or_default();
-                if matches!(&request.operation, RequestOperation::BuildDeployment { .. }) {
-                    handle_build_request(request, session, state)
-                } else {
-                    dispatch(request, session, state)
-                }
-            }
-            Err(error) => Response::error(0, "invalid_request", error.to_string()),
-        }
-    };
-    serialize_response(response)
+            let decoded = S::Request::deserialize(request.payload())
+                .map_err(|error| format!("invalid_request: {error}"))?;
+            handler(decoded, session, &state)
+                .map_err(format_error)?
+                .serialize()
+                .map_err(|error| format!("serialization_error: {error}"))
+        },
+    )
 }
 
-fn handle_foxglove_chunk_request(request: FoxgloveRequest, state: &ServerState) -> Vec<u8> {
-    let response = if request.encoding() != FOXGLOVE_FILE_CHUNK_ENCODING {
-        Response::error(
-            0,
-            "invalid_encoding",
-            format!(
-                "expected {FOXGLOVE_FILE_CHUNK_ENCODING}, received {}",
-                request.encoding()
-            ),
-        )
+fn format_error((code, message): DeploymentError) -> String {
+    format!("{code}: {message}")
+}
+
+fn require_authentication(session: &Session) -> DeploymentResult<()> {
+    if session.authenticated {
+        Ok(())
     } else {
-        let mut sessions = state.sessions.lock().unwrap();
-        let session = sessions.entry(request.client_id()).or_default();
-        handle_file_chunk(request.payload(), session)
-    };
-    serialize_response(response)
+        Err((
+            "authentication_required",
+            "authenticate before deploying".into(),
+        ))
+    }
 }
 
-fn serialize_response(response: Response) -> Vec<u8> {
-    serde_json::to_vec(&response).unwrap_or_else(|error| {
-        format!(
-            "{{\"protocol_version\":{PROTOCOL_VERSION},\"request_id\":0,\"result\":{{\"type\":\"error\",\"data\":{{\"code\":\"serialization_error\",\"message\":{}}}}}}}",
-            serde_json::to_string(&error.to_string()).unwrap()
-        )
-        .into_bytes()
-    })
-}
-
-fn dispatch(request: Request, session: &mut Session, state: &ServerState) -> Response {
+fn hello(
+    request: srv::Hello_Request,
+    session: &mut Session,
+    state: &ServerState,
+) -> DeploymentResult<srv::Hello_Response> {
     if request.protocol_version != PROTOCOL_VERSION {
-        return Response::error(
-            request.request_id,
+        return Err((
             "unsupported_protocol",
             format!(
                 "agent supports protocol {PROTOCOL_VERSION}, received {}",
                 request.protocol_version
             ),
-        );
+        ));
     }
+    release_active_transfer(session, state);
+    let challenge = random_challenge();
+    *session = Session {
+        challenge: Some(challenge.clone()),
+        ..Session::default()
+    };
+    Ok(srv::Hello_Response {
+        protocol_version: PROTOCOL_VERSION,
+        agent_name: state.agent_name.clone(),
+        auth_challenge: challenge,
+    })
+}
 
-    match request.operation {
-        RequestOperation::Hello { .. } => {
-            release_active_transfer(session, state);
-            let challenge = random_challenge();
-            session.greeted = true;
-            session.authenticated = false;
-            session.challenge = Some(challenge.clone());
-            session.pending_deployment = None;
-            Response::new(
-                request.request_id,
-                ResponseResult::Hello {
-                    agent_name: state.agent_name.clone(),
-                    auth_challenge: challenge,
-                },
-            )
-        }
-        RequestOperation::Authenticate { .. } if !session.greeted => Response::error(
-            request.request_id,
-            "handshake_required",
-            "send hello before authentication",
-        ),
-        RequestOperation::Authenticate { proof } => {
-            let challenge = session.challenge.as_deref().unwrap();
-            if !verify_authentication_proof(&state.token, challenge, &proof) {
-                return Response::error(
-                    request.request_id,
-                    "authentication_failed",
-                    "invalid authentication proof",
-                );
-            }
-            session.authenticated = true;
-            Response::new(request.request_id, ResponseResult::Authenticated)
-        }
-        RequestOperation::Health if !session.authenticated => Response::error(
-            request.request_id,
-            "authentication_required",
-            "authenticate before other requests",
-        ),
-        RequestOperation::Health => Response::new(
-            request.request_id,
-            ResponseResult::Health {
-                agent_name: state.agent_name.clone(),
-                uptime_seconds: state.started_at.elapsed().as_secs(),
-            },
-        ),
-        RequestOperation::DeploymentInventory if !session.authenticated => Response::error(
-            request.request_id,
-            "authentication_required",
-            "authenticate before reading deployment inventory",
-        ),
-        RequestOperation::DeploymentInventory => match deployment_inventory(state) {
-            Ok((deployment_id, files)) => Response::new(
-                request.request_id,
-                ResponseResult::DeploymentInventory {
-                    deployment_id,
-                    files,
-                },
-            ),
-            Err(message) => Response::error(request.request_id, "inventory_error", message),
-        },
-        RequestOperation::PrepareDeployment { .. } if !session.authenticated => Response::error(
-            request.request_id,
-            "authentication_required",
-            "authenticate before preparing a deployment",
-        ),
-        RequestOperation::PrepareDeployment { manifest, proof } => {
-            if session.active_transfer.is_some() {
-                return Response::error(
-                    request.request_id,
-                    "transfer_in_progress",
-                    "complete the active file before preparing another deployment",
-                );
-            }
-            if let Err(message) = validate_deployment_manifest(&manifest) {
-                return Response::error(request.request_id, "invalid_manifest", message);
-            }
-            let proof_message = deployment_proof_message(
-                session.challenge.as_deref().unwrap(),
-                &manifest.deployment_id,
-            );
-            if !verify_authentication_proof(&state.token, &proof_message, &proof) {
-                return Response::error(
-                    request.request_id,
-                    "authentication_failed",
-                    "invalid deployment proof",
-                );
-            }
-
-            let deployment_id = manifest.deployment_id.clone();
-            let required_files = manifest
-                .files
-                .iter()
-                .filter(|file| !staged_file_matches(state, &deployment_id, file))
-                .map(|file| file.path.clone())
-                .collect();
-            session.pending_deployment = Some(manifest);
-            Response::new(
-                request.request_id,
-                ResponseResult::DeploymentPrepared {
-                    deployment_id,
-                    required_files,
-                },
-            )
-        }
-        RequestOperation::BeginFile { .. } if !session.authenticated => Response::error(
-            request.request_id,
-            "authentication_required",
-            "authenticate before transferring files",
-        ),
-        RequestOperation::BeginFile {
-            deployment_id,
-            path,
-        } => match begin_file(session, state, &deployment_id, &path) {
-            Ok(offset) => Response::new(
-                request.request_id,
-                ResponseResult::FileReady { path, offset },
-            ),
-            Err((code, message)) => Response::error(request.request_id, code, message),
-        },
-        RequestOperation::CompleteFile { .. } if !session.authenticated => Response::error(
-            request.request_id,
-            "authentication_required",
-            "authenticate before transferring files",
-        ),
-        RequestOperation::CompleteFile {
-            deployment_id,
-            path,
-        } => match complete_file(session, state, &deployment_id, &path) {
-            Ok(()) => Response::new(request.request_id, ResponseResult::FileCompleted { path }),
-            Err((code, message)) => Response::error(request.request_id, code, message),
-        },
-        RequestOperation::ActivateDeployment { .. } if !session.authenticated => Response::error(
-            request.request_id,
-            "authentication_required",
-            "authenticate before activating a deployment",
-        ),
-        RequestOperation::ActivateDeployment {
-            deployment_id,
-            proof,
-        } => {
-            let proof_message =
-                activation_proof_message(session.challenge.as_deref().unwrap(), &deployment_id);
-            if !verify_authentication_proof(&state.token, &proof_message, &proof) {
-                return Response::error(
-                    request.request_id,
-                    "authentication_failed",
-                    "invalid activation proof",
-                );
-            }
-            match activate_deployment(session, state, &deployment_id) {
-                Ok(result) => Response::new(
-                    request.request_id,
-                    ResponseResult::DeploymentActivated {
-                        deployment_id,
-                        files: result.files,
-                        deletions: result.deletions,
-                    },
-                ),
-                Err((code, message)) => Response::error(request.request_id, code, message),
-            }
-        }
-        RequestOperation::BuildDeployment { .. } => Response::error(
-            request.request_id,
-            "internal_protocol_error",
-            "build requests must use the streaming request handler",
-        ),
-        RequestOperation::RestartService { .. } if !session.authenticated => Response::error(
-            request.request_id,
-            "authentication_required",
-            "authenticate before restarting the service",
-        ),
-        RequestOperation::RestartService {
-            deployment_id,
-            proof,
-        } => {
-            let proof_message =
-                restart_proof_message(session.challenge.as_deref().unwrap(), &deployment_id);
-            if !verify_authentication_proof(&state.token, &proof_message, &proof) {
-                return Response::error(
-                    request.request_id,
-                    "authentication_failed",
-                    "invalid restart proof",
-                );
-            }
-            match restart_service(state, &deployment_id) {
-                Ok(()) => Response::new(
-                    request.request_id,
-                    ResponseResult::ServiceRestarted {
-                        deployment_id,
-                        service: state.service_name.clone(),
-                    },
-                ),
-                Err((code, message)) => Response::error(request.request_id, code, message),
-            }
-        }
+fn authenticate(
+    request: srv::Authenticate_Request,
+    session: &mut Session,
+    state: &ServerState,
+) -> DeploymentResult<srv::Authenticate_Response> {
+    let challenge = session.challenge.as_deref().ok_or((
+        "handshake_required",
+        "send hello before authentication".into(),
+    ))?;
+    if !verify_authentication_proof(&state.token, challenge, &request.proof) {
+        return Err((
+            "authentication_failed",
+            "invalid authentication proof".into(),
+        ));
     }
+    session.authenticated = true;
+    Ok(srv::Authenticate_Response {
+        authenticated: true,
+    })
+}
+
+fn verify_operation_proof(
+    session: &Session,
+    state: &ServerState,
+    deployment_id: &str,
+    proof: &[u8; 32],
+    proof_message: fn(&str, &str) -> String,
+) -> DeploymentResult<()> {
+    let challenge = session.challenge.as_deref().ok_or((
+        "handshake_required",
+        "send hello before authentication".into(),
+    ))?;
+    let message = proof_message(challenge, deployment_id);
+    if verify_authentication_proof(&state.token, &message, proof) {
+        Ok(())
+    } else {
+        Err((
+            "authentication_failed",
+            "invalid deployment operation proof".into(),
+        ))
+    }
+}
+
+fn prepare_deployment(
+    request: srv::Prepare_Request,
+    session: &mut Session,
+    state: &ServerState,
+) -> DeploymentResult<srv::Prepare_Response> {
+    if session.active_transfer.is_some() {
+        return Err((
+            "transfer_in_progress",
+            "complete the active file before preparing another deployment".into(),
+        ));
+    }
+    let manifest = request.manifest;
+    validate_deployment_manifest(&manifest).map_err(|message| ("invalid_manifest", message))?;
+    verify_operation_proof(
+        session,
+        state,
+        &manifest.deployment_id,
+        &request.proof,
+        deployment_proof_message,
+    )?;
+    let deployment_id = manifest.deployment_id.clone();
+    let required_files = manifest
+        .files
+        .iter()
+        .filter(|file| !staged_file_matches(state, &deployment_id, file))
+        .map(|file| file.path.clone())
+        .collect();
+    session.pending_deployment = Some(manifest);
+    Ok(srv::Prepare_Response {
+        deployment_id,
+        required_files,
+    })
 }
 
 fn begin_file(
@@ -487,64 +410,51 @@ fn begin_file(
     }
 }
 
-fn handle_file_chunk(frame: &[u8], session: &mut Session) -> Response {
-    let chunk = match decode_file_chunk(frame) {
-        Ok(chunk) => chunk,
-        Err(message) => return Response::error(0, "invalid_file_chunk", message),
-    };
-    if !session.authenticated {
-        return Response::error(
-            chunk.request_id,
-            "authentication_required",
-            "authenticate before transferring files",
-        );
+fn write_chunk(
+    chunk: srv::WriteChunk_Request,
+    session: &mut Session,
+) -> DeploymentResult<srv::WriteChunk_Response> {
+    if chunk.data.is_empty() || chunk.data.len() > MAX_FILE_CHUNK_SIZE {
+        return Err((
+            "invalid_file_chunk",
+            format!("file chunks must contain between 1 and {MAX_FILE_CHUNK_SIZE} bytes"),
+        ));
     }
-    let Some(transfer) = session.active_transfer.as_mut() else {
-        return Response::error(
-            chunk.request_id,
-            "file_not_started",
-            "begin a file before sending chunks",
-        );
-    };
+    let transfer = session.active_transfer.as_mut().ok_or((
+        "file_not_started",
+        "begin a file before sending chunks".into(),
+    ))?;
     if chunk.offset != transfer.received {
-        return Response::error(
-            chunk.request_id,
+        return Err((
             "unexpected_offset",
             format!(
                 "expected offset {}, received {}",
                 transfer.received, chunk.offset
             ),
-        );
+        ));
     }
-    let next_offset = match transfer.received.checked_add(chunk.data.len() as u64) {
-        Some(offset) if offset <= transfer.file.size => offset,
-        _ => {
-            return Response::error(
-                chunk.request_id,
-                "file_too_large",
-                "chunk would exceed the size declared in the manifest",
-            );
-        }
-    };
+    let next_offset = transfer
+        .received
+        .checked_add(chunk.data.len() as u64)
+        .filter(|offset| *offset <= transfer.file.size)
+        .ok_or((
+            "file_too_large",
+            "chunk would exceed the size declared in the manifest".into(),
+        ))?;
 
-    let write_result = (|| -> Result<(), std::io::Error> {
+    let write_result = (|| -> std::io::Result<()> {
         let mut file = OpenOptions::new()
             .write(true)
             .open(&transfer.partial_path)?;
         file.seek(SeekFrom::Start(chunk.offset))?;
-        file.write_all(chunk.data)
+        file.write_all(&chunk.data)
     })();
-    if let Err(error) = write_result {
-        return Response::error(chunk.request_id, "staging_io_error", error.to_string());
-    }
+    write_result.map_err(|error| ("staging_io_error", error.to_string()))?;
     transfer.received = next_offset;
-    Response::new(
-        chunk.request_id,
-        ResponseResult::ChunkAccepted {
-            path: transfer.file.path.clone(),
-            next_offset,
-        },
-    )
+    Ok(srv::WriteChunk_Response {
+        path: transfer.file.path.clone(),
+        next_offset,
+    })
 }
 
 fn complete_file(
@@ -629,66 +539,36 @@ fn hash_file(path: &Path) -> Result<String, std::io::Error> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-fn handle_build_request(request: Request, session: &Session, state: &ServerState) -> Response {
-    let request_id = request.request_id;
-    if request.protocol_version != PROTOCOL_VERSION {
-        return Response::error(
-            request_id,
-            "unsupported_protocol",
-            format!(
-                "agent supports protocol {PROTOCOL_VERSION}, received {}",
-                request.protocol_version
-            ),
-        );
-    }
-    let RequestOperation::BuildDeployment {
-        deployment_id,
-        proof,
-    } = request.operation
-    else {
-        unreachable!();
-    };
-    if !session.authenticated {
-        return Response::error(
-            request_id,
-            "authentication_required",
-            "authenticate before building a deployment",
-        );
-    }
-    let proof_message = build_proof_message(session.challenge.as_deref().unwrap(), &deployment_id);
-    if !verify_authentication_proof(&state.token, &proof_message, &proof) {
-        return Response::error(request_id, "authentication_failed", "invalid build proof");
-    }
-
+fn build_deployment(
+    state: &ServerState,
+    deployment_id: &str,
+) -> DeploymentResult<srv::Build_Response> {
     let _guard = state.activation_lock.lock().unwrap();
     let current = match load_current_manifest(state) {
         Ok(Some(manifest)) if manifest.deployment_id == deployment_id => manifest,
         Ok(Some(_)) => {
-            return Response::error(
-                request_id,
+            return Err((
                 "deployment_mismatch",
-                "only the currently activated deployment can be built",
-            );
+                "only the currently activated deployment can be built".into(),
+            ));
         }
         Ok(None) => {
-            return Response::error(
-                request_id,
+            return Err((
                 "deployment_not_activated",
-                "activate a deployment before building it",
-            );
+                "activate a deployment before building it".into(),
+            ));
         }
-        Err(message) => return Response::error(request_id, "build_failed", message),
+        Err(message) => return Err(("build_failed", message)),
     };
     let workspace = state.deployment_root.join("ros_ws");
     if !workspace.is_dir() {
-        return Response::error(
-            request_id,
+        return Err((
             "build_failed",
             format!("ROS workspace not found: {}", workspace.display()),
-        );
+        ));
     }
     if let Err(message) = clear_build_record(state) {
-        return Response::error(request_id, "build_failed", message);
+        return Err(("build_failed", message));
     }
 
     let script = r#"set -e; . "$1"; shift; exec "$@" build --cmake-args -DBUILD_TESTING=OFF"#;
@@ -704,50 +584,40 @@ fn handle_build_request(request: Request, session: &Session, state: &ServerState
         .spawn()
     {
         Ok(child) => child,
-        Err(error) => return Response::error(request_id, "build_failed", error.to_string()),
+        Err(error) => return Err(("build_failed", error.to_string())),
     };
 
     let (sender, receiver) = mpsc::channel();
-    stream_build_output(
-        child.stdout.take().unwrap(),
-        OutputStream::Stdout,
-        sender.clone(),
-    );
-    stream_build_output(
-        child.stderr.take().unwrap(),
-        OutputStream::Stderr,
-        sender.clone(),
-    );
+    stream_build_output(child.stdout.take().unwrap(), false, sender.clone());
+    stream_build_output(child.stderr.take().unwrap(), true, sender.clone());
     drop(sender);
 
     let mut output = Vec::new();
-    for (stream, line) in receiver {
-        output.push(BuildOutputLine { stream, line });
+    for line in receiver {
+        output.push(line);
     }
     let status = match child.wait() {
         Ok(status) => status,
-        Err(error) => return Response::error(request_id, "build_failed", error.to_string()),
+        Err(error) => return Err(("build_failed", error.to_string())),
     };
     if status.success()
         && let Err(message) = save_build_record(state, &current.deployment_id)
     {
-        return Response::error(request_id, "build_failed", message);
+        return Err(("build_failed", message));
     }
-    Response::new(
-        request_id,
-        ResponseResult::BuildCompleted {
-            deployment_id: current.deployment_id,
-            success: status.success(),
-            exit_code: status.code(),
-            output,
-        },
-    )
+    Ok(srv::Build_Response {
+        deployment_id: current.deployment_id,
+        success: status.success(),
+        exit_code_valid: status.code().is_some(),
+        exit_code: status.code().unwrap_or_default(),
+        output,
+    })
 }
 
 fn stream_build_output<R: Read + Send + 'static>(
     reader: R,
-    stream: OutputStream,
-    sender: mpsc::Sender<(OutputStream, String)>,
+    stderr: bool,
+    sender: mpsc::Sender<BuildOutputLine>,
 ) {
     thread::spawn(move || {
         let mut reader = BufReader::new(reader);
@@ -761,17 +631,20 @@ fn stream_build_output<R: Read + Send + 'static>(
                         bytes.pop();
                     }
                     if sender
-                        .send((stream, String::from_utf8_lossy(&bytes).into_owned()))
+                        .send(BuildOutputLine {
+                            stderr,
+                            line: String::from_utf8_lossy(&bytes).into_owned(),
+                        })
                         .is_err()
                     {
                         break;
                     }
                 }
                 Err(error) => {
-                    let _ = sender.send((
-                        OutputStream::Stderr,
-                        format!("failed to read build output: {error}"),
-                    ));
+                    let _ = sender.send(BuildOutputLine {
+                        stderr: true,
+                        line: format!("failed to read build output: {error}"),
+                    });
                     break;
                 }
             }
@@ -1114,9 +987,7 @@ fn random_challenge() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pennair_protocol::{
-        DeploymentFile, authentication_proof, calculate_deployment_id, deployment_proof_message,
-    };
+    use pennair_protocol::{authentication_proof, calculate_deployment_id};
 
     fn unique_test_root(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
@@ -1157,81 +1028,43 @@ mod tests {
         }
     }
 
-    #[test]
-    fn health_requires_authentication() {
-        let response = dispatch(
-            Request::new(1, RequestOperation::Health),
-            &mut Session::default(),
-            &state(),
-        );
-
-        assert!(matches!(
-            response.result,
-            ResponseResult::Error { ref code, .. } if code == "authentication_required"
-        ));
+    fn authenticated_session(server: &ServerState) -> Session {
+        let mut session = Session::default();
+        let hello = hello(
+            srv::Hello_Request {
+                protocol_version: PROTOCOL_VERSION,
+            },
+            &mut session,
+            server,
+        )
+        .unwrap();
+        let proof = authentication_proof(&server.token, &hello.auth_challenge);
+        let response =
+            authenticate(srv::Authenticate_Request { proof }, &mut session, server).unwrap();
+        assert!(response.authenticated);
+        session
     }
 
     #[test]
-    fn authenticated_session_enables_health() {
+    fn hello_rejects_unsupported_protocol() {
         let mut session = Session::default();
-        let server = state();
-        let hello = dispatch(
-            Request::new(
-                1,
-                RequestOperation::Hello {
-                    client_name: "test-client".into(),
-                },
-            ),
-            &mut session,
-            &server,
-        );
-        let ResponseResult::Hello { auth_challenge, .. } = hello.result else {
-            panic!("expected hello response");
-        };
-        let proof = pennair_protocol::authentication_proof(&server.token, &auth_challenge);
-        let authenticated = dispatch(
-            Request::new(2, RequestOperation::Authenticate { proof }),
-            &mut session,
-            &server,
-        );
-        assert_eq!(authenticated.result, ResponseResult::Authenticated);
-
-        let response = dispatch(
-            Request::new(3, RequestOperation::Health),
-            &mut session,
-            &server,
-        );
-
         assert!(matches!(
-            response.result,
-            ResponseResult::Health { ref agent_name, .. } if agent_name == "air-test"
+            hello(
+                srv::Hello_Request {
+                    protocol_version: PROTOCOL_VERSION - 1
+                },
+                &mut session,
+                &state()
+            ),
+            Err(("unsupported_protocol", _))
         ));
+        assert!(session.challenge.is_none());
     }
 
     #[test]
     fn authenticated_session_prepares_valid_manifest() {
-        let mut session = Session::default();
         let server = state();
-        let hello = dispatch(
-            Request::new(
-                1,
-                RequestOperation::Hello {
-                    client_name: "test-client".into(),
-                },
-            ),
-            &mut session,
-            &server,
-        );
-        let ResponseResult::Hello { auth_challenge, .. } = hello.result else {
-            panic!("expected hello response");
-        };
-        let auth_proof = authentication_proof(&server.token, &auth_challenge);
-        dispatch(
-            Request::new(2, RequestOperation::Authenticate { proof: auth_proof }),
-            &mut session,
-            &server,
-        );
-
+        let mut session = authenticated_session(&server);
         let files = vec![DeploymentFile {
             path: "ros_ws/src/package/file.py".into(),
             size: 12,
@@ -1245,20 +1078,33 @@ mod tests {
         };
         let proof = authentication_proof(
             &server.token,
-            &deployment_proof_message(&auth_challenge, &manifest.deployment_id),
+            &deployment_proof_message(
+                session.challenge.as_deref().unwrap(),
+                &manifest.deployment_id,
+            ),
         );
-        let response = dispatch(
-            Request::new(3, RequestOperation::PrepareDeployment { manifest, proof }),
+        let response = prepare_deployment(
+            srv::Prepare_Request { manifest, proof },
             &mut session,
             &server,
-        );
-
-        assert!(matches!(
-            response.result,
-            ResponseResult::DeploymentPrepared { ref required_files, .. }
-                if required_files == &["ros_ws/src/package/file.py"]
-        ));
+        )
+        .unwrap();
+        assert_eq!(response.required_files, ["ros_ws/src/package/file.py"]);
         assert!(session.pending_deployment.is_some());
+    }
+
+    #[test]
+    fn write_chunk_rejects_empty_and_oversized_chunks() {
+        for size in [0, MAX_FILE_CHUNK_SIZE + 1] {
+            let result = write_chunk(
+                srv::WriteChunk_Request {
+                    offset: 0,
+                    data: vec![0; size],
+                },
+                &mut Session::default(),
+            );
+            assert!(matches!(result, Err(("invalid_file_chunk", _))));
+        }
     }
 
     #[test]
@@ -1340,6 +1186,36 @@ mod tests {
 
         assert!(matches!(result, Err(("activation_failed", _))));
         assert_eq!(fs::read(root.join("pkg/replace.txt")).unwrap(), b"old");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reads_existing_json_manifest_with_generated_types() {
+        let root = unique_test_root("legacy-manifest");
+        initialize_deployment_root(&root).unwrap();
+        let state = state_at(root.clone());
+        let files = vec![deployment_file("pkg/node.py", b"previous version")];
+        let deployment_id = calculate_deployment_id(&files, &[], false);
+        let previous_manifest = serde_json::json!({
+            "deployment_id": deployment_id,
+            "files": [{
+                "path": files[0].path,
+                "size": files[0].size,
+                "sha256": files[0].sha256,
+            }],
+            "deletions": [],
+            "restart": false,
+        });
+        fs::write(
+            root.join(".pennair/current.json"),
+            previous_manifest.to_string(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            deployment_inventory(&state).unwrap(),
+            (Some(deployment_id), vec!["pkg/node.py".into()])
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

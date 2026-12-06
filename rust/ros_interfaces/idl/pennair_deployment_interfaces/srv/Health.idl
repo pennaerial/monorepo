@@ -1,0 +1,11 @@
+module pennair_deployment_interfaces {
+  module srv {
+    struct Health_Request {
+      uint8 structure_needs_at_least_one_member;
+    };
+    struct Health_Response {
+      string agent_name;
+      uint64 uptime_seconds;
+    };
+  };
+};

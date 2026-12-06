@@ -1,0 +1,12 @@
+module pennair_deployment_interfaces {
+  module srv {
+    struct Restart_Request {
+      string deployment_id;
+      uint8 proof[32];
+    };
+    struct Restart_Response {
+      string deployment_id;
+      string service;
+    };
+  };
+};

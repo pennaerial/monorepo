@@ -1,0 +1,17 @@
+#include "pennair_deployment_interfaces/msg/BuildOutputLine.idl"
+
+module pennair_deployment_interfaces {
+  module srv {
+    struct Build_Request {
+      string deployment_id;
+      uint8 proof[32];
+    };
+    struct Build_Response {
+      string deployment_id;
+      boolean success;
+      boolean exit_code_valid;
+      int32 exit_code;
+      sequence<pennair_deployment_interfaces::msg::BuildOutputLine> output;
+    };
+  };
+};

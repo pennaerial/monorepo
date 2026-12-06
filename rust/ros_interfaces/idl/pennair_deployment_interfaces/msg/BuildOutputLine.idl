@@ -1,0 +1,8 @@
+module pennair_deployment_interfaces {
+  module msg {
+    struct BuildOutputLine {
+      boolean stderr;
+      string line;
+    };
+  };
+};

@@ -1,0 +1,11 @@
+module pennair_deployment_interfaces {
+  module srv {
+    struct CompleteFile_Request {
+      string deployment_id;
+      string path;
+    };
+    struct CompleteFile_Response {
+      string path;
+    };
+  };
+};

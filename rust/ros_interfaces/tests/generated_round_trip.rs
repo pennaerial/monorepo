@@ -108,37 +108,187 @@ round_trip!(
     [x, y, z, w]
 );
 round_trip!(
-    test_0007_rcl_interfaces_msg_log,
+    test_0007_pennair_deployment_interfaces_msg_buildoutputline,
+    ros_interfaces::pennair_deployment_interfaces::msg::BuildOutputLine,
+    "pennair_deployment_interfaces/msg/BuildOutputLine",
+    [stderr, line]
+);
+round_trip!(
+    test_0008_pennair_deployment_interfaces_msg_deploymentfile,
+    ros_interfaces::pennair_deployment_interfaces::msg::DeploymentFile,
+    "pennair_deployment_interfaces/msg/DeploymentFile",
+    [path, size, sha256]
+);
+round_trip!(
+    test_0009_pennair_deployment_interfaces_msg_deploymentmanifest,
+    ros_interfaces::pennair_deployment_interfaces::msg::DeploymentManifest,
+    "pennair_deployment_interfaces/msg/DeploymentManifest",
+    [deployment_id, files, deletions, restart]
+);
+round_trip!(
+    test_0010_pennair_deployment_interfaces_srv_activate_request,
+    ros_interfaces::pennair_deployment_interfaces::srv::Activate_Request,
+    "pennair_deployment_interfaces/srv/Activate_Request",
+    [deployment_id, proof]
+);
+round_trip!(
+    test_0011_pennair_deployment_interfaces_srv_activate_response,
+    ros_interfaces::pennair_deployment_interfaces::srv::Activate_Response,
+    "pennair_deployment_interfaces/srv/Activate_Response",
+    [deployment_id, files, deletions]
+);
+round_trip!(
+    test_0012_pennair_deployment_interfaces_srv_authenticate_request,
+    ros_interfaces::pennair_deployment_interfaces::srv::Authenticate_Request,
+    "pennair_deployment_interfaces/srv/Authenticate_Request",
+    [proof]
+);
+round_trip!(
+    test_0013_pennair_deployment_interfaces_srv_authenticate_response,
+    ros_interfaces::pennair_deployment_interfaces::srv::Authenticate_Response,
+    "pennair_deployment_interfaces/srv/Authenticate_Response",
+    [authenticated]
+);
+round_trip!(
+    test_0014_pennair_deployment_interfaces_srv_beginfile_request,
+    ros_interfaces::pennair_deployment_interfaces::srv::BeginFile_Request,
+    "pennair_deployment_interfaces/srv/BeginFile_Request",
+    [deployment_id, path]
+);
+round_trip!(
+    test_0015_pennair_deployment_interfaces_srv_beginfile_response,
+    ros_interfaces::pennair_deployment_interfaces::srv::BeginFile_Response,
+    "pennair_deployment_interfaces/srv/BeginFile_Response",
+    [path, offset]
+);
+round_trip!(
+    test_0016_pennair_deployment_interfaces_srv_build_request,
+    ros_interfaces::pennair_deployment_interfaces::srv::Build_Request,
+    "pennair_deployment_interfaces/srv/Build_Request",
+    [deployment_id, proof]
+);
+round_trip!(
+    test_0017_pennair_deployment_interfaces_srv_build_response,
+    ros_interfaces::pennair_deployment_interfaces::srv::Build_Response,
+    "pennair_deployment_interfaces/srv/Build_Response",
+    [deployment_id, success, exit_code_valid, exit_code, output]
+);
+round_trip!(
+    test_0018_pennair_deployment_interfaces_srv_completefile_request,
+    ros_interfaces::pennair_deployment_interfaces::srv::CompleteFile_Request,
+    "pennair_deployment_interfaces/srv/CompleteFile_Request",
+    [deployment_id, path]
+);
+round_trip!(
+    test_0019_pennair_deployment_interfaces_srv_completefile_response,
+    ros_interfaces::pennair_deployment_interfaces::srv::CompleteFile_Response,
+    "pennair_deployment_interfaces/srv/CompleteFile_Response",
+    [path]
+);
+round_trip!(
+    test_0020_pennair_deployment_interfaces_srv_health_request,
+    ros_interfaces::pennair_deployment_interfaces::srv::Health_Request,
+    "pennair_deployment_interfaces/srv/Health_Request",
+    [structure_needs_at_least_one_member]
+);
+round_trip!(
+    test_0021_pennair_deployment_interfaces_srv_health_response,
+    ros_interfaces::pennair_deployment_interfaces::srv::Health_Response,
+    "pennair_deployment_interfaces/srv/Health_Response",
+    [agent_name, uptime_seconds]
+);
+round_trip!(
+    test_0022_pennair_deployment_interfaces_srv_hello_request,
+    ros_interfaces::pennair_deployment_interfaces::srv::Hello_Request,
+    "pennair_deployment_interfaces/srv/Hello_Request",
+    [protocol_version]
+);
+round_trip!(
+    test_0023_pennair_deployment_interfaces_srv_hello_response,
+    ros_interfaces::pennair_deployment_interfaces::srv::Hello_Response,
+    "pennair_deployment_interfaces/srv/Hello_Response",
+    [protocol_version, agent_name, auth_challenge]
+);
+round_trip!(
+    test_0024_pennair_deployment_interfaces_srv_inventory_request,
+    ros_interfaces::pennair_deployment_interfaces::srv::Inventory_Request,
+    "pennair_deployment_interfaces/srv/Inventory_Request",
+    [structure_needs_at_least_one_member]
+);
+round_trip!(
+    test_0025_pennair_deployment_interfaces_srv_inventory_response,
+    ros_interfaces::pennair_deployment_interfaces::srv::Inventory_Response,
+    "pennair_deployment_interfaces/srv/Inventory_Response",
+    [deployment_id, files]
+);
+round_trip!(
+    test_0026_pennair_deployment_interfaces_srv_prepare_request,
+    ros_interfaces::pennair_deployment_interfaces::srv::Prepare_Request,
+    "pennair_deployment_interfaces/srv/Prepare_Request",
+    [manifest, proof]
+);
+round_trip!(
+    test_0027_pennair_deployment_interfaces_srv_prepare_response,
+    ros_interfaces::pennair_deployment_interfaces::srv::Prepare_Response,
+    "pennair_deployment_interfaces/srv/Prepare_Response",
+    [deployment_id, required_files]
+);
+round_trip!(
+    test_0028_pennair_deployment_interfaces_srv_restart_request,
+    ros_interfaces::pennair_deployment_interfaces::srv::Restart_Request,
+    "pennair_deployment_interfaces/srv/Restart_Request",
+    [deployment_id, proof]
+);
+round_trip!(
+    test_0029_pennair_deployment_interfaces_srv_restart_response,
+    ros_interfaces::pennair_deployment_interfaces::srv::Restart_Response,
+    "pennair_deployment_interfaces/srv/Restart_Response",
+    [deployment_id, service]
+);
+round_trip!(
+    test_0030_pennair_deployment_interfaces_srv_writechunk_request,
+    ros_interfaces::pennair_deployment_interfaces::srv::WriteChunk_Request,
+    "pennair_deployment_interfaces/srv/WriteChunk_Request",
+    [offset, data]
+);
+round_trip!(
+    test_0031_pennair_deployment_interfaces_srv_writechunk_response,
+    ros_interfaces::pennair_deployment_interfaces::srv::WriteChunk_Response,
+    "pennair_deployment_interfaces/srv/WriteChunk_Response",
+    [path, next_offset]
+);
+round_trip!(
+    test_0032_rcl_interfaces_msg_log,
     ros_interfaces::rcl_interfaces::msg::Log,
     "rcl_interfaces/msg/Log",
     [stamp, level, name, msg, file, function, line]
 );
 round_trip!(
-    test_0008_std_msgs_msg_float64,
+    test_0033_std_msgs_msg_float64,
     ros_interfaces::std_msgs::msg::Float64,
     "std_msgs/msg/Float64",
     [data]
 );
 round_trip!(
-    test_0009_std_msgs_msg_int32,
+    test_0034_std_msgs_msg_int32,
     ros_interfaces::std_msgs::msg::Int32,
     "std_msgs/msg/Int32",
     [data]
 );
 round_trip!(
-    test_0010_std_msgs_msg_string,
+    test_0035_std_msgs_msg_string,
     ros_interfaces::std_msgs::msg::String,
     "std_msgs/msg/String",
     [data]
 );
 round_trip!(
-    test_0011_std_srvs_srv_trigger_request,
+    test_0036_std_srvs_srv_trigger_request,
     ros_interfaces::std_srvs::srv::Trigger_Request,
     "std_srvs/srv/Trigger_Request",
     [structure_needs_at_least_one_member]
 );
 round_trip!(
-    test_0012_std_srvs_srv_trigger_response,
+    test_0037_std_srvs_srv_trigger_response,
     ros_interfaces::std_srvs::srv::Trigger_Response,
     "std_srvs/srv/Trigger_Response",
     [success, message]

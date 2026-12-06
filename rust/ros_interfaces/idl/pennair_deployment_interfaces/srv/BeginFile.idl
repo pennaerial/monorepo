@@ -1,0 +1,12 @@
+module pennair_deployment_interfaces {
+  module srv {
+    struct BeginFile_Request {
+      string deployment_id;
+      string path;
+    };
+    struct BeginFile_Response {
+      string path;
+      uint64 offset;
+    };
+  };
+};

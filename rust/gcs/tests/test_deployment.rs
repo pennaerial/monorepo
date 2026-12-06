@@ -1,9 +1,10 @@
 use agent::{config::AgentConfig, server::AgentServer};
 use gcs::{
     deployment::{BrowserDeployment, DeploymentClient, DeploymentProgress},
-    ros::RosNode,
+    ros::{NodeError, RosNode},
 };
-use ros_interfaces::agent_msgs::msg::AgentState;
+use pennair_protocol::{MAX_FILE_CHUNK_SIZE, SERVICE_HEALTH};
+use ros_interfaces::{agent_msgs::msg::AgentState, pennair_deployment_interfaces::srv};
 use std::{fs, path::PathBuf, time::Duration};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
@@ -74,14 +75,34 @@ async fn gcs_deploys_through_foxglove_services() {
     .await
     .expect("agent telemetry timed out");
 
+    let unauthenticated = node_handle
+        .call_service::<srv::Health>(
+            SERVICE_HEALTH,
+            &srv::Health_Request {
+                structure_needs_at_least_one_member: 0,
+            },
+            Duration::from_secs(2),
+        )
+        .await;
+    assert!(matches!(
+        unauthenticated,
+        Err(NodeError::ServiceCallFailed(ref message)) if message.contains("authentication_required")
+    ));
+
     let monorepo_config = br#"[deploy]
 paths = ["monorepo.toml", "ros_ws/src/package"]
 "#;
+    let binary_contents: Vec<u8> = (0..MAX_FILE_CHUNK_SIZE + 17)
+        .map(|i| (i % 251) as u8)
+        .collect();
     let mut deployment = BrowserDeployment::from_named_files(
         vec![
             ("repo/monorepo.toml".into(), monorepo_config.to_vec()),
             ("repo/ros_ws/src/package/a.txt".into(), b"alpha".to_vec()),
-            ("repo/ros_ws/src/package/b.txt".into(), b"beta".to_vec()),
+            (
+                "repo/ros_ws/src/package/b.bin".into(),
+                binary_contents.clone(),
+            ),
         ],
         true,
     )
@@ -115,8 +136,8 @@ paths = ["monorepo.toml", "ros_ws/src/package"]
         b"alpha"
     );
     assert_eq!(
-        fs::read(root.join("ros_ws/src/package/b.txt")).unwrap(),
-        b"beta"
+        fs::read(root.join("ros_ws/src/package/b.bin")).unwrap(),
+        binary_contents
     );
     assert_eq!(
         fs::read_to_string(root.join(".pennair/built"))

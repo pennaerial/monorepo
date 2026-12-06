@@ -6,7 +6,6 @@ use foxglove::{
 use crate::timer::Timer;
 use crate::{config::AgentConfig, deployment, heartbeat::AgentHeartbeat};
 use cdr;
-use pennair_protocol::{FOXGLOVE_FILE_CHUNK_ENCODING, FOXGLOVE_JSON_ENCODING};
 use ros_interfaces::{RosMessage, RosService, agent_msgs::msg::AgentState};
 use std::error::Error;
 use std::marker::PhantomData;
@@ -65,13 +64,10 @@ impl AgentServer {
         let mut server = context
             .websocket_server()
             .bind(host.clone(), port)
-            .capabilities([foxglove::websocket::Capability::Services]);
+            .capabilities([foxglove::websocket::Capability::Services])
+            .supported_encodings(["cdr"]);
         if let Some(config) = deployment_config {
-            server = server
-                .supported_encodings(["cdr", FOXGLOVE_JSON_ENCODING, FOXGLOVE_FILE_CHUNK_ENCODING])
-                .services(deployment::create_services(config)?);
-        } else {
-            server = server.supported_encodings(["cdr"]);
+            server = server.services(deployment::create_services(config)?);
         }
         let server = server.start().await?;
         let port = server.port();

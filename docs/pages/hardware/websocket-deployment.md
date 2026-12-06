@@ -9,7 +9,8 @@ carries Pi agent telemetry.
 | --- | --- | --- |
 | GCS web app | User computer | Selects the repository, reads `monorepo.toml`, hashes files, calls deployment services, and displays progress |
 | `agent` | Raspberry Pi | Publishes agent state, hosts deployment services, verifies and activates files, builds ROS packages, and restarts autonomy |
-| `pennair-protocol` | GCS and Pi | Defines the typed service payloads, authentication proofs, manifests, and binary file chunks |
+| `ros_interfaces` | GCS and Pi | Generates deployment request, response, manifest, and chunk types from IDL and encodes them as CDR |
+| `pennair-protocol` | GCS and Pi | Defines deployment service names, authentication proofs, manifest validation, and transfer limits |
 | Foxglove SDK | GCS and Pi | Supplies the WebSocket connection, channel protocol, service discovery, and service calls |
 
 The custom PennAir code defines deployment services on top of the Foxglove SDK.
@@ -32,7 +33,7 @@ services on port 8765.
 4. The GCS hashes those files and authenticates with a challenge and HMAC-SHA-256 proof.
 5. The GCS requests the Pi's active inventory.
 6. The GCS sends a signed manifest and the Pi identifies missing files.
-7. Missing files are sent in resumable binary chunks over Foxglove service calls.
+7. Missing files are sent as byte arrays in resumable `WriteChunk` CDR service calls over Foxglove.
 8. The Pi verifies every SHA-256 digest before activating the staged tree.
 9. The Pi runs the fixed colcon build command and returns its output.
 10. After a successful build, the Pi optionally restarts `pennair-autonomy.service`.
