@@ -71,3 +71,17 @@ def test_circle_mission_still_uses_shared_follower(context):
     mode.on_update(0.1)
     mode.on_update(100.0)  # More than one default circle lap at the configured speeds.
     assert mode.check_status() == "complete"
+
+
+def test_prepare_starts_one_solve_without_publishing_or_advancing(context):
+    executor, node, vehicle = context
+    follower = TrajectoryFollower()
+    follower.initialize(node, vehicle, TrackParams(trajectory=config()))
+    follower.prepare()
+    follower.prepare()
+    executor.submit.assert_called_once()
+    vehicle.publish_trajectory_setpoint.assert_not_called()
+    assert follower.t == 0
+    assert follower.planning is not None
+    follower.on_update(0.1)
+    executor.submit.assert_called_once()

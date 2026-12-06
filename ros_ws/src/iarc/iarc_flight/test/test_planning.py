@@ -49,33 +49,6 @@ def test_coordinate_conversion_and_nonzero_origin():
     assert path[0].z == -4
 
 
-def test_policy_can_be_replaced_without_modifying_the_flight_mode(monkeypatch):
-    from iarc_flight import planning
-    from iarc_flight.trajectories.min_snap import Keyframe
-
-    target = Keyframe(x=10, y=2, z=-3, yaw=0)
-    observations = object()
-    monkeypatch.setattr(
-        planning,
-        "plan_path",
-        lambda altitude, origin, mine_map: [target] if mine_map is observations else [],
-    )
-    planner = planning.SearchPlanner(mine_map=observations)
-    planner.set_home([0, 0, -3])
-    assert planner.waypoints == [target, planner.home]
-
-
-def test_route_skips_only_coincident_points_and_keeps_close_waypoints(monkeypatch):
-    from iarc_flight import planning
-    from iarc_flight.trajectories.min_snap import Keyframe
-
-    targets = [Keyframe(x=x, y=0, z=-3, yaw=0) for x in (0, 1, 1, 1.1)]
-    monkeypatch.setattr(planning, "plan_path", lambda *args: targets)
-    planner = planning.SearchPlanner()
-    planner.set_home([0, 0, -3])
-    assert [k.x for k in planner.waypoints] == [1, 1.1, 0]
-
-
 def test_single_minsnap_passes_intermediate_waypoints_in_motion():
     from iarc_flight.trajectories.min_snap import Keyframe, MinSnapConfig
 

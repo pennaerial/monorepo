@@ -8,6 +8,7 @@ from iarc_flight.modes import search_mode
 from iarc_flight.modes.search_mode import SearchMode, SearchParams
 from iarc_flight.modes.stop_mode import StopMode, StopParams
 from iarc_flight.perception import PerceptionStatus
+from iarc_flight.trajectories.min_snap import Keyframe
 
 
 class FakeFollower:
@@ -16,6 +17,9 @@ class FakeFollower:
         self.trajectory = None
         self.config = None
         self.complete = False
+
+    def prepare(self):
+        self.prepared_config = self.params.trajectory
 
     def on_update(self, dt):
         self.config = self.params.trajectory
@@ -73,14 +77,28 @@ def test_detector_startup_holds_flight_without_using_camera_startup_deadline(mod
     assert mode.follower.config is not None
 
 
+def test_full_route_is_prepared_on_entry_before_camera_is_ready(mode, monkeypatch):
+    config = mode.follower.prepared_config
+    assert len(config.keyframes) == 8
+    assert config.time_optimal
+    assert mode.follower.trajectory is None
+    monkeypatch.setattr(search_mode, "plan_path", Mock(side_effect=AssertionError("Replanned")))
+    mode.follower.prepare = Mock(side_effect=AssertionError("Prepared again"))
+    feed_camera(mode)
+    mode.on_update(0.1)
+    mode.on_update(0.1)
+    assert mode.follower.config is config
+
+
 def test_all_waypoints_are_configured_once_without_stopping_between_them(mode):
     feed_camera(mode)
     mode.vehicle.local_position.vx = 1  # No pre-leg speed gate.
     mode.on_update(0.1)
     config = mode.follower.config
-    assert len(config.keyframes) == 9
-    assert config.keyframes == mode.planner.waypoints
-    assert config.keyframes[-1] == mode.planner.home
+    assert len(config.keyframes) == 8
+    assert config.keyframes == mode.waypoints
+    assert config.keyframes[-1].x == 7
+    assert config.keyframes[-1].y > 0  # Final lane endpoint, not the takeoff position.
     mode.vehicle.local_position.x = config.keyframes[0].x
     mode.vehicle.local_position.y = config.keyframes[0].y
     mode._publish_stop = Mock()
@@ -91,25 +109,43 @@ def test_all_waypoints_are_configured_once_without_stopping_between_them(mode):
     mode._publish_stop.assert_not_called()
 
 
-def test_full_search_and_return_exports_explicit_placeholder_map(mode):
+def test_route_skips_coincident_points_without_adding_a_return(mode, monkeypatch):
+    mode.on_exit()
+    monkeypatch.setattr(
+        search_mode,
+        "plan_path",
+        lambda *args: [Keyframe(x=x, y=0, z=-3, yaw=0) for x in (0, 1, 1, 1.1)],
+    )
+    mode.on_enter()
+    feed_camera(mode)
+    mode.on_update(0.1)
+    assert [k.x for k in mode.follower.config.keyframes] == [1, 1.1]
+
+
+def test_full_search_stops_at_last_waypoint_and_exports_map(mode):
     feed_camera(mode)
     mode.on_update(0.1)
     mode.follower.complete = True
-    mode.on_update(0.1)  # Already at the final home position in this fixture.
+    mode.on_update(0.1)  # Being at the takeoff position must not complete the survey.
+    assert mode.check_status() == "continue"
+    endpoint = mode.waypoints[-1]
+    pos = mode.vehicle.local_position
+    pos.x, pos.y, pos.z = endpoint.x, endpoint.y, endpoint.z
+    mode.on_update(0.1)
     assert mode.check_status() == "complete"
-    home = mode.planner.home
-    np.testing.assert_allclose([home.x, home.y, home.z], [0, 0, -3])
     mode.on_exit()
     data = json.loads(open(mode.params.output_path).read())
     assert data["search_complete"] is True
-    assert data["planned_waypoints"] == 9
+    assert data["planned_waypoints"] == 8
     assert data["mines"] == [] and data["detection_available"] is False
     assert data["detector"] == "placeholder"
     assert not mode.perception.running
 
 
-def test_empty_survey_finishes_at_home_without_zero_length_plan(mode):
-    mode.planner.waypoints = []  # A planner that returns no survey targets.
+def test_empty_survey_finishes_without_zero_length_plan(mode, monkeypatch):
+    mode.on_exit()
+    monkeypatch.setattr(search_mode, "plan_path", lambda *args: [])
+    mode.on_enter()
     feed_camera(mode)
     mode.on_update(0.1)
     assert mode.check_status() == "complete"
@@ -136,14 +172,16 @@ def test_planning_and_settling_failures(mode):
     )
 
 
-def test_elapsed_trajectory_waits_for_final_home_arrival(mode):
+def test_elapsed_trajectory_waits_for_final_endpoint_arrival(mode):
     feed_camera(mode)
     mode.on_update(0.1)
     mode.follower.complete = True
     mode.vehicle.local_position.x = 2
     mode.on_update(0.1)
     assert mode.check_status() == "continue"
-    mode.vehicle.local_position.x = 0
+    endpoint = mode.waypoints[-1]
+    pos = mode.vehicle.local_position
+    pos.x, pos.y, pos.z = endpoint.x, endpoint.y, endpoint.z
     mode.vehicle.local_position.vx = 1
     mode.on_update(0.1)
     assert mode.check_status() == "continue"

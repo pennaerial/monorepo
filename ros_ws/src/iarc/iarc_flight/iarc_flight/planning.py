@@ -1,7 +1,6 @@
-"""Replaceable high-level search policy and route management, independent of ROS.
+"""Replaceable high-level search policy, independent of ROS.
 
-Replace plan_path() with a planner returning local-NED Keyframes.
-SearchPlanner captures one fixed route and appends the return home.
+Replace plan_path() with a planner returning the complete local-NED survey route.
 """
 
 import math
@@ -45,22 +44,3 @@ def plan_path(altitude: float = 4.0, origin=(0.0, 0.0, 0.0), mine_map=None) -> l
             p = enu_to_ned((east, north, origin[2] + altitude), origin)
             targets.append(Keyframe(x=p[0], y=p[1], z=p[2], yaw=0.0, mode="scan"))
     return targets
-
-
-class SearchPlanner:
-    """Capture the complete survey route once, including the return home."""
-
-    def __init__(self, altitude=4.0, origin=(0, 0, 0), mine_map=None):
-        self.waypoints = plan_path(altitude, origin, mine_map)
-        self.home = None
-
-    def set_home(self, position) -> None:
-        """Finalize the route at search entry, skipping consecutive coincident targets."""
-        self.home = Keyframe(x=position[0], y=position[1], z=position[2], yaw=0, mode="scan")
-        route, previous = [], np.asarray(position)
-        for target in [*self.waypoints, self.home]:
-            point = np.array([target.x, target.y, target.z])
-            if np.linalg.norm(point - previous) > 1e-6:
-                route.append(target)
-                previous = point
-        self.waypoints = route

@@ -119,7 +119,7 @@ for dimensions, placement settings, rebuilding, and the current simulation scope
 ## Single-drone search mission
 
 The `iarc_search` mission performs takeoff, a full-field survey with
-`iarc_flight.SearchMode`, return to the takeoff position, and landing. Use the
+`iarc_flight.SearchMode`, stopping at the final survey waypoint, and landing. Use the
 existing downward-camera X500, from `ros_ws` inside the ROS environment:
 
 ```bash
@@ -145,8 +145,8 @@ default `true`, a missing clock prevents the survey from starting.
 
 `SearchMode` owns the Gazebo `/clock` subscription and uses its elapsed time for
 trajectory progress. On hardware set `use_sim_clock: false`. Camera/pose health
-checks use wall time. Search captures its starting position as home, surveys the
-field, returns home, and lands. Failures use the `stop` transition and MPC braking.
+checks use wall time. Search surveys the field, stops at its final waypoint,
+and lands there. Failures use the `stop` transition and MPC braking.
 A `StopMode` must be configured in the mission.
 
 `perception.py` is deliberately a **placeholder**: retain the latest image and
@@ -174,10 +174,11 @@ clock. Approximate pose matching can produce mapping errors during motion.
 
 `planning.py` still defines the simulation field and camera footprint. Adapt
 those assumptions for a different camera, field or hardware. The nominal survey
-has eight lane targets followed by home. `TrajectoryFollower` generates one
-minimum-snap trajectory through the entire route, with no forced stops at
-intermediate waypoints. Search checks position and speed only at the final home
-point before completing. The route is fixed for the duration of the search.
+has eight lane targets and ends at the final lane endpoint. Search configures the
+route and starts its asynchronous minimum-snap solve in `on_enter()`, using the
+measured entry position. The trajectory passes through the entire route, with no forced stops at
+intermediate waypoints. Search checks position and speed only at the final survey
+waypoint before completing. The route is fixed for the duration of the search.
 
 On exit the map is saved to `/tmp/iarc/<vehicle_name>/mine_map.json` (override
 with `output_path`). JSON includes detector/frame counts, completion/reason, planned waypoint count,

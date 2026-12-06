@@ -78,7 +78,7 @@ class TrajectoryFollower:
         self.params = params
         # Built at startup so the MPC's slow first solve isn't mid-flight
         self.controller = params.controller.build()
-        self.trajectory = None  # placed at the drone on the first update
+        self.trajectory = None  # Built from the measured position when prepared.
         # Planning can take a while (time_optimal min snap runs SLSQP), so it runs in another
         # process while the drone holds where tracking started
         planner()
@@ -89,6 +89,19 @@ class TrajectoryFollower:
         self.errors: list[float] = []
         self.step_ms: list[float] = []
         self.speeds: list[float] = []
+
+    def prepare(self) -> None:
+        """Start the configured trajectory solve once, without publishing or advancing time."""
+        if self.planning is not None or self.trajectory is not None:
+            return
+        pos = self.vehicle.local_position
+        if pos is None:
+            return
+        yaw = self.vehicle.yaw if self.vehicle.yaw is not None else pos.heading
+        hold = np.array([pos.x, pos.y, pos.z])
+        self.plan_start = time.perf_counter()
+        build = planner().submit(timed_build, self.params.trajectory, hold, yaw)
+        self.planning = (build, hold, yaw)
 
     def on_update(self, time_delta: float) -> None:
         """Hold during asynchronous planning, then publish timed controller references."""
@@ -101,15 +114,9 @@ class TrajectoryFollower:
         # Local NED position and velocity
         state = np.array([pos.x, pos.y, pos.z, pos.vx, pos.vy, pos.vz])
 
-        # First update plans the trajectory from the drone, holding until it is ready; later
-        # updates advance time along it
+        # Use a prepared plan, or start one lazily for callers such as TrackMode.
         if self.trajectory is None:
-            if self.planning is None:
-                yaw = self.vehicle.yaw if self.vehicle.yaw is not None else pos.heading
-                hold = state[:3].copy()
-                self.plan_start = time.perf_counter()
-                build = planner().submit(timed_build, self.params.trajectory, hold, yaw)
-                self.planning = (build, hold, yaw)
+            self.prepare()
             build, hold, hold_yaw = self.planning
             if not build.done():
                 self.vehicle.publish_trajectory_setpoint(hold, np.zeros(3), np.zeros(3), hold_yaw)
