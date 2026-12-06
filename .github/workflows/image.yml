@@ -1,8 +1,22 @@
 name: Pi image
 
-# Run by hand from the Actions tab. A run on main publishes the image-latest release.
+# Runs on pull requests and pushes to main that change what goes into the image,
+# and by hand from the Actions tab. A run on main publishes the image-latest release.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "image/**"
+      - "monorepo.toml"
+      - "rust/cli/**"
+      - ".github/workflows/image.yml"
+  pull_request:
+    paths:
+      - "image/**"
+      - "monorepo.toml"
+      - "rust/cli/**"
+      - ".github/workflows/image.yml"
 
 permissions:
   contents: write
@@ -40,7 +54,7 @@ jobs:
           retention-days: 7
 
       - name: Publish releases
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
