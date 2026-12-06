@@ -3,21 +3,23 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
+import pytest
 from iarc_flight.planning import FIELD_X, FIELD_Y, enu_to_ned, plan_path
 
 
-def test_full_field_coverage_with_real_camera_geometry():
+@pytest.mark.parametrize("altitude", [2, 3, 4, 6])
+def test_full_field_coverage_with_real_camera_geometry(altitude):
     root = Path(__file__).resolve().parents[5]
     camera = ET.parse(root / "gz-models/models/mono_cam/model.sdf").find(".//camera")
     horizontal = float(camera.findtext("horizontal_fov"))
     width = int(camera.findtext("image/width"))
     height = int(camera.findtext("image/height"))
-    # Conservative 3 m ground height, ignoring the extra 0.1 m camera mount height.
-    half_x = 3 * math.tan(horizontal / 2)
+    # Reserve the same 25% margin, ignoring the extra 0.1 m camera mount height.
+    half_x = altitude * math.tan(horizontal / 2) * 0.75
     half_y = half_x * height / width
-    path = plan_path()
-    assert len(path) == 14
-    assert all(k.z == -3 and k.yaw == 0 for k in path)
+    path = plan_path(altitude)
+    assert len(path) == 2 * math.ceil((FIELD_X[1] - FIELD_X[0]) / (2 * half_x))
+    assert all(k.z == -altitude and k.yaw == 0 for k in path)
     for east in np.linspace(*FIELD_X, 80):
         for north in np.linspace(*FIELD_Y, 200):
             assert any(
@@ -28,6 +30,16 @@ def test_full_field_coverage_with_real_camera_geometry():
     for i, (a, b) in enumerate(zip(path[::2], path[1::2])):
         assert a.y == b.y
         assert (b.x > a.x) == (i % 2 == 0)
+
+
+def test_default_survey_uses_four_lanes():
+    assert len(plan_path()) == 8
+
+
+@pytest.mark.parametrize("altitude", [0, -1, math.inf, math.nan])
+def test_invalid_altitude(altitude):
+    with pytest.raises(ValueError):
+        plan_path(altitude)
 
 
 def test_coordinate_conversion_and_nonzero_origin():

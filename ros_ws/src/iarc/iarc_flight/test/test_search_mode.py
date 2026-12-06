@@ -58,6 +58,21 @@ def feed_camera(mode):
     mode.perception.status = PerceptionStatus("ready", "Synchronized frames available")
 
 
+def test_detector_startup_holds_flight_without_using_camera_startup_deadline(mode):
+    mode.perception.status = PerceptionStatus("starting", "Initializing mine detector")
+    mode.on_update(mode.params.camera_timeout + 1)
+    assert mode.check_status() == "continue"
+    assert mode.follower.config is None
+    assert mode._elapsed == 0
+    mode.perception.status = PerceptionStatus("waiting", "Waiting for first mine detector result")
+    mode.on_update(1)
+    assert mode.check_status() == "continue"
+    assert mode.follower.config is None
+    feed_camera(mode)
+    mode.on_update(0.1)
+    assert mode.follower.config is not None
+
+
 def finish_leg(mode):
     p, k = mode.vehicle.local_position, mode._target
     p.x, p.y, p.z = k.x, k.y, k.z
@@ -93,7 +108,7 @@ def test_full_search_and_return_exports_explicit_placeholder_map(mode):
         if mode.check_status() == "complete":
             break
     assert mode.check_status() == "complete"
-    assert mode._completed_legs == 15  # 14 survey targets, then home.
+    assert mode._completed_legs == 9  # Eight survey targets, then home.
     np.testing.assert_allclose(mode._hold, [0, 0, -3])
     mode.on_exit()
     data = json.loads(open(mode.params.output_path).read())

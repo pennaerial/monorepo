@@ -7,7 +7,9 @@
       <real_time_update_rate>250</real_time_update_rate>
     </physics>
     <gravity>0 0 -9.8</gravity>
-    <magnetic_field>6e-06 2.3e-05 -4.2e-05</magnetic_field>
+    <!-- ENU field from PX4's WMM table at this world's geographic reference.
+         Matching declination keeps estimated heading aligned with world north. -->
+    <magnetic_field>1.2939846e-06 2.1743283e-05 -4.3041125e-05</magnetic_field>
     <atmosphere type="adiabatic"/>
     <scene>
       <grid>false</grid>

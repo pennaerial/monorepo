@@ -22,9 +22,9 @@ from iarc_flight.trajectories.min_snap import Keyframe, MinSnapConfig
 class SearchParams(ParamsBase, PerceptionConfig):
     """Flight and mapping settings plus the shared camera-processing configuration."""
 
-    altitude: PositiveFloat = 3.0
-    scan_speed: PositiveFloat = 2.0
-    scan_acceleration: PositiveFloat = 1.5
+    altitude: PositiveFloat = 4.0
+    scan_speed: PositiveFloat = 3.0
+    scan_acceleration: PositiveFloat = 1.0
     controller: ControllerConfig = FeedforwardConfig()
     stop_on: list[Literal["service", "rtk_loss"]] = Field(default_factory=list)
     gps_topic: str | None = None
@@ -47,7 +47,7 @@ class SearchParams(ParamsBase, PerceptionConfig):
     transition_labels=["complete", "failed", "stop"],
 )
 class SearchMode(Mode[UAV, SearchParams]):
-    """Main single-drone search mode; the detector intentionally returns no mines yet."""
+    """Single-drone survey with synchronized image detection and mine-map export."""
 
     transition_labels = ("complete", "failed", "stop")
 
@@ -97,7 +97,7 @@ class SearchMode(Mode[UAV, SearchParams]):
         self._completed_legs = 0
         self._running = True
         self.perception.start()
-        self.log("Search starting with planning.py policy and placeholder mine detector")
+        self.log("Search starting with camera-footprint coverage and simulation mine detector")
         if self.trigger is not None:
             self.trigger.arm(self.params.stop_on)
             if self.rtk is not None:
@@ -167,7 +167,10 @@ class SearchMode(Mode[UAV, SearchParams]):
         self.perception.update()
         health = self.perception.status
         dt = max(0.0, time_delta)
-        self._elapsed += dt
+        # Detector imports have their own bounded startup deadline. Give camera
+        # synchronization its full timeout after the worker has initialized.
+        if health.state != "starting":
+            self._elapsed += dt
         if health.state in ("stale", "failed"):
             self._fail(f"Perception unavailable: {health.reason}")
             return

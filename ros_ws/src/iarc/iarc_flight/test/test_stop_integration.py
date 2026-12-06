@@ -239,14 +239,24 @@ def test_search_rtk_stop_preempts_missing_camera_and_clock(mission, tmp_path, fa
     assert "Search stopped:" in exported["reason"]
 
 
-def test_search_mission_enables_rtk_stop_and_landing():
+def test_search_mission_runs_without_spoof_gps_and_keeps_manual_stop(mission, tmp_path):
     from pathlib import Path
 
     path = Path(__file__).parents[1] / "missions" / "iarc_search.yaml"
-    mission = yaml.safe_load(path.read_text())
-    params = SearchParams.model_validate(mission["modes"]["search"]["params"])
+    config = yaml.safe_load(path.read_text())
+    params = SearchParams.model_validate(config["modes"]["search"]["params"])
     assert params.controller.type == "mpc"
-    assert "rtk_loss" in params.stop_on
-    assert mission["modes"]["search"]["transitions"]["stop"] == "stop"
-    assert mission["modes"]["stop"]["mode"] == "iarc_flight.StopMode"
-    assert mission["modes"]["stop"]["transitions"]["complete"] == "land"
+    assert params.stop_on == ["service"]
+    assert params.gps_topic is None
+    assert config["modes"]["search"]["transitions"]["stop"] == "stop"
+    assert config["modes"]["stop"]["mode"] == "iarc_flight.StopMode"
+    assert config["modes"]["stop"]["transitions"]["complete"] == "land"
+    mode = make_search(mission, tmp_path, params.stop_on)
+    try:
+        mode.on_enter()
+        assert mode.rtk is None
+        assert mode.check_status() == "continue"
+        mode.trigger.on_service(None, SimpleNamespace())
+        assert mode.check_status() == "stop"
+    finally:
+        mode.on_exit()

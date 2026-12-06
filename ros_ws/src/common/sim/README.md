@@ -22,7 +22,9 @@ Notes:
 The existing `gz-models/worlds/iarc.sdf` was a grass flight-test world with a
 grid, circle markers and poles; there was no mine generator or IARC stage
 configuration. It now has an arena outline instead of those reference markers.
-Ground, lighting, physics and geographic reference are unchanged.
+Ground, lighting, physics and geographic reference are unchanged. The magnetic
+field matches PX4's WMM lookup at this geographic reference, keeping estimated
+heading aligned with world north for camera-to-ground mine mapping.
 
 The [2027 Mission 10 rules, v3.1.3](http://www.aerialroboticscompetition.org/assets/downloads/2027mission10rules_3.1.3.pdf)
 specify a maximum 100-yard by 80-foot arena (page 8), at least one nonlinear

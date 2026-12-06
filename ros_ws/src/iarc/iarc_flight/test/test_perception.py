@@ -15,6 +15,10 @@ class FakeWorker:
     def __init__(self, *args):
         self.submitted, self.results = [], []
         self.stopped = False
+        self.initialized = True
+
+    def ready(self):
+        return self.initialized
 
     def submit(self, image, context):
         self.submitted.append((image, context))
@@ -85,7 +89,7 @@ def make_ready(component):
     add_pose(component, 10.05)
     component._on_image(image())
     component.update()
-    assert component.status.state == "ready"
+    assert component.status.state == "waiting"  # A queued image is not a detector result.
 
 
 def test_delayed_image_uses_interpolated_exposure_pose_and_maps_result(perception):
@@ -99,6 +103,7 @@ def test_delayed_image_uses_interpolated_exposure_pose_and_maps_result(perceptio
     perception.update()
     np.testing.assert_allclose(perception.mine_map.mines[0].position, [1, 0, 0])
     assert perception.frames_processed == 1
+    assert perception.status.state == "ready"
 
 
 def test_quaternion_interpolation_uses_shortest_arc_and_normalizes():
@@ -139,6 +144,7 @@ def test_reject_large_pose_gaps_and_bound_history():
 
 def test_simulation_undoes_dds_offset_before_matching_image_time(perception):
     perception.config.use_sim_clock = True
+    perception.config.px4_dds_time_sync = True
     perception._on_clock(SimpleNamespace(clock=SimpleNamespace(sec=10, nanosec=0)))
     add_pose(perception, 1000)
     assert not perception.history.positions  # Unknown registration is never guessed.
@@ -147,7 +153,7 @@ def test_simulation_undoes_dds_offset_before_matching_image_time(perception):
     add_pose(perception, 1000.05, (2, 0, -3))
     perception._on_image(image())
     perception.update()
-    assert perception.status.state == "ready"
+    assert perception.status.state == "waiting"
     np.testing.assert_allclose(perception.worker.submitted[0][1].position, [1, 0, -3])
     perception._on_clock(SimpleNamespace(clock=SimpleNamespace(sec=9, nanosec=0)))
     assert perception.clock_time == 10
@@ -212,6 +218,34 @@ def test_detector_timeout_is_latched_and_worker_is_terminated(perception):
     assert perception.detection_errors == 1
 
 
+def test_detector_initialization_has_a_separate_deadline(perception):
+    perception.worker.initialized = False
+    perception.update()
+    assert perception.status.state == "starting"
+    perception.test_wall[0] = 8  # Longer than the five-second frame deadline.
+    perception.update()
+    assert perception.status.state == "starting"
+    assert not perception.worker.submitted
+    assert perception.job is None
+    perception.worker.initialized = True
+    make_ready(perception)
+    assert perception.job[1] == 8
+    perception.test_wall[0] = 9
+    perception.worker.results.append(([], False, None))
+    perception.update()
+    assert perception.status.state == "ready"
+
+
+def test_hung_detector_initialization_is_bounded(perception):
+    perception.worker.initialized = False
+    perception.test_wall[0] = perception.config.detector_startup_timeout + 1
+    perception.update()
+    assert perception.status.state == "failed"
+    assert "detector_startup_timeout" in perception.status.reason
+    assert perception.worker.stopped
+    assert not perception.worker.submitted
+
+
 def test_detector_exception_and_process_death_are_visible(perception):
     make_ready(perception)
     perception.worker.results.append(([], False, "Recognition failed"))
@@ -246,12 +280,29 @@ def test_waiting_image_does_not_become_fresh_when_finally_submitted(perception):
 
 def test_stale_time_sync_is_not_used_for_pose_matching(perception):
     perception.config.use_sim_clock = True
+    perception.config.px4_dds_time_sync = True
     perception._on_clock(SimpleNamespace(clock=SimpleNamespace(sec=10, nanosec=0)))
     perception._on_timesync(SimpleNamespace(source_protocol=2, estimated_offset=-990_000_000))
     perception.test_wall[0] = 6
     add_pose(perception, 1000)
     assert not perception.history.positions
     assert "time synchronization" in perception.sync_reason
+
+
+def test_simulation_matches_raw_px4_timestamps_without_dds_offset(perception):
+    perception.config.use_sim_clock = True
+    perception._on_clock(SimpleNamespace(clock=SimpleNamespace(sec=10, nanosec=0)))
+    make_ready(perception)
+    assert perception.offset_received is None
+    assert perception.last_submitted_stamp == 10
+
+
+def test_simulation_rejects_epoch_telemetry_when_raw_timestamps_expected(perception):
+    perception.config.use_sim_clock = True
+    perception._on_clock(SimpleNamespace(clock=SimpleNamespace(sec=10, nanosec=0)))
+    add_pose(perception, 1_790_000_000)
+    assert not perception.history.positions
+    assert "image clock" in perception.sync_reason
 
 
 def test_position_frame_reset_invalidates_map_registration(perception):
@@ -304,6 +355,31 @@ class HangingDetector:
         self.started.set()
         time.sleep(60)
         return []
+
+
+class InitializingDetector:
+    def __init__(self, started, release):
+        started.set()
+        release.wait(30)
+
+    def detect(self, image, context):
+        return []
+
+
+def test_real_worker_reports_ready_only_after_detector_initializes():
+    context = mp.get_context("spawn")
+    started, release = context.Event(), context.Event()
+    worker = DetectorWorker(partial(InitializingDetector, started, release), 16)
+    try:
+        assert started.wait(15)
+        assert not worker.ready()
+        release.set()
+        deadline = time.monotonic() + 5
+        while not worker.ready() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert worker.ready()
+    finally:
+        worker.stop()
 
 
 def test_real_worker_caps_large_results():

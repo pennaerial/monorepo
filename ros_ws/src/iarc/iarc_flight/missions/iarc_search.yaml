@@ -2,21 +2,22 @@ modes:
   start:
     mode: uav.VerticalTakeoffMode
     params:
-      takeoff_height: 3.0
+      takeoff_height: 4.0
     transitions:
       complete: search
   search:
     mode: iarc_flight.SearchMode
     params:
-      altitude: 3.0
-      scan_speed: 2.0
-      scan_acceleration: 1.5
+      altitude: 4.0
+      scan_speed: 3.0
+      scan_acceleration: 1.0
       use_sim_clock: true
+      px4_dds_time_sync: false
       controller:
         type: mpc
         max_speed: 6.0
-      stop_on: [service, rtk_loss]
-      gps_topic: spoof/vehicle_gps_position
+      # Ordinary SITL surveys do not require the separate RTK spoof test node.
+      stop_on: [service]
     transitions:
       complete: land
       failed: land

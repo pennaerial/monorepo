@@ -22,6 +22,7 @@ from rclpy.qos import qos_profile_sensor_data
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import CameraInfo, Image
 
+from iarc_flight.detection import SimMineDetector
 from iarc_flight.minemap import FrameContext, PixelDetection
 from iarc_flight.runtime.gps import PX4_QOS
 
@@ -36,16 +37,18 @@ class PerceptionConfig(BaseModel):
     pose_timeout: PositiveFloat = 2.0
     pose_history_seconds: PositiveFloat = 2.0
     pose_max_gap: PositiveFloat = 0.2
+    detector_startup_timeout: PositiveFloat = 30.0
     detector_timeout: PositiveFloat = 5.0
     max_detections: int = Field(default=256, gt=0, le=4096)
     fusion_batch_size: int = Field(default=32, gt=0, le=4096)
     fusion_time_budget: PositiveFloat = 0.002
     use_sim_clock: bool = True
+    px4_dds_time_sync: bool = False  # SITL launch disables UXRCE_DDS_SYNCT.
 
 
 @dataclass(frozen=True)
 class PerceptionStatus:
-    state: str  # waiting, ready, stale, failed, stopped
+    state: str  # starting, waiting, ready, stale, failed, stopped
     reason: str
 
 
@@ -60,7 +63,7 @@ class PlaceholderDetector:
         return []
 
 
-def _detect_frames(requests, results, detector_factory, max_detections):
+def _detect_frames(requests, results, ready, detector_factory, max_detections):
     """Own the detector in a killable process and cap each result before IPC."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     parent = mp.parent_process()
@@ -74,6 +77,7 @@ def _detect_frames(requests, results, detector_factory, max_detections):
     threading.Thread(target=exit_with_parent, daemon=True).start()
     try:
         detector = detector_factory()
+        ready.set()
         while True:
             image, context = requests.get()
             detections = list(islice(detector.detect(image, context), max_detections + 1))
@@ -94,13 +98,18 @@ class DetectorWorker:
         """Start a dedicated detector process; initialize the model inside that process."""
         context = mp.get_context("spawn")
         self.requests, self.results = context.Queue(maxsize=1), context.Queue(maxsize=1)
+        self.initialized = context.Event()
         self.process = context.Process(
             target=_detect_frames,
-            args=(self.requests, self.results, detector_factory, max_detections),
+            args=(self.requests, self.results, self.initialized, detector_factory, max_detections),
             daemon=True,
         )
         self.process.start()
         self.stopped = False
+
+    def ready(self) -> bool:
+        """Report that process imports and detector construction have finished."""
+        return self.initialized.is_set()
 
     def submit(self, image, context) -> bool:
         """Queue an image without serializing a large ROS image on the flight thread."""
@@ -205,7 +214,7 @@ class Perception:
         vehicle,
         config,
         mine_map,
-        detector_factory=PlaceholderDetector,
+        detector_factory=SimMineDetector,
         worker_factory=None,
         wall_time=time.monotonic,
     ):
@@ -232,6 +241,8 @@ class Perception:
         self.last_submitted_stamp = -math.inf
         self.frames_received = self.frames_processed = self.frames_dropped = 0
         self.detection_errors = self.truncated_frames = 0
+        self.worker_started = self.wall_time()
+        self.worker_ready_at = None
         self.worker = self.worker_factory(self.detector_factory, self.config.max_detections)
         self.subscriptions = []
         for message_type, topic, callback, qos in (
@@ -259,6 +270,7 @@ class Perception:
                     Clock, "/clock", self._on_clock, qos_profile_sensor_data
                 )
             )
+        if self.config.use_sim_clock and self.config.px4_dds_time_sync:
             self.subscriptions.append(
                 self.node.create_subscription(
                     TimesyncStatus,
@@ -298,7 +310,7 @@ class Perception:
         stamp_us = int(message.timestamp_sample)
         if stamp_us <= 0:
             return None
-        if self.config.use_sim_clock:
+        if self.config.use_sim_clock and self.config.px4_dds_time_sync:
             if self.offset_received is None or self.wall_time() - self.offset_received > 5:
                 self.sync_reason = "Waiting for fresh PX4 DDS time synchronization"
                 return None
@@ -396,6 +408,8 @@ class Perception:
             return PerceptionStatus("stopped", "Perception stopped")
         if self.fatal_error:
             return PerceptionStatus("failed", self.fatal_error)
+        if not self.worker.ready():
+            return PerceptionStatus("starting", "Initializing mine detector")
         now = self.wall_time()
         if self.usable_received is None:
             return PerceptionStatus("waiting", self.sync_reason)
@@ -406,6 +420,8 @@ class Perception:
             for t in (self.position_received, self.attitude_received)
         ):
             return PerceptionStatus("stale", "Position or attitude stream is stale")
+        if self.frames_processed == 0:
+            return PerceptionStatus("waiting", "Waiting for first mine detector result")
         return PerceptionStatus("ready", "Synchronized camera and pose available")
 
     def update(self) -> None:
@@ -437,6 +453,16 @@ class Perception:
         if not self.worker.alive():
             self._fail("Detector process exited unexpectedly")
             return
+        if not self.worker.ready():
+            if self.wall_time() - self.worker_started > self.config.detector_startup_timeout:
+                self._fail("Detector initialization exceeded detector_startup_timeout")
+                self.worker.stop()
+            return
+        if self.worker_ready_at is None:
+            self.worker_ready_at = self.wall_time()
+            self.node.get_logger().info(
+                f"Mine detector initialized in {self.worker_ready_at - self.worker_started:.2f} s"
+            )
         self.mine_map.update(self.config.fusion_batch_size, self.config.fusion_time_budget)
         if self.job is not None or self.mine_map.pending or self.latest_frame is None:
             return

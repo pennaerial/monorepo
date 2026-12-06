@@ -4,6 +4,7 @@ Replace plan_path() with the team's planner; return local-NED Keyframes. Route
 replacement and return-home handling live in SearchPlanner, not in the flight mode.
 """
 
+import math
 from collections import deque
 
 import numpy as np
@@ -21,18 +22,23 @@ def enu_to_ned(point, origin=(0.0, 0.0, 0.0)) -> np.ndarray:
     return np.array([north, east, -up])
 
 
-def plan_path(altitude: float = 3.0, origin=(0.0, 0.0, 0.0), mine_map=None) -> list[Keyframe]:
-    """Seven alternating lanes, ending at rest, with fixed north yaw.
+def plan_path(altitude: float = 4.0, origin=(0.0, 0.0, 0.0), mine_map=None) -> list[Keyframe]:
+    """Cover the field with overlapping camera footprints and fixed north yaw.
 
-    Placeholder policy: replace this function with the new planning algorithm.
-    mine_map is available for future planning; the placeholder does not use it.
-    The 3 m survey altitude and downward X500 camera give nominal overlapping
-    footprints across the whole field. No mine ground truth is used here.
+    Geometry matches mono_cam/model.sdf (1.74 rad horizontal FOV, 1280x960).
+    Reserve 25% of the footprint for attitude/tracking error and clipped mines.
+    Four lanes at 4 m keep a 120x66 mm mine roughly 16x9 pixels at nadir.
+    mine_map is available for adaptive policies; no mine ground truth is used.
     """
+    if not math.isfinite(altitude) or altitude <= 0:
+        raise ValueError("Survey altitude must be finite and positive")
     width = FIELD_X[1] - FIELD_X[0]
-    # Centre one scan lane in each of seven equal-width strips.
-    lanes = FIELD_X[0] + (np.arange(7) + 0.5) * width / 7
-    near, far = FIELD_Y[0] + 2.0, FIELD_Y[1] - 2.0
+    footprint = 2 * altitude * math.tan(1.74 / 2)
+    usable_width = footprint * 0.75
+    lane_count = math.ceil(width / usable_width)
+    lanes = FIELD_X[0] + (np.arange(lane_count) + 0.5) * width / lane_count
+    inset = min(2.0, usable_width * (960 / 1280) / 2)
+    near, far = FIELD_Y[0] + inset, FIELD_Y[1] - inset
     targets = []
     for i, east in enumerate(lanes):
         # Alternate north/south travel while keeping the camera's yaw fixed.
@@ -45,7 +51,7 @@ def plan_path(altitude: float = 3.0, origin=(0.0, 0.0, 0.0), mine_map=None) -> l
 class SearchPlanner:
     """Own remaining targets, deferred replacements, and automatic return home."""
 
-    def __init__(self, altitude=3.0, origin=(0, 0, 0), mine_map=None, tolerance=0.3, ground_z=0):
+    def __init__(self, altitude=4.0, origin=(0, 0, 0), mine_map=None, tolerance=0.3, ground_z=0):
         """Call the replaceable policy once and initialize a fresh route."""
         self.mine_map = mine_map  # Live map reference for future adaptive planning.
         self._queue = deque(plan_path(altitude, origin, mine_map))
