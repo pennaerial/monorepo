@@ -5,7 +5,6 @@ import numpy as np
 import pytest
 from iarc_flight.detection import SimMineDetector
 from iarc_flight.minemap import FrameContext, MineMap
-from iarc_flight.perception import DetectorWorker
 
 
 def scene(encoding="rgb8"):
@@ -64,31 +63,15 @@ def test_unsupported_or_malformed_images_fail_explicitly():
         SimMineDetector().detect(image, context)
 
 
-def test_real_worker_detections_project_fuse_and_export(tmp_path):
-    import time
-
+def test_detections_project_merge_and_export(tmp_path):
     image, context = scene()
-    worker = DetectorWorker(SimMineDetector, 256)
-    try:
-        assert worker.submit(image, context)
-        deadline = time.monotonic() + 10
-        result = None
-        while result is None and time.monotonic() < deadline:
-            time.sleep(0.01)
-            result = worker.poll()
-        assert result is not None
-        detections, truncated, error = result
-        assert error is None and not truncated
-        mine_map = MineMap()
-        for _ in range(2):
-            mine_map.start_frame(context, detections)
-            while mine_map.pending:
-                mine_map.update()
-        path = tmp_path / "mine_map.json"
-        mine_map.save(path, {"detector": SimMineDetector.name, "detection_available": True})
-        data = json.loads(path.read_text())
-        assert len(data["mines"]) == 2
-        assert all(m["observations"] == 2 and m["position"][2] == 0 for m in data["mines"])
-        np.testing.assert_allclose(data["mines"][1]["position"], [0, -4.1 * 0.5 / 135, 0])
-    finally:
-        worker.stop()
+    detections = SimMineDetector().detect(image, context)
+    mine_map = MineMap()
+    for _ in range(2):
+        mine_map.add_frame(context, detections)
+    path = tmp_path / "mine_map.json"
+    mine_map.save(path, {"detector": SimMineDetector.name, "detection_available": True})
+    data = json.loads(path.read_text())
+    assert len(data["mines"]) == 2
+    assert all(m["observations"] == 2 and m["position"][2] == 0 for m in data["mines"])
+    np.testing.assert_allclose(data["mines"][1]["position"], [0, -4.1 * 0.5 / 135, 0])

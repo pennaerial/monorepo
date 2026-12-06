@@ -137,190 +137,50 @@ to use a GPU with working headless/EGL support. Trajectory progress and waypoint
 settling use Gazebo's bridged `/clock`, so slow rendering does not advance the
 target ahead of the simulated aircraft. The SITL launch disables
 DDS timestamp synchronization (`UXRCE_DDS_SYNCT=0`) so PX4 exposure-pose
-samples and camera stamps share Gazebo time even during slow rendering. Camera/worker
+samples and camera stamps share Gazebo time even during slow rendering. Camera
 deadlines still use wall time. Set `use_sim_clock: false` for hardware. With the
 default `true`, a missing clock prevents the survey from starting.
 
-### Search and trajectory ownership
+### Prototype search pipeline (placeholders to expand)
 
-`SearchMode` coordinates flight execution and RTK stopping. The other responsibilities
-are split into standalone components:
+`SearchMode` owns the Gazebo `/clock` subscription and uses its elapsed time for
+trajectory progress. On hardware set `use_sim_clock: false`. Camera/pose health
+checks use wall time. Search captures its starting position as home, surveys the
+field, returns home, and lands. Failures use the `stop` transition and MPC braking.
+A `StopMode` must be configured in the mission.
 
-- `planning.py`: `plan_path()` is the replaceable high-level policy. Its current
-  boustrophedon derives lane count from the camera footprint. It receives altitude, world origin and the
-  current `MineMap`, and returns local-NED `Keyframe` targets. `SearchPlanner`
-  owns the remaining queue, deferred replacements and automatic return home.
-- `perception.py`: camera/telemetry subscriptions, timestamp matching, image
-  freshness, detector execution, and bounded delivery of results to the map.
-- `minemap.py`: detection/frame data, cached ground projection, incremental
-  map updates, observation association and atomic JSON export.
+`perception.py` is deliberately a **placeholder**: retain the latest image and
+calibration, select the nearest timestamped position and attitude within
+`pose_max_gap`, run a detector, and add the results to the map. The default
+`SimMineDetector` recognizes dark green simulation objects using colour/contrast;
+it is not a real-world mine recognizer. Detection is synchronous in the update
+loop: keep it lightweight. A heavy or blocking model needs asynchronous execution.
+TODOs identify detector replacement and exposure-time pose interpolation.
 
-Keep a new planning algorithm in `planning.py`; it need not import ROS or edit
-camera or controller code. `SearchMode.replace_path()` remains the interface
-for replacing remaining targets during flight.
+`minemap.py` is deliberately a **placeholder**: project pixel centres through a
+rectified pinhole camera onto a flat ground plane, merge the nearest observation
+within `association_radius`, and average position/confidence. Expand it with
+calibrated mounting rotations, terrain, uncertainty and confirmed tracks.
+The current mounting assumes the downward X500 camera. Set `camera_offset_frd`
+and `ground_z` for its translation and flat ground height. Nonzero distortion is
+rejected; supply rectified images and corresponding `CameraInfo`.
 
-`tracking.TrajectoryFollower` handles asynchronous trajectory
-generation, controller execution, setpoint publication and tracking metrics.
-The original `TrackMode` delegates to the same follower and continues to accept
-its existing trajectory/controller configuration. Neither mode needs to nest
-another registered mode or change the common mode manager.
+Perception subscribes to vehicle-relative `camera`, `camera_info`, PX4 local
+position and attitude. It does not own or generate a clock. Images and pose sample
+timestamps must share a clock; in the default SITL launch DDS timestamp shifting
+is disabled. With it enabled in SITL, use `px4_dds_time_sync: true`. On hardware,
+ROS, camera exposure stamps and DDS-adjusted telemetry must share the companion's
+clock. Approximate pose matching can produce mapping errors during motion.
 
-The initial survey is a deterministic boustrophedon over the existing
-91.44 x 24.384 m field. `planning.py` computes the lane count from altitude and
-the downward X500 camera geometry (1.74 rad horizontal FOV, 1280 x 960), reserving
-25% of the footprint for overlap and edge/tracking margin. At the default 4 m
-altitude this gives four north/south lanes, spaced 6.096 m apart, and mines are
-roughly 16 x 9 pixels at nadir. Changing altitude recomputes the number of lanes.
-Endpoints are at most 2 m inside the start/finish edges, reduced at lower
-altitudes to retain coverage. This assumes a level camera over flat ground;
-large attitude changes can still cause gaps. North yaw is fixed on every lane.
-The final target returns to the measured takeoff position before landing.
-The separate `iarc_boustrophedon_minsnap` mission is unchanged.
+`planning.py` still defines the simulation field and camera footprint. Adapt
+those assumptions for a different camera, field or hardware. The nominal survey
+has eight lane targets followed by home. `TrajectoryFollower` generates and
+tracks each leg; search waits for position and speed tolerances before advancing.
 
-Each leg is minimum-snap, starts/ends at rest, and uses the existing time
-allocator. Default scan limits are 3 m/s and 1 m/s²; the lower acceleration
-reduces camera tilt. After a trajectory ends,
-the mode also requires position error <0.3 m and speed <0.2 m/s before advancing.
-While a plan is computed the follower streams a hold setpoint. Planning failures,
-a 30-second planning timeout, and failure to settle within 10 seconds trigger
-the mission's `failed -> land` transition. No calibrated camera frames within
-10 seconds after detector initialization also triggers that transition. Losing synchronized imagery or pose after startup also triggers `failed -> land`.
-RTK/service stopping retains priority over all perception work.
-
-The default path assumes PX4's local NED origin is at Gazebo world ENU (0, 0, 0).
-The field is defined in ENU, then converted to NED: north=world Y, east=world X,
-down=-world Z. `world_origin_enu` specifies the world location of the NED origin
-for a different spawn. This is a translation between ENU/NED, not a heading
-rotation based on the initial vehicle yaw. The camera model and projection
-assume the existing `x500_mono_cam_down` mounting geometry. The IARC world
-magnetic field matches PX4's WMM lookup at its geographic reference, so
-estimated heading and world north agree for projecting repeated observations.
-
-### Replacing the high-level path
-
-Future planning code running in the mode manager's executor can call:
-
-```python
-from iarc_flight.trajectories.min_snap import Keyframe
-
-search_mode.replace_path([
-    Keyframe(x=30, y=2, z=-3, yaw=0),  # Local NED metres and yaw radians.
-    Keyframe(x=60, y=2, z=-3, yaw=0),
-])
-```
-
-The latest replacement wins. It replaces remaining survey targets only after
-the current leg reaches its endpoint and the aircraft has stopped. The mode
-then plans from the measured position. Passing `[]` ends the survey at the next
-stop and returns home. Return-home is appended automatically. Calls while the
-mode is inactive and non-finite/below-ground targets are rejected. Requests
-arriving during planning wait for that leg to finish too; this API deliberately
-does not brake immediately or splice a trajectory while moving. It is an
-internal Python interface, not a new ROS command topic. Explicit TODOs in the
-mode reserve inter-drone observation exchange and shared-frame registration.
-
-### Camera, detection and map output
-
-`detection.py` supplies the default `SimMineDetector`, an OpenCV detector for
-this simulation's dark, muted-green mines on a solid brighter green plane.
-It accepts RGB/BGR and RGBA/BGRA ROS images, including padded rows. HSV colour
-and relative brightness/saturation separate mines from ground and its shadows;
-connected components provide pixel centres. Tiny speckles, large blobs,
-elongated shapes and clipped objects are rejected. Overlapping sweeps provide
-another opportunity to see mines rejected at an image edge. Detector confidence
-is relative darkness, not a calibrated probability. No simulator truth is read.
-This is a simulation testing detector, not a real-world PFM-1 recognizer.
-Install its declared `python3-opencv` dependency through rosdep if needed.
-
-`Perception.start()` subscribes to vehicle-relative `camera`, `camera_info`,
-PX4 `vehicle_local_position_v1`, and `vehicle_attitude`. In simulation it also
-subscribes to `/clock`. With `px4_dds_time_sync: true`, it also subscribes
-to PX4 DDS `timesync_status`. `update()` polls detection
-and asks the map to fuse a bounded batch; `status` reports `starting`, `waiting`, `ready`,
-`stale`, `failed`, or `stopped`. `stop()` releases subscriptions and terminates
-the detector process. The supervisor decides when a health problem ends flight.
-
-Images are matched to bracketing position/attitude samples at their exposure
-stamp. Position is interpolated linearly and attitude uses shortest-arc SLERP;
-there is no extrapolation or latest-pose fallback. Pose history is bounded to
-2 seconds and 512 samples per stream, with a maximum interpolation gap of 0.2 s.
-The default SITL launch sets `UXRCE_DDS_SYNCT=0`; perception therefore uses
-PX4 `timestamp_sample` directly in simulation time. This avoids jumps caused
-by continuously estimating an offset between slow simulation time and agent
-wall time. Launches that keep DDS timestamp synchronization enabled must use
-`px4_dds_time_sync: true` in the search params. For that configuration, perception
-adds the DDS `estimated_offset` back to `timestamp_sample`, requires fresh
-time-sync data, and clears history on large offset changes. The launch honours
-an explicit `PX4_PARAM_UXRCE_DDS_SYNCT` environment override.
-On hardware (`use_sim_clock: false`), image stamps, ROS time and DDS-adjusted
-PX4 stamps must share the companion's epoch. Configure/synchronize the camera
-clock accordingly. Receipt time is never substituted for an unknown sample time.
-
-A single killable worker process owns the detector, with one in-flight image
-and one latest waiting image. Worker process imports and detector construction
-have a separate `detector_startup_timeout` (30 wall seconds). A readiness signal
-prevents frames from being queued until initialization finishes. The aircraft
-holds position through initialization and until the first successful detector
-result; queuing a frame alone does not make perception ready. Camera startup
-gets its own 10-second window after worker initialization.
-
-Intermediate images are dropped, results are capped at 256 detections, and a
-frame taking over `detector_timeout` (5 wall seconds, including IPC) is terminated
-and reported as failed. Detector initialization failures, exceptions and process
-exits are also reported. Stopping never waits indefinitely for detector work. Supply a module-level,
-spawn-picklable detector factory to `Perception(..., detector_factory=...)`;
-the model is initialized inside its worker process. Implement
-`detect(image, context)` to return `minemap.PixelDetection(u, v, confidence)`
-objects, and define `name` and `available=True` on the factory/class.
-
-`camera_timeout` (10 wall seconds) bounds startup and the age of the last usable
-synchronized frame. `pose_timeout` (2 wall seconds) detects stopped pose streams.
-These are wall-time liveness checks even when Gazebo runs slowly; adjust them
-for intentionally slow/paused simulations. A PX4 position-frame reset is a
-failure because existing mine positions can no longer be merged safely.
-
-`MineMap.start_frame()` prepares camera intrinsics, body rotation and camera
-position once per detected frame. `MineMap.update()` projects and associates
-at most 32 detections per call with a 2 ms soft time budget. It finishes the
-current result before another detection is submitted. Projection uses the
-flat local-NED ground plane, including the downward camera's 0.1 m upward body
-offset. Invalid pixels/scores and rays pointing away from the ground are rejected.
-Use rectified images: nonzero distortion coefficients are rejected until a
-rectification stage is supplied. Arbitrary mounting rotations and uneven terrain
-remain unsupported. Pixel centres are assumed to lie on the ground plane.
-
-The in-memory map associates each observation with the nearest estimate within
-0.1 m by horizontal distance. Repeated observations update arithmetic mean
-position/confidence, observation count, and first/last image timestamps.
-Confidence is a detector score average, not a calibrated probability. This
-simple association is a starting point rather than a complete tracking system.
-A TODO in `MineMap` reserves tentative/confirmed mines and uncertainty-aware
-association; those changes are deliberately deferred.
-
-On mode exit (completion, failure, or manager shutdown), an atomic JSON snapshot
-is saved to `/tmp/iarc/<vehicle_name>/mine_map.json`. Set `output_path` in the
-search mission params to override it. Each run replaces that file. Export errors
-are logged and do not interrupt landing. The JSON contains:
-
-- `frame: local_ned`, vehicle name and `world_origin_enu`.
-- `detector`, `detection_available`, received/processed/dropped frame, truncated-result and error counts.
-- `search_complete`, exit reason and completed leg count (normally 9).
-- `mines`: IDs, NED positions, confidence, observation count, and first/last timestamps.
-
-`search_complete` means the planned flight and return finished, not that mine
-detection was available. A frame still being processed at exit may be omitted;
-the detector is terminated and unfinished map fusion is discarded during landing.
-Settings for speed/acceleration, controller, projection mount/ground plane,
-association radius, output, camera topics and timeouts are `SearchParams` fields.
-
-Four lanes reduce sweep distance and turn count compared with the previous
-seven-lane survey. Flight duration also includes rest-to-rest acceleration,
-planning, settling and return home; the configured speed is a peak limit.
-Run the detector and geometry regression checks with:
-
-```bash
-python3 -m pytest src/iarc/iarc_flight/test/test_detection.py src/iarc/iarc_flight/test/test_planning.py
-```
+On exit the map is saved to `/tmp/iarc/<vehicle_name>/mine_map.json` (override
+with `output_path`). JSON includes detector/frame counts, completion/reason,
+world origin, and mine IDs, local-NED positions, confidence and observation counts.
+Export is a simple JSON write. Ground truth is never fed into detection or mapping.
 
 ### Compare a survey map with simulator truth
 

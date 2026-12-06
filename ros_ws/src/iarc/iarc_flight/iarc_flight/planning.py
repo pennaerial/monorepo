@@ -1,7 +1,7 @@
 """Replaceable high-level search policy and route management, independent of ROS.
 
-Replace plan_path() with the team's planner; return local-NED Keyframes. Route
-replacement and return-home handling live in SearchPlanner, not in the flight mode.
+Replace plan_path() with as planner; return local-NED Keyframes. Route
+return-home handling live in SearchPlanner, not in the flight mode.
 """
 
 import math
@@ -49,7 +49,7 @@ def plan_path(altitude: float = 4.0, origin=(0.0, 0.0, 0.0), mine_map=None) -> l
 
 
 class SearchPlanner:
-    """Own remaining targets, deferred replacements, and automatic return home."""
+    """Own remaining targets, and automatic return home."""
 
     def __init__(self, altitude=4.0, origin=(0, 0, 0), mine_map=None, tolerance=0.3, ground_z=0):
         """Call the replaceable policy once and initialize a fresh route."""
@@ -63,16 +63,6 @@ class SearchPlanner:
     def set_home(self, position) -> None:
         """Capture the measured post-takeoff position as the final return target."""
         self.home = Keyframe(x=position[0], y=position[1], z=position[2], yaw=0, mode="scan")
-
-    def replace_path(self, waypoints: list[Keyframe]) -> None:
-        """Validate a replacement; the latest request wins at the next stopped waypoint."""
-        validated = [Keyframe.model_validate(k).model_copy(deep=True) for k in waypoints]
-        if any(
-            not np.all(np.isfinite([k.x, k.y, k.z, k.yaw])) or k.z >= self.ground_z
-            for k in validated
-        ):
-            raise ValueError("Replacement targets must be finite and above the NED ground plane")
-        self.pending_path = validated
 
     def next_target(self, position) -> Keyframe | None:
         """Select the next target at a stop, or report completion after returning home."""

@@ -88,8 +88,8 @@ def test_latest_path_waits_until_aircraft_stops(mode):
     feed_camera(mode)
     mode.on_update(0.1)
     old_target = mode._target
-    mode.replace_path([Keyframe(x=20, y=1, z=-3, yaw=0)])
-    mode.replace_path([Keyframe(x=30, y=2, z=-3, yaw=0)])
+    mode.planner.replace_path([Keyframe(x=20, y=1, z=-3, yaw=0)])
+    mode.planner.replace_path([Keyframe(x=30, y=2, z=-3, yaw=0)])
     mode.on_update(0.1)
     assert mode._target is old_target
     finish_leg(mode)
@@ -125,7 +125,7 @@ def test_full_search_and_return_exports_explicit_placeholder_map(mode):
 
 def test_empty_replacement_at_home_finishes_without_zero_length_plan(mode):
     feed_camera(mode)
-    mode.replace_path([])
+    mode.planner.replace_path([])
     mode.on_update(0.1)
     mode.on_update(0.1)
     assert mode.check_status() == "complete"
@@ -169,9 +169,9 @@ def test_planning_timeout(mode):
 
 
 def test_invalid_replacement_does_not_change_pending_path(mode):
-    mode.replace_path([Keyframe(x=10, y=0, z=-3, yaw=0)])
+    mode.planner.replace_path([Keyframe(x=10, y=0, z=-3, yaw=0)])
     with pytest.raises(ValueError):
-        mode.replace_path([Keyframe(x=float("nan"), y=0, z=-3, yaw=0)])
+        mode.planner.replace_path([Keyframe(x=float("nan"), y=0, z=-3, yaw=0)])
     assert mode.planner.pending_path[0].x == 10
 
 
@@ -184,14 +184,14 @@ def test_export_failure_does_not_escape_mode_exit(mode):
 def test_slow_simulation_uses_clock_and_not_wall_or_dds_time(mode):
     feed_camera(mode)
     mode.params.use_sim_clock = True
-    mode.perception.clock_time = 1.0
+    mode.clock_time = 1.0
     mode.on_update(0.1)
     mode.follower.on_update = Mock()
-    mode.perception.clock_time = 1.1
+    mode.clock_time = 1.1
     mode.on_update(2.0)  # 0.1 s of flight, despite 2 s on the wall clock.
     mode.follower.on_update.assert_called_once_with(pytest.approx(0.1))
     mode.follower.on_update.reset_mock()
-    mode.perception.clock_time = 1.1
+    mode.clock_time = 1.1
     mode.on_update(2.0)  # Repeated telemetry must not advance the trajectory.
     mode.follower.on_update.assert_called_once_with(0.0)
 
@@ -252,3 +252,14 @@ def test_lost_perception_ends_search_without_another_flight_update(mode, state):
     assert mode.check_status() == "stop"
     assert "Camera or detector unavailable" in mode._reason
     mode.follower.on_update.assert_not_called()
+
+
+def test_search_owns_clock_subscription_and_cleans_it_up(mode):
+    mode._on_clock(SimpleNamespace(clock=SimpleNamespace(sec=3, nanosec=500_000_000)))
+    assert mode.clock_time == 3.5
+    mode._on_clock(SimpleNamespace(clock=SimpleNamespace(sec=2, nanosec=0)))
+    assert mode.clock_time == 3.5
+    mode.clock_sub = object()
+    subscription = mode.clock_sub
+    mode.on_exit()
+    mode.node.destroy_subscription.assert_called_with(subscription)

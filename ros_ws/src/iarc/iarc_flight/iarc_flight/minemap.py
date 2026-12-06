@@ -1,11 +1,12 @@
-"""Mine observations, frame projection, association and export; no simulator truth."""
+"""PLACEHOLDER mapping: flat-ground projection and nearest-neighbour averaging.
+
+Partially functional for the downward simulation camera. Expand with calibrated
+camera mounting, terrain geometry, uncertainty and confirmed mine tracks.
+Ground truth is never an input to this module.
+"""
 
 import json
 import math
-import os
-import tempfile
-import time
-from collections import deque
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -22,7 +23,7 @@ class PixelDetection:
 @dataclass(frozen=True)
 class FrameContext:
     stamp: float
-    position: tuple[float, float, float]  # Local NED, interpolated at image exposure time.
+    position: tuple[float, float, float]  # Local NED, approximately matched to image exposure time.
     attitude: tuple[float, float, float, float]  # PX4 wxyz: FRD body -> NED.
     k: tuple[float, ...]  # Rectilinear CameraInfo K, row-major.
     width: int
@@ -109,39 +110,14 @@ class MineMap:
         self.association_radius = association_radius
         self.mines: list[MineEstimate] = []
         self.camera_offset_frd, self.ground_z = camera_offset_frd, ground_z
-        self._pending = deque()
-        self._projector = None
 
-    @property
-    def pending(self) -> bool:
-        """Report whether a detected frame still has observations awaiting fusion."""
-        return bool(self._pending)
-
-    def start_frame(self, context: FrameContext, detections) -> None:
-        """Prepare one bounded detector result for incremental map updates."""
-        if self.pending:
-            raise RuntimeError("Finish the current map frame before starting another")
-        pending = deque(detections)
-        projector = (
-            FrameProjector(context, self.camera_offset_frd, self.ground_z) if pending else None
-        )
-        self._projector, self._pending = projector, pending
-
-    def update(self, max_detections=32, time_budget=0.002) -> int:
-        """Project and fuse a small batch, keeping map work off the flight deadline."""
-        deadline, processed = time.monotonic() + time_budget, 0
-        while self._pending and processed < max_detections and time.monotonic() < deadline:
-            detection = self._pending.popleft()
-            point = self._projector.project(detection)
+    def add_frame(self, context: FrameContext, detections) -> None:
+        """Project pixel centres and merge nearby observations. Replace this to improve mapping."""
+        projector = FrameProjector(context, self.camera_offset_frd, self.ground_z)
+        for detection in detections:
+            point = projector.project(detection)
             if point is not None:
-                self.observe(point, detection.confidence, self._projector.context.stamp)
-            processed += 1
-        return processed
-
-    def discard_pending(self) -> None:
-        """Drop unfinished fusion during shutdown without altering saved estimates."""
-        self._pending.clear()
-        self._projector = None
+                self.observe(point, detection.confidence, context.stamp)
 
     def observe(self, point, confidence: float, stamp: float) -> None:
         """Merge a valid observation into a nearby estimate, or create a new mine ID."""
@@ -154,6 +130,7 @@ class MineMap:
             or not math.isfinite(stamp)
         ):
             return
+        # TODO: use uncertainty and track confirmation instead of a fixed merge radius.
         distances = [np.linalg.norm(point[:2] - np.array(m.position[:2])) for m in self.mines]
         if distances and min(distances) <= self.association_radius:
             mine = self.mines[int(np.argmin(distances))]
@@ -170,16 +147,8 @@ class MineMap:
             )
 
     def save(self, path: Path, metadata: dict) -> None:
-        """Atomic snapshot; callers log I/O failures without stopping flight."""
+        """Write the current local-NED map and survey metadata as JSON."""
         payload = {**metadata, "frame": "local_ned", "mines": [asdict(m) for m in self.mines]}
+        path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = None
-        try:
-            with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
-                temporary = stream.name
-                json.dump(payload, stream, indent=2, allow_nan=False)
-                stream.write("\n")
-            os.replace(temporary, path)
-        finally:
-            if temporary is not None and os.path.exists(temporary):
-                os.unlink(temporary)
+        path.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n")

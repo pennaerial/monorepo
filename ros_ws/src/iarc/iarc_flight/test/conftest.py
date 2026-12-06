@@ -6,7 +6,7 @@ from iarc_flight.perception import PerceptionStatus, PlaceholderDetector
 
 
 class FakePerception:
-    def __init__(self, node, vehicle, config, mine_map):
+    def __init__(self, node, vehicle, config, mine_map, detector=None):
         self.mine_map = mine_map
         self.clock_time = None
         self.frames_received = self.frames_processed = 0
