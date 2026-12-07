@@ -38,6 +38,7 @@ jobs:
               - 'ci/**'
               - '.github/workflows/mergebuild.yml'
               - 'dev_env.sh'
+              - 'pyproject.toml'
             ros_ws:
               - 'ros_ws/**'
             docs:
