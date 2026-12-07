@@ -14,6 +14,9 @@ circle:
     controller: {type: mpc}
 ```
 
+Tracking and stopping publish the controller's position, velocity, acceleration
+and yaw directly to PX4.
+
 When the trajectory is done it logs the position error and controller step time.
 
 ## Stopping
@@ -154,7 +157,9 @@ calibration, select the nearest timestamped position and attitude within
 `pose_max_gap`, run a detector, and add the results to the map. The default
 `SimMineDetector` recognizes dark green simulation objects using colour/contrast;
 it is not a real-world mine recognizer. Detection is synchronous in the update
-loop: keep it lightweight. A heavy or blocking model needs asynchronous execution.
+loop: keep it lightweight. Search checks health and publishes flight control before
+processing an image, so detection and mapping do not delay that command. A heavy
+or blocking model needs asynchronous execution.
 TODOs identify detector replacement and exposure-time pose interpolation.
 
 `minemap.py` is deliberately a **placeholder**: project pixel centres through a
@@ -174,11 +179,17 @@ clock. Approximate pose matching can produce mapping errors during motion.
 
 `planning.py` still defines the simulation field and camera footprint. Adapt
 those assumptions for a different camera, field or hardware. The nominal survey
-has eight lane targets and ends at the final lane endpoint. Search configures the
+has four lanes and ends at the final lane endpoint. Like `iarc_boustrophedon_minsnap`,
+it uses evenly spaced waypoints along each lane (at most 5 m apart, 79 total by default),
+turns yaw toward the next lane, and uses `move` limits for
+cross-lane transitions and `scan` limits along lanes. Search configures the
 route and starts its asynchronous minimum-snap solve in `on_enter()`, using the
-measured entry position. The trajectory passes through the entire route, with no forced stops at
+measured entry position. `planning_timeout` counts monotonic wall time from solver
+submission, including camera and clock startup waits. The trajectory passes through the entire route, with no forced stops at
 intermediate waypoints. Search checks position and speed only at the final survey
 waypoint before completing. The route is fixed for the duration of the search.
+`time_optimal: true` (the default) selects durations using the configured scan
+speed and acceleration limits. If false, the planner must supply `T` for each waypoint.
 
 On exit the map is saved to `/tmp/iarc/<vehicle_name>/mine_map.json` (override
 with `output_path`). JSON includes detector/frame counts, completion/reason, planned waypoint count,

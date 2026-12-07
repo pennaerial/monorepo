@@ -85,3 +85,20 @@ def test_prepare_starts_one_solve_without_publishing_or_advancing(context):
     assert follower.planning is not None
     follower.on_update(0.1)
     executor.submit.assert_called_once()
+
+
+def test_mpc_publishes_full_predicted_setpoint(context):
+    from iarc_flight.controllers.mpc import MPCConfig
+
+    _, node, vehicle = context
+    follower = TrajectoryFollower()
+    follower.initialize(node, vehicle, TrackParams(trajectory=config(), controller=MPCConfig()))
+    follower.prepare()
+    follower.planning[0].set_result(tracking.timed_build(config(), np.array([1, 2, -3]), 0))
+    follower.on_update(0.1)
+    follower.on_update(1.0)
+    position, velocity, acceleration, _ = vehicle.publish_trajectory_setpoint.call_args.args
+    np.testing.assert_allclose(position, follower.controller.x.value[:3, 1])
+    np.testing.assert_allclose(velocity, follower.controller.x.value[3:, 1])
+    assert acceleration[0] > 0
+    np.testing.assert_allclose(acceleration, follower.controller.u.value[:, 0])

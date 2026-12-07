@@ -1,5 +1,6 @@
 """Single-drone IARC supervisor: survey policy -> minimum snap -> controller."""
 
+import time
 from pathlib import Path
 from typing import Literal
 
@@ -27,7 +28,10 @@ class SearchParams(ParamsBase, PerceptionConfig):
 
     altitude: PositiveFloat = 4.0
     scan_speed: PositiveFloat = 3.0
+    move_speed: PositiveFloat = 5.0
+    move_acceleration: PositiveFloat = 3.0
     scan_acceleration: PositiveFloat = 1.0
+    time_optimal: bool = True  # False requires a duration T on each planner waypoint.
     controller: ControllerConfig = FeedforwardConfig()
     stop_on: list[Literal["service", "rtk_loss"]] = Field(default_factory=list)
     gps_topic: str | None = None
@@ -107,16 +111,19 @@ class SearchMode(Mode[UAV, SearchParams]):
         self.waypoints = route
         if self.waypoints:
             config = MinSnapConfig(
-                keyframes=[k.model_copy(update={"mode": "scan"}) for k in self.waypoints],
-                time_optimal=True,
-                v_max={"scan": self.params.scan_speed},
-                a_max={"scan": self.params.scan_acceleration},
+                keyframes=[k.model_copy(update={"mode": k.mode or "scan"}) for k in self.waypoints],
+                time_optimal=self.params.time_optimal,
+                v_max={"scan": self.params.scan_speed, "move": self.params.move_speed},
+                a_max={
+                    "scan": self.params.scan_acceleration,
+                    "move": self.params.move_acceleration,
+                },
             )
             self.follower.params = self.follower.params.model_copy(update={"trajectory": config})
             self.follower.prepare()
             self.log(f"Planning one survey trajectory through {len(config.keyframes)} waypoints")
         self._status, self._reason = "continue", "search active"
-        self._elapsed = self._settling = self._planning_elapsed = 0.0
+        self._elapsed = self._settling = 0.0
         self._last_flight_time = None
         self._running = True
         self.clock_time = None
@@ -151,7 +158,7 @@ class SearchMode(Mode[UAV, SearchParams]):
         self.stop_planner.engage()
 
     def on_update(self, time_delta: float) -> None:
-        """Prioritize braking, process imagery, and track the single survey trajectory."""
+        """Publish control first, then process and validate perception in one place."""
         dt = max(0.0, time_delta)
         pos = self.vehicle.local_position
         if pos is None:
@@ -164,28 +171,23 @@ class SearchMode(Mode[UAV, SearchParams]):
             self._publish_stop(state)
             return
 
-        # Keep the stop planner reference updated.
-        self.stop_planner.step(state)
-
-        # Read perception health before advancing the survey.
-        self.perception.update()
-        health = self.perception.status
-        self._elapsed += dt
-        if health.state in ("stale", "failed"):
-            self._fail(f"Perception unavailable: {health.reason}")
+        # Count all wall time since submission, including camera/clock startup waits.
+        if (
+            self.follower.trajectory is None
+            and self.follower.planning is not None
+            and time.perf_counter() - self.follower.plan_start > self.params.planning_timeout
+        ):
+            self._fail("Minimum-snap planning timed out")
             return
 
-        # DDS adjusts PX4 message timestamps to its agent's epoch; use Gazebo's
-        # bridged clock directly. Camera deadlines remain wall-time.
+        self.stop_planner.step(state)
+        self._elapsed += dt
+
+        # DDS adjusts PX4 timestamps; trajectory progress uses Gazebo time directly.
+        # Camera and planning deadlines remain wall-time.
+        clock_ready = not self.params.use_sim_clock or self.clock_time is not None
         flight_dt = dt
-        if self.params.use_sim_clock:
-            if self.clock_time is None:
-                self._publish_stop(state)
-                if self._elapsed > self.params.camera_timeout:
-                    self._fail(
-                        "No simulation clock received; use_sim_clock=false is required on hardware"
-                    )
-                return
+        if self.params.use_sim_clock and clock_ready:
             flight_dt = (
                 0.0
                 if self._last_flight_time is None
@@ -193,42 +195,50 @@ class SearchMode(Mode[UAV, SearchParams]):
             )
             self._last_flight_time = self.clock_time
 
-        if health.state != "ready":
-            self._publish_stop(state)
-            if self._elapsed > self.params.camera_timeout:
-                self._fail(f"Perception startup timed out: {health.reason}")
-            return
+        # This cheap readiness gate keeps tracking behind sensor/clock readiness.
+        # Image processing happens only after the flight command is published.
+        health = self.perception.status
         try:
-            if not self.waypoints:
-                self._status, self._reason = "complete", "survey complete"
+            if not clock_ready or health.state != "ready":
                 self._publish_stop(state)
-                return
-            self.follower.on_update(flight_dt)
-            if self.follower.trajectory is None:
-                self._planning_elapsed += dt
-                if self._planning_elapsed > self.params.planning_timeout:
-                    self._fail("Minimum-snap planning timed out")
-                    return
-            if self.follower.check_status() == "complete":
-                # Trajectory can finish but drone can still be behind so we need to continue
-                endpoint = self.waypoints[-1]
-                target = np.array([endpoint.x, endpoint.y, endpoint.z])
-                if (
-                    np.linalg.norm(state[:3] - target) < self.params.position_tolerance
-                    and np.linalg.norm(state[3:]) < self.params.speed_tolerance
-                ):
-                    self._status, self._reason = "complete", "survey complete"
-                    self.log(self._reason)
-                else:
-                    self._settling += flight_dt
-                    if self._settling > self.params.settle_timeout:
-                        self._fail(
-                            "Aircraft did not settle at the survey endpoint "
-                            f"(error={np.linalg.norm(state[:3] - target):.2f} m, "
-                            f"speed={np.linalg.norm(state[3:]):.2f} m/s)"
-                        )
+            else:
+                self.follower.on_update(flight_dt)
+                if self.follower.check_status() == "complete":
+                    # Keep tracking the resting endpoint while the aircraft catches up.
+                    endpoint = self.waypoints[-1]
+                    target = np.array([endpoint.x, endpoint.y, endpoint.z])
+                    if (
+                        np.linalg.norm(state[:3] - target) < self.params.position_tolerance
+                        and np.linalg.norm(state[3:]) < self.params.speed_tolerance
+                    ):
+                        self._status, self._reason = "complete", "survey complete"
+                        self.log(self._reason)
+                    else:
+                        self._settling += flight_dt
+                        if self._settling > self.params.settle_timeout:
+                            self._fail(
+                                "Aircraft did not settle at the survey endpoint "
+                                f"(error={np.linalg.norm(state[:3] - target):.2f} m, "
+                                f"speed={np.linalg.norm(state[3:]):.2f} m/s)"
+                            )
         except Exception as exc:
             self._fail(f"Trajectory execution failed: {exc}")
+        if self._status != "continue":
+            return
+
+        # One processing/check block for startup and active tracking. Preserve
+        # already-failed health instead of processing another frame to clear it.
+        if health.state in ("waiting", "ready"):
+            self.perception.update()
+            health = self.perception.status
+        if health.state in ("stale", "failed"):
+            self._fail(f"Perception unavailable: {health.reason}")
+        elif not clock_ready and self._elapsed > self.params.camera_timeout:
+            self._fail(
+                "No simulation clock received; use_sim_clock=false is required on hardware"
+            )
+        elif health.state != "ready" and self._elapsed > self.params.camera_timeout:
+            self._fail(f"Perception startup timed out: {health.reason}")
 
     def check_status(self) -> str:
         """Expose mission status, giving RTK/service stop triggers priority."""

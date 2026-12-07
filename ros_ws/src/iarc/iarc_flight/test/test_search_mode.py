@@ -17,9 +17,13 @@ class FakeFollower:
         self.trajectory = None
         self.config = None
         self.complete = False
+        self.planning = None
+        self.plan_start = 0.0
 
     def prepare(self):
         self.prepared_config = self.params.trajectory
+        self.planning = object()
+        self.plan_start = search_mode.time.perf_counter()
 
     def on_update(self, dt):
         self.config = self.params.trajectory
@@ -73,7 +77,7 @@ def test_camera_startup_waits_without_starting_tracking(mode):
 
 def test_full_route_is_prepared_on_entry_before_camera_is_ready(mode, monkeypatch):
     config = mode.follower.prepared_config
-    assert len(config.keyframes) == 8
+    assert len(config.keyframes) == 79
     assert config.time_optimal
     assert mode.follower.trajectory is None
     monkeypatch.setattr(search_mode, "plan_path", Mock(side_effect=AssertionError("Replanned")))
@@ -89,7 +93,7 @@ def test_all_waypoints_are_configured_once_without_stopping_between_them(mode):
     mode.vehicle.local_position.vx = 1  # No pre-leg speed gate.
     mode.on_update(0.1)
     config = mode.follower.config
-    assert len(config.keyframes) == 8
+    assert len(config.keyframes) == 79
     assert config.keyframes == mode.waypoints
     assert config.keyframes[-1].x == 7
     assert config.keyframes[-1].y > 0  # Final lane endpoint, not the takeoff position.
@@ -130,7 +134,7 @@ def test_full_search_stops_at_last_waypoint_and_exports_map(mode):
     mode.on_exit()
     data = json.loads(open(mode.params.output_path).read())
     assert data["search_complete"] is True
-    assert data["planned_waypoints"] == 8
+    assert data["planned_waypoints"] == 79
     assert data["mines"] == [] and data["detection_available"] is False
     assert data["detector"] == "placeholder"
     assert not mode.perception.running
@@ -192,12 +196,28 @@ def test_planner_exception_becomes_stop_transition(mode):
     assert "planner failed" in mode._reason
 
 
-def test_planning_timeout(mode):
-    feed_camera(mode)
-    mode.follower.on_update = Mock()  # Trajectory remains None while planning.
-    mode.on_update(31)
+@pytest.mark.parametrize("camera_ready", [False, True])
+def test_planning_timeout_uses_submission_wall_time(mode, monkeypatch, camera_ready):
+    if camera_ready:
+        feed_camera(mode)
+    mode.follower.on_update = Mock()
+    monkeypatch.setattr(search_mode.time, "perf_counter", lambda: mode.follower.plan_start + 31)
+    mode.on_update(0.1)  # Even a short update must include the startup wait.
     assert mode.check_status() == "stop"
     assert "timed out" in mode._reason
+    mode.follower.on_update.assert_not_called()
+
+
+def test_planning_timeout_does_not_count_loop_delta_or_expire_active_tracking(mode, monkeypatch):
+    feed_camera(mode)
+    mode.follower.on_update = Mock()
+    monkeypatch.setattr(search_mode.time, "perf_counter", lambda: mode.follower.plan_start + 2)
+    mode.on_update(31)  # Only two seconds have actually passed since submission.
+    assert mode.check_status() == "continue"
+    mode.follower.trajectory = object()
+    monkeypatch.setattr(search_mode.time, "perf_counter", lambda: mode.follower.plan_start + 60)
+    mode.on_update(0.1)
+    assert mode.check_status() == "continue"
 
 
 def test_export_failure_does_not_escape_mode_exit(mode):
@@ -288,3 +308,49 @@ def test_search_owns_clock_subscription_and_cleans_it_up(mode):
     subscription = mode.clock_sub
     mode.on_exit()
     mode.node.destroy_subscription.assert_called_with(subscription)
+
+
+def test_search_uses_time_optimal_parameter(mode, monkeypatch):
+    mode.on_exit()
+    mode.params.time_optimal = False
+    monkeypatch.setattr(
+        search_mode, "plan_path", lambda *args: [Keyframe(x=5, y=0, z=-3, yaw=0, T=4)]
+    )
+    mode.on_enter()
+    config = mode.follower.prepared_config
+    assert config.time_optimal is False
+    assert config.keyframes[0].T == 4
+
+
+def test_flight_command_precedes_frame_processing_and_new_failure_brakes(mode):
+    feed_camera(mode)
+    events = []
+    mode.follower.on_update = Mock(side_effect=lambda dt: events.append("control"))
+
+    def failed_frame():
+        events.append("perception")
+        mode.perception.status = PerceptionStatus("failed", "Detector failed")
+
+    mode.perception.update = failed_frame
+    mode.on_update(0.1)
+    assert events == ["control", "perception"]
+    assert mode.check_status() == "stop"
+    assert mode.stop_planner.engaged
+
+
+@pytest.mark.parametrize("initial_state", ["waiting", "ready"])
+def test_perception_updates_once_per_tick_during_startup_and_tracking(mode, initial_state):
+    mode.perception.status = PerceptionStatus(initial_state, "Initial camera state")
+    mode.perception.update = Mock(side_effect=lambda: feed_camera(mode))
+    mode.follower.on_update = Mock()
+
+    mode.on_update(0.1)
+    mode.perception.update.assert_called_once_with()
+    assert mode.follower.on_update.call_count == (1 if initial_state == "ready" else 0)
+    assert mode.check_status() == "continue"
+
+    mode.perception.update.reset_mock()
+    mode.follower.on_update.reset_mock()
+    mode.on_update(0.1)
+    mode.perception.update.assert_called_once_with()
+    mode.follower.on_update.assert_called_once_with(0.1)

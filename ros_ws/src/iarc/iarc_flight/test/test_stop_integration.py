@@ -321,7 +321,8 @@ def test_search_slow_solve_holds_time_then_timeout_discards_late_result(mission,
         assert mode.follower.trajectory is None
         assert mode.follower.planning[0] is pending
         np.testing.assert_allclose(vehicle.publish_trajectory_setpoint.call_args.args[1], 0)
-        mode.on_update(mode.params.planning_timeout)
+        mode.follower.plan_start -= mode.params.planning_timeout + 1
+        mode.on_update(0.1)
         assert mode.check_status() == "stop"
         assert "planning timed out" in mode._reason
         assert mode.stop_planner.engaged

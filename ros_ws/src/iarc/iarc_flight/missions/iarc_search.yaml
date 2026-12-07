@@ -11,6 +11,7 @@ modes:
       altitude: 4.0
       scan_speed: 3.0
       scan_acceleration: 1.0
+      time_optimal: true
       use_sim_clock: true
       px4_dds_time_sync: false
       controller:

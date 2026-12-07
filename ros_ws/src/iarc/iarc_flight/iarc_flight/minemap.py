@@ -114,7 +114,8 @@ class MineMap:
         ):
             return
         # TODO: use uncertainty and track confirmation instead of a fixed merge radius.
-        distances = [np.linalg.norm(point[:2] - np.array(m.position[:2])) for m in self.mines]
+        x, y = point[:2].tolist()
+        distances = [math.hypot(x - m.position[0], y - m.position[1]) for m in self.mines]
         if distances and min(distances) <= self.association_radius:
             mine = self.mines[int(np.argmin(distances))]
             n = mine.observations
