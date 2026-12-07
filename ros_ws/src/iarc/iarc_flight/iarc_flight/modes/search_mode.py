@@ -234,9 +234,7 @@ class SearchMode(Mode[UAV, SearchParams]):
         if health.state in ("stale", "failed"):
             self._fail(f"Perception unavailable: {health.reason}")
         elif not clock_ready and self._elapsed > self.params.camera_timeout:
-            self._fail(
-                "No simulation clock received; use_sim_clock=false is required on hardware"
-            )
+            self._fail("No simulation clock received; use_sim_clock=false is required on hardware")
         elif health.state != "ready" and self._elapsed > self.params.camera_timeout:
             self._fail(f"Perception startup timed out: {health.reason}")
 

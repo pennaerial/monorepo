@@ -108,7 +108,9 @@ class IARCWorldNode(WorldNode):
         self.config = MinefieldConfig.model_validate(self.sim_params.world.config)
         if self.config.seed is None:
             self.config.seed = random.SystemRandom().getrandbits(32)
-        self.get_logger().debug(f"Minefield: {self.config.num_mines} mines, seed={self.config.seed}")
+        self.get_logger().debug(
+            f"Minefield: {self.config.num_mines} mines, seed={self.config.seed}"
+        )
         self.generated = False
 
     def generate_world(self) -> bool:
