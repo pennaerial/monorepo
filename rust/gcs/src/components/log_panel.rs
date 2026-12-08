@@ -1,7 +1,11 @@
+use crate::hooks::{use_subscription, UseSubscription};
+use crate::ros::NodeHandle;
 use chrono::{DateTime, Local};
+use dioxus::html::geometry::PixelsVector2D;
 use dioxus::prelude::*;
 use ros_interfaces::rcl_interfaces::msg::Log;
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 /// how many logs a panel can hold before it starts dropping
 const MAX_LOG_MESSAGES_DISPLAY: usize = 10_000;
@@ -88,16 +92,48 @@ impl LogHistory {
 
 #[component]
 pub fn LogPanel() -> Element {
-    let logs = use_context::<SyncSignal<LogHistory>>();
-
-    let mut scroll_top = use_signal(|| 0_usize);
-    let mut viewport_height = use_signal(|| 0_usize);
-
-    let scroll_top_px = scroll_top();
-    let viewport_height_px = viewport_height();
-
     const ROW_HEIGHT_PX: usize = 20;
     const OVERSCAN_ROWS: usize = 10;
+    const BOTTOM_TOLERANCE_PX: f64 = 1.0;
+
+    let logs = use_context::<SyncSignal<LogHistory>>();
+
+    let mut scroll_container = use_signal(|| None::<Rc<MountedData>>);
+    let mut scroll_top = use_signal(|| 0_usize);
+    let mut viewport_height = use_signal(|| 0_usize);
+    let mut follow_latest = use_signal(|| true);
+
+    let bottom_scroll_top = use_memo(move || {
+        let content_height = logs.read().logs_ref().len() * ROW_HEIGHT_PX;
+        content_height.saturating_sub(viewport_height())
+    });
+
+    use_effect(move || {
+        let bottom = bottom_scroll_top();
+        if !follow_latest() || bottom == 0 {
+            return;
+        }
+        let Some(container) = scroll_container() else {
+            return;
+        };
+        spawn(async move {
+            let _ = container
+                .scroll(
+                    PixelsVector2D::new(0.0, bottom as f64),
+                    ScrollBehavior::Instant,
+                )
+                .await;
+        });
+    });
+
+    let following = follow_latest();
+    let scroll_top_px = if following {
+        bottom_scroll_top()
+    } else {
+        scroll_top()
+    };
+    let viewport_height_px = viewport_height();
+    let overflow_anchor = if following { "none" } else { "auto" };
 
     let history = logs.read();
     let entries = history.logs_ref();
@@ -122,14 +158,28 @@ pub fn LogPanel() -> Element {
 
             div {
                 class: "min-h-0 flex-1 overflow-auto px-4",
+                style: "overflow-anchor: {overflow_anchor};",
+                onmounted: move |event| scroll_container.set(Some(event.data())),
                 onresize: move |event| {
                     if let Ok(size) = event.get_content_box_size() {
-                        viewport_height.set(size.height.ceil() as usize);
+                        viewport_height.set(size.height.round() as usize);
                     }
                 },
                 onscroll: move |event| {
-                    scroll_top.set(event.scroll_top().max(0.0).floor() as usize);
-                    viewport_height.set(event.client_height().max(0) as usize);
+                    let offset = event.scroll_top().max(0.0);
+                    let top = offset.floor() as usize;
+                    let height = event.client_height().max(0) as usize;
+                    let at_bottom = f64::from(event.scroll_height()) - height as f64 - offset
+                        <= BOTTOM_TOLERANCE_PX;
+
+                    // New rows can arrive before the scroll event from our last jump to the bottom.
+                    if at_bottom != *follow_latest.peek() && (at_bottom || top < *scroll_top.peek()) {
+                        follow_latest.set(at_bottom);
+                    }
+                    scroll_top.set(top);
+                    if height != *viewport_height.peek() {
+                        viewport_height.set(height);
+                    }
                 },
 
                 if len == 0 {
