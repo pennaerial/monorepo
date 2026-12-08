@@ -65,7 +65,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .parse()?;
 
     let mut agent = AgentServer::start(namespace_id, "0.0.0.0", port).await?;
-    if let Some(config) = agent::server::ArchiveDeployment::from_env()? {
+    if let Some(config) = agent::server::ArchiveDeploymentConfig::from_env()? {
         agent.enable_archive_deployment(config)?;
     }
     let shutdown = tokio::select! {

@@ -1,5 +1,5 @@
 use crate::ros::server_types::{CallId, Channel, ChannelId, ServerMessage, Service, ServiceId};
-use crate::ros::subscription::{DeliveryError, SubscriptionTask};
+use crate::ros::subscription::DeliveryError;
 use crate::ros::SubscriptionSink;
 use crate::ros::{
     foxglove_client::FoxgloveClientError, node_command::NodeCommand, FoxgloveClient,
@@ -418,7 +418,7 @@ impl NodeHandle {
             })
             .await?;
 
-        let task = SubscriptionTask::spawn(async move {
+        let task = tokio::spawn(async move {
             while let Some(message) = receiver.recv().await {
                 callback(message);
             }
@@ -470,23 +470,9 @@ impl NodeHandle {
             reply,
         });
         // On timeout the reply receiver is dropped, the node drops the pending call later
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            tokio::time::timeout(timeout, call)
-                .await
-                .map_err(|_| NodeError::Timeout)?
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            use futures_util::{select, FutureExt};
-            let call = call.fuse();
-            let timer = gloo_timers::future::TimeoutFuture::new(timeout.as_millis() as u32).fuse();
-            futures_util::pin_mut!(call, timer);
-            select! {
-                result = call => result,
-                _ = timer => Err(NodeError::Timeout),
-            }
-        }
+        tokio::time::timeout(timeout, call)
+            .await
+            .map_err(|_| NodeError::Timeout)?
     }
 
     /// Generic helper for sending node commands

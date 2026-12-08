@@ -5,17 +5,11 @@ use futures_util::{
     stream::{SplitSink, SplitStream},
     SinkExt, StreamExt,
 };
-use std::fmt;
-
-#[cfg(target_arch = "wasm32")]
-use gloo_net::websocket::{futures::WebSocket as Socket, Message, State};
 use serde_json::json;
-#[cfg(not(target_arch = "wasm32"))]
-use tokio::net::TcpStream;
-use tokio::sync::broadcast;
-#[cfg(not(target_arch = "wasm32"))]
+use std::fmt;
+use tokio::{net::TcpStream, sync::broadcast, task::JoinHandle};
 use tokio_tungstenite::{
-    connect_async,
+    connect_async, tungstenite,
     tungstenite::{client::IntoClientRequest, http::HeaderValue, Message},
     MaybeTlsStream, WebSocketStream,
 };
@@ -23,7 +17,6 @@ use tokio_tungstenite::{
 pub type ServerMessageBroadcaster = broadcast::Sender<ServerMessage>;
 pub type ServerMessageReceiver = broadcast::Receiver<ServerMessage>;
 
-#[cfg(not(target_arch = "wasm32"))]
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 type SocketReader = SplitStream<Socket>;
 type SocketWriter = SplitSink<Socket, Message>;
@@ -35,7 +28,7 @@ pub enum FoxgloveClientError {
     NotConnected,
     JsonError(serde_json::Error),
     BinError(ParseError),
-    WsError(String),
+    WsError(tungstenite::Error),
 }
 
 // These 'impl From's let '?' automatically convert errors to the FoxgloveClientError enum
@@ -45,10 +38,9 @@ impl From<serde_json::Error> for FoxgloveClientError {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-impl From<tokio_tungstenite::tungstenite::Error> for FoxgloveClientError {
-    fn from(error: tokio_tungstenite::tungstenite::Error) -> Self {
-        FoxgloveClientError::WsError(error.to_string())
+impl From<tungstenite::Error> for FoxgloveClientError {
+    fn from(error: tungstenite::Error) -> Self {
+        FoxgloveClientError::WsError(error)
     }
 }
 
@@ -74,7 +66,7 @@ impl fmt::Display for FoxgloveClientError {
 pub struct FoxgloveClient {
     connected: bool,
     socket_writer: Option<SocketWriter>,
-    reader_task: Option<futures_util::future::AbortHandle>,
+    reader_task: Option<JoinHandle<()>>,
     broadcaster: ServerMessageBroadcaster,
     next_subscription_id: SubscriptionId,
     next_call_id: CallId,
@@ -100,65 +92,31 @@ impl FoxgloveClient {
     }
 
     pub async fn connect(&mut self, url: &str) -> Result<(), FoxgloveClientError> {
-        #[cfg(not(target_arch = "wasm32"))]
-        let socket = {
-            let mut request = url.into_client_request()?;
-
-            request.headers_mut().insert(
-                "Sec-WebSocket-Protocol",
-                HeaderValue::from_static(FOXGLOVE_SUBPROTOCOL),
-            );
-
-            let (socket, response) = connect_async(request).await?;
-            let protocol = response
-                .headers()
-                .get("Sec-WebSocket-Protocol")
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or("None");
-
-            println!("Connection Success with subprotocol: {}", protocol);
-            socket
-        };
-        #[cfg(target_arch = "wasm32")]
-        let socket = {
-            let socket = Socket::open_with_protocol(url, FOXGLOVE_SUBPROTOCOL)
-                .map_err(|error| FoxgloveClientError::WsError(error.to_string()))?;
-            for _ in 0..200 {
-                if !matches!(socket.state(), State::Connecting) {
-                    break;
-                }
-                gloo_timers::future::TimeoutFuture::new(50).await;
-            }
-            if !matches!(socket.state(), State::Open) || socket.protocol() != FOXGLOVE_SUBPROTOCOL {
-                return Err(FoxgloveClientError::WsError(
-                    "Could not connect to the Foxglove server.".into(),
-                ));
-            }
-            socket
-        };
+        let mut request = url.into_client_request()?;
+        request.headers_mut().insert(
+            "Sec-WebSocket-Protocol",
+            HeaderValue::from_static(FOXGLOVE_SUBPROTOCOL),
+        );
+        let (socket, response) = connect_async(request).await?;
+        let protocol = response
+            .headers()
+            .get("Sec-WebSocket-Protocol")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("None");
+        println!("Connection Success with subprotocol: {}", protocol);
         let (socket_writer, socket_reader) = socket.split();
         self.socket_writer = Some(socket_writer);
 
         // start the message handling loop
         let broadcaster_clone = self.broadcaster.clone();
-        let (abort, registration) = futures_util::future::AbortHandle::new_pair();
-        let receive = futures_util::future::Abortable::new(
-            async move {
-                if let Err(err) =
-                    FoxgloveClient::on_message_loop(broadcaster_clone, socket_reader).await
-                {
-                    println!("Error occurred during on_message_loop: {err}");
-                }
-            },
-            registration,
-        );
-        #[cfg(not(target_arch = "wasm32"))]
-        tokio::spawn(receive);
-        #[cfg(target_arch = "wasm32")]
-        wasm_bindgen_futures::spawn_local(async move {
-            let _ = receive.await;
-        });
-        self.reader_task = Some(abort);
+        if let Some(task) = self.reader_task.take() {
+            task.abort();
+        }
+        self.reader_task = Some(tokio::spawn(async move {
+            if let Err(err) = Self::on_message_loop(broadcaster_clone, socket_reader).await {
+                println!("Error occurred during on_message_loop: {err}");
+            }
+        }));
         self.connected = true;
         Ok(())
     }
@@ -169,20 +127,14 @@ impl FoxgloveClient {
         mut socket_reader: SocketReader,
     ) -> Result<(), FoxgloveClientError> {
         while let Some(msg) = socket_reader.next().await {
-            let msg = msg.map_err(|error| FoxgloveClientError::WsError(error.to_string()))?;
+            let msg = msg?;
             let parsed = match msg {
                 Message::Text(text) => {
                     serde_json::from_str::<ServerMessage>(&text).map_err(FoxgloveClientError::from)
                 }
-                #[cfg(not(target_arch = "wasm32"))]
                 Message::Binary(bytes) => {
                     parse_binary_message(&bytes).map_err(FoxgloveClientError::from)
                 }
-                #[cfg(target_arch = "wasm32")]
-                Message::Bytes(bytes) => {
-                    parse_binary_message(&bytes.into()).map_err(FoxgloveClientError::from)
-                }
-                #[cfg(not(target_arch = "wasm32"))]
                 _ => continue,
             };
             match parsed {
@@ -231,11 +183,7 @@ impl FoxgloveClient {
         let call_id = self.next_call_id;
         self.next_call_id = self.next_call_id.wrapping_add(1);
         let frame = encode_service_call_request(service_id, call_id, encoding, payload);
-        #[cfg(not(target_arch = "wasm32"))]
-        let message = Message::Binary(frame.into());
-        #[cfg(target_arch = "wasm32")]
-        let message = Message::Bytes(frame);
-        self.send(message).await?;
+        self.send(Message::Binary(frame.into())).await?;
         Ok(call_id)
     }
 
@@ -245,7 +193,7 @@ impl FoxgloveClient {
             .ok_or(FoxgloveClientError::NotConnected)?
             .send(message)
             .await
-            .map_err(|error| FoxgloveClientError::WsError(error.to_string()))
+            .map_err(FoxgloveClientError::from)
     }
 
     pub fn get_receiver(&mut self) -> ServerMessageReceiver {

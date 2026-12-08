@@ -1,4 +1,4 @@
-use agent::server::{AgentServer, ArchiveDeployment};
+use agent::server::{AgentServer, ArchiveDeploymentConfig};
 use bytes::Bytes;
 use gcs::{deployment::upload_archive, ros::RosNode};
 use ros_interfaces::agent_msgs::msg::AgentState;
@@ -39,7 +39,7 @@ async fn sends_one_bundle_to_the_real_pi_installer() {
     assert!(bundle.len() > UploadArchive_Request::MAX_CHUNK_SIZE as usize);
 
     let installer = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ros_ws/scripts/deploy.sh");
-    let config = ArchiveDeployment::new(TOKEN.into(), root.clone(), installer).unwrap();
+    let config = ArchiveDeploymentConfig::new(TOKEN.into(), root.clone(), installer).unwrap();
     let mut server = AgentServer::start(12, "127.0.0.1", 0).await.unwrap();
     server.enable_archive_deployment(config).unwrap();
     let url = format!("ws://127.0.0.1:{}", server.port());

@@ -71,8 +71,8 @@ Run this on the Pi with an ARM64 bundle from the ARM Fallback workflow:
 ros_ws/scripts/deploy.sh --archive /path/to/ros2-build-abc123f.tar.gz
 ```
 
-This uses the same Pi-side installer as `push-deploy.sh` and selects the
-unpacked workspace under `~/pennair-deploy/current`.
+This is the installer entry point the Pi agent uses after a GCS upload.
+It selects the unpacked workspace under `~/pennair-deploy/current`.
 It leaves the archive on disk and the running service alone. Bootstrap using
 the current `ros_ws/scripts/hardware/bootstrap-pi.sh` so the service loads
 that workspace when it starts. Once the unit is configured, restart it to use
@@ -92,11 +92,10 @@ generated secret of at least 32 characters. The agent looks for
 Set `PENNAIR_AGENT_INSTALLER` and `PENNAIR_AGENT_ROOT` for custom paths. Use the
 same deploy root in the agent and the autonomy unit.
 
-In Mission Control, enter the Pi agent WebSocket URL, enter the token, and select
-the `.tar.gz` file (up to 256 MiB). **Upload and install** sends it to the agent,
-which runs the same installer as `deploy.sh --archive`. Restart autonomy when
-ready to load the selected release. For an HTTPS-hosted GCS, configure a trusted
-`wss://` endpoint in front of the agent.
+In the desktop GCS, open Mission Control, enter the Pi agent WebSocket URL and
+token, and select the `.tar.gz` file (up to 256 MiB). **Upload and install** sends
+it to the agent, which runs the same installer as `deploy.sh --archive`. Restart
+autonomy when ready to load the selected release.
 
 ## 4. Check the mesh
 

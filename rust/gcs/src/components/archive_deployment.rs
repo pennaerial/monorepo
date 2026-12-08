@@ -1,14 +1,16 @@
 use super::Button;
 use dioxus::{html::FileData, prelude::*};
 use gcs::{deployment::upload_archive, ros::RosNode};
+use tokio::io::AsyncReadExt;
 
+/// Mission Control form for choosing a Pi and uploading a prebuilt archive.
 #[component]
 pub fn ArchiveDeployment() -> Element {
-    let mut url = use_signal(String::new);
-    let mut token = use_signal(String::new);
-    let mut archive = use_signal(|| None::<FileData>);
-    let mut status = use_signal(String::new);
-    let mut busy = use_signal(|| false);
+    let mut agent_url = use_signal(String::new);
+    let mut deployment_token = use_signal(String::new);
+    let mut selected_archive = use_signal(|| None::<FileData>);
+    let mut deployment_status = use_signal(String::new);
+    let mut deployment_in_progress = use_signal(|| false);
 
     rsx! {
         section { class: "rounded-lg border border-slate-200 bg-whitebg p-4",
@@ -18,113 +20,103 @@ pub fn ArchiveDeployment() -> Element {
                     r#type: "url",
                     aria_label: "Pi agent WebSocket URL",
                     placeholder: "ws://air-04.local:8766",
-                    disabled: busy(),
-                    value: "{url}",
-                    oninput: move |event| url.set(event.value()),
+                    disabled: deployment_in_progress(),
+                    value: "{agent_url}",
+                    oninput: move |event| agent_url.set(event.value()),
                 }
                 input {
                     r#type: "password",
                     aria_label: "Pi deployment token",
                     placeholder: "Deployment token",
-                    disabled: busy(),
-                    value: "{token}",
-                    oninput: move |event| token.set(event.value()),
+                    disabled: deployment_in_progress(),
+                    value: "{deployment_token}",
+                    oninput: move |event| deployment_token.set(event.value()),
                 }
                 input {
                     r#type: "file",
                     aria_label: "Deployment tarball",
                     accept: ".tar.gz",
-                    disabled: busy(),
-                    onchange: move |event| archive.set(event.files().into_iter().next()),
+                    disabled: deployment_in_progress(),
+                    onchange: move |event| selected_archive.set(event.files().into_iter().next()),
                 }
                 Button {
                     label: "Upload and install",
-                    disabled: busy() || archive.read().is_none() || url.read().trim().is_empty(),
+                    disabled: deployment_in_progress() || selected_archive.read().is_none() || agent_url.read().trim().is_empty(),
                     onclick: move |_| {
-                        let Some(file) = archive.read().clone() else { return };
-                        if busy() { return; }
-                        let target = url.read().trim().to_owned();
-                        let secret = token.read().clone();
-                        busy.set(true);
-                        status.set("Connecting to the Pi agent".into());
+                        let Some(archive_file) = selected_archive.read().clone() else { return };
+                        if deployment_in_progress() { return; }
+                        let target_url = agent_url.read().trim().to_owned();
+                        let token = deployment_token.read().clone();
+                        deployment_in_progress.set(true);
+                        deployment_status.set("Connecting to the Pi agent".into());
                         spawn(async move {
-                            let result = send_file(&target, &secret, file, |message| status.set(message)).await;
-                            status.set(match result {
+                            let upload_result = upload_selected_archive(&target_url, &token, archive_file, |message| deployment_status.set(message)).await;
+                            deployment_status.set(match upload_result {
                                 Ok(()) => "Bundle installed. It will load on the next autonomy restart.".into(),
                                 Err(error) => format!("Deployment failed: {error}"),
                             });
-                            busy.set(false);
+                            deployment_in_progress.set(false);
                         });
                     },
                 }
             }
-            p { role: "status", class: "mt-3 break-words text-sm text-slate-600", "{status}" }
+            p { role: "status", class: "mt-3 break-words text-sm text-slate-600", "{deployment_status}" }
         }
     }
 }
 
-async fn send_file(
-    target: &str,
-    secret: &str,
-    file: FileData,
-    mut status: impl FnMut(String),
+/// Reads the selected file in chunks and opens a connection for this upload.
+/// Reports progress and closes the upload connection when the request finishes.
+async fn upload_selected_archive(
+    agent_url: &str,
+    deployment_token: &str,
+    selected_archive: FileData,
+    mut report_status: impl FnMut(String),
 ) -> Result<(), String> {
-    let name = file.name();
-    let size = file.size();
-    #[cfg(not(target_arch = "wasm32"))]
-    let read = {
-        use tokio::io::AsyncReadExt;
-        let mut file = tokio::fs::File::open(file.path())
+    let filename = selected_archive.name();
+    let archive_size_bytes = selected_archive.size();
+    // The desktop file picker gives us a path, so read from the open file in order.
+    let mut file = tokio::fs::File::open(selected_archive.path())
+        .await
+        .map_err(|error| format!("Read bundle: {error}"))?;
+    let read_chunk = async move |range: std::ops::Range<u64>| {
+        let mut bytes = vec![0; (range.end - range.start) as usize];
+        file.read_exact(&mut bytes)
             .await
             .map_err(|error| format!("Read bundle: {error}"))?;
-        async move |range: std::ops::Range<u64>| {
-            let mut bytes = vec![0; (range.end - range.start) as usize];
-            file.read_exact(&mut bytes)
-                .await
-                .map_err(|error| format!("Read bundle: {error}"))?;
-            Ok(bytes.into())
-        }
-    };
-    #[cfg(target_arch = "wasm32")]
-    let read = {
-        use wasm_bindgen::JsCast;
-        use wasm_bindgen_futures::JsFuture;
-        let blob = file
-            .inner()
-            .downcast_ref::<web_sys::File>()
-            .ok_or("Select a local .tar.gz file.")?
-            .unchecked_ref::<web_sys::Blob>()
-            .clone();
-        async move |range: std::ops::Range<u64>| {
-            let chunk = blob
-                .slice_with_f64_and_f64(range.start as f64, range.end as f64)
-                .map_err(|_| "Cannot open part of the selected bundle.")?;
-            let array = JsFuture::from(chunk.array_buffer())
-                .await
-                .map_err(|_| "Cannot read the selected bundle.")?;
-            Ok(js_sys::Uint8Array::new(&array).to_vec().into())
-        }
+        Ok(bytes.into())
     };
 
     // Keep the mission bridge connection intact while talking to the Pi agent.
-    let (node, mut driver) = RosNode::new(16);
-    let driver_task = spawn(async move {
-        let _ = driver.spin().await;
+    let (agent_node, mut agent_connection) = RosNode::new(16);
+    let connection_task = spawn(async move {
+        let _ = agent_connection.spin().await;
     });
-    let result = async {
-        node.connect(target)
+    let upload_result = async {
+        agent_node
+            .connect(agent_url)
             .await
             .map_err(|error| error.to_string())?;
-        upload_archive(&node, secret, &name, size, read, |sent| {
-            if sent == size {
-                status("Waiting for the Pi to validate and install the bundle".into());
-            } else {
-                status(format!("Uploading bundle ({}%)", sent * 100 / size));
-            }
-        })
+        upload_archive(
+            &agent_node,
+            deployment_token,
+            &filename,
+            archive_size_bytes,
+            read_chunk,
+            |bytes_uploaded| {
+                if bytes_uploaded == archive_size_bytes {
+                    report_status("Waiting for the Pi to validate and install the bundle".into());
+                } else {
+                    report_status(format!(
+                        "Uploading bundle ({}%)",
+                        bytes_uploaded * 100 / archive_size_bytes
+                    ));
+                }
+            },
+        )
         .await
     }
     .await;
-    driver_task.cancel();
-    result
+    connection_task.cancel();
+    upload_result
 }

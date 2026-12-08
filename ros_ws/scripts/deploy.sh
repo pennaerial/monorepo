@@ -20,7 +20,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/hardware/deploy-lib.sh"
 
 check_deps() {
-    deploy_require_cmds curl jq python3
+    deploy_require_cmds curl jq tar python3
 }
 
 run_root() {
@@ -102,7 +102,7 @@ get_release_json_by_sha() {
 
 install_release_from_json() {
     local release_json="$1"
-    local release_tag asset_name download_url
+    local release_tag asset_name download_url release_dir stage_dir tarball_path
 
     release_tag="$(printf '%s' "$release_json" | deploy_release_name_from_json)"
     asset_name="$(printf '%s' "$release_json" | deploy_release_asset_name_from_json)"
@@ -113,27 +113,30 @@ install_release_from_json() {
     fi
 
     deploy_init_paths
-    download_and_install "$download_url" "$asset_name" "$release_tag"
+    deploy_prepare_root
+
+    release_dir="$(deploy_release_dir_for_name "$release_tag")"
+    stage_dir="$(mktemp -d "${RELEASES_DIR}/.staging.${release_tag}.XXXXXX")"
+    tarball_path="$stage_dir/$asset_name"
+
+    deploy_info "Deploying $release_tag into $release_dir"
+    deploy_info "Downloading $asset_name"
+    curl -fL "$download_url" -o "$tarball_path"
+
+    deploy_info "Extracting artifact"
+    tar -xzf "$tarball_path" -C "$stage_dir"
+    rm -f "$tarball_path"
+
+    rm -rf "$release_dir"
+    mv "$stage_dir" "$release_dir"
+    deploy_update_release_links "$release_dir"
+
+    if [[ -f "$SCRIPT_DIR/hardware/runtime_fleet.sh" ]]; then
+        deploy_install_runtime_helper "$SCRIPT_DIR/hardware/runtime_fleet.sh"
+    fi
+
     deploy_ensure_uav_python_runtime run_root
-    restart_autonomy
-    deploy_info "Deployment complete"
-    deploy_status_lines
-    printf '\n'
-    deploy_info "Next steps:"
-    printf '  %s/bin/runtime_fleet\n' "$DEPLOY_ROOT"
-    printf '  sudo systemctl restart pennair-autonomy.service\n'
-}
 
-download_and_install() (
-    local download_dir
-    download_dir="$(mktemp -d)"
-    trap 'rm -rf -- "$download_dir"' EXIT
-    deploy_info "Downloading $2"
-    curl -fL "$1" -o "$download_dir/release.tar.gz"
-    deploy_install_archive "$download_dir/release.tar.gz" "$3" "$SCRIPT_DIR/hardware/runtime_fleet.sh"
-)
-
-restart_autonomy() {
     if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files pennair-autonomy.service >/dev/null 2>&1; then
         if command -v sudo >/dev/null 2>&1; then
             if sudo -n systemctl restart pennair-autonomy.service >/dev/null 2>&1; then
@@ -147,6 +150,13 @@ restart_autonomy() {
     else
         deploy_warn "Release installed, but pennair-autonomy.service is not installed yet"
     fi
+
+    deploy_info "Deployment complete"
+    deploy_status_lines
+    printf '\n'
+    deploy_info "Next steps:"
+    printf '  %s/bin/runtime_fleet\n' "$DEPLOY_ROOT"
+    printf '  sudo systemctl restart pennair-autonomy.service\n'
 }
 
 main() {
@@ -165,9 +175,9 @@ main() {
             if [[ $# -ne 2 || "$2" != *.tar.gz ]]; then
                 deploy_error "Usage: $0 --archive PATH.tar.gz"
             fi
-            local name="${2##*/}"
-            name="${name%.tar.gz}"
-            deploy_install_archive "$2" "local-${name//[^a-zA-Z0-9._-]/-}" "$SCRIPT_DIR/hardware/runtime_fleet.sh"
+            local archive_basename="${2##*/}"
+            archive_basename="${archive_basename%.tar.gz}"
+            deploy_install_archive "$2" "local-${archive_basename//[^a-zA-Z0-9._-]/-}" "$SCRIPT_DIR/hardware/runtime_fleet.sh"
             show_status
             ;;
         "")

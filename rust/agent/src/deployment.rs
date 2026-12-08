@@ -3,8 +3,8 @@ use crate::server::ros_service;
 use foxglove::websocket::service::{ClientId, Service};
 use hmac::Mac;
 use ros_interfaces::pennair_deployment_interfaces::srv::{
-    ArchiveChallenge, ArchiveChallenge_Request, ArchiveChallenge_Response, UploadArchive,
-    UploadArchive_Request, UploadArchive_Response,
+    GetUploadId, GetUploadId_Request, GetUploadId_Response, UploadArchive, UploadArchive_Request,
+    UploadArchive_Response,
 };
 use std::{
     collections::HashMap,
@@ -17,17 +17,18 @@ use std::{
 };
 use tempfile::TempDir;
 
-const CHALLENGE_LIFETIME: Duration = Duration::from_secs(30);
+const UPLOAD_ID_LIFETIME: Duration = Duration::from_secs(30);
 const UPLOAD_IDLE_LIMIT: Duration = Duration::from_secs(120);
-const MAX_CHALLENGES: usize = 256;
+const MAX_PENDING_UPLOAD_IDS: usize = 256;
 
-pub struct ArchiveDeployment {
+pub struct ArchiveDeploymentConfig {
     token: String,
     deploy_root: PathBuf,
     installer: PathBuf,
 }
 
-impl ArchiveDeployment {
+impl ArchiveDeploymentConfig {
+    /// Checks the token length and resolves the installer path before the agent accepts uploads.
     pub fn new(token: String, deploy_root: PathBuf, installer: PathBuf) -> Result<Self, String> {
         if token.len() < UploadArchive_Request::MIN_TOKEN_SIZE as usize {
             return Err("PENNAIR_AGENT_TOKEN must have at least 32 bytes.".into());
@@ -45,6 +46,7 @@ impl ArchiveDeployment {
         })
     }
 
+    /// Reads the deployment settings. An unset token leaves archive uploads disabled.
     pub fn from_env() -> Result<Option<Self>, Box<dyn std::error::Error>> {
         let token = match env::var("PENNAIR_AGENT_TOKEN") {
             Ok(token) => token,
@@ -62,80 +64,103 @@ impl ArchiveDeployment {
     }
 }
 
+/// Tracks upload authentication, the current transfer, and installation on the Pi.
 #[derive(Default)]
-struct State {
-    challenges: HashMap<ClientId, ([u8; 32], Instant)>,
-    upload: Option<Upload>,
-    installing: bool,
+struct ArchiveDeploymentState {
+    /// One random ID per Foxglove connection, ready to authenticate the
+    /// first chunk of its next upload. The first chunk claims the ID for that upload.
+    /// Unused IDs expire after 30 seconds.
+    pending_upload_ids: HashMap<ClientId, IssuedUploadId>,
+    /// The one archive currently being written to a temporary file.
+    active_upload: Option<IncomingArchive>,
+    /// Set while the installer runs for a completed upload. The agent rejects
+    /// upload requests until the installer finishes.
+    installation_in_progress: bool,
 }
 
-impl State {
+struct IssuedUploadId {
+    bytes: [u8; 32],
+    issued_at: Instant,
+}
+
+impl ArchiveDeploymentState {
+    /// Drops a stalled upload and removes its temporary archive after two minutes without a chunk.
     fn discard_idle_upload(&mut self) {
         if self
-            .upload
+            .active_upload
             .as_ref()
-            .is_some_and(|upload| upload.last_chunk.elapsed() >= UPLOAD_IDLE_LIMIT)
+            .is_some_and(|upload| upload.last_chunk_at.elapsed() >= UPLOAD_IDLE_LIMIT)
         {
-            self.upload = None;
+            self.active_upload = None;
         }
     }
 }
 
-struct Upload {
-    client: ClientId,
+struct IncomingArchive {
+    client_id: ClientId,
     filename: String,
-    size: u64,
-    received: u64,
-    nonce: [u8; 32],
-    last_chunk: Instant,
-    directory: TempDir,
-    file: fs::File,
+    archive_size_bytes: u64,
+    bytes_received: u64,
+    /// Random ID the agent uses to verify each chunk's HMAC for this upload.
+    upload_id: [u8; 32],
+    last_chunk_at: Instant,
+    staging_directory: TempDir,
+    archive_file: fs::File,
 }
 
 #[derive(Default)]
-pub(crate) struct ArchiveUploads(Arc<Mutex<State>>);
+pub(crate) struct ArchiveUploads(Arc<Mutex<ArchiveDeploymentState>>);
 
 impl ArchiveUploads {
-    pub(crate) fn services(&self, config: ArchiveDeployment) -> Vec<Service> {
-        let state = Arc::clone(&self.0);
-        let challenge_state = Arc::clone(&state);
+    /// Exposes two Foxglove services that share the same upload state.
+    /// The first gives the caller a random upload ID. The second receives the file in chunks.
+    pub(crate) fn services(&self, config: ArchiveDeploymentConfig) -> Vec<Service> {
+        let deployment_state = Arc::clone(&self.0);
+        let upload_id_service_state = Arc::clone(&deployment_state);
         vec![
-            ros_service::<ArchiveChallenge>(
-                ArchiveChallenge_Request::SERVICE_NAME,
-                move |client, _| {
-                    let mut state = challenge_state.lock().unwrap();
-                    state
-                        .challenges
-                        .retain(|_, (_, time)| time.elapsed() < CHALLENGE_LIFETIME);
-                    if state.challenges.len() >= MAX_CHALLENGES
-                        && !state.challenges.contains_key(&client)
-                    {
-                        return Err(
-                            "Too many pending deployment requests. Try again shortly.".into()
-                        );
-                    }
-                    let nonce = rand::random();
-                    state.challenges.insert(client, (nonce, Instant::now()));
-                    Ok(ArchiveChallenge_Response { nonce })
-                },
-            ),
+            ros_service::<GetUploadId>(GetUploadId_Request::SERVICE_NAME, move |client_id, _| {
+                let mut deployment_state = upload_id_service_state.lock().unwrap();
+                deployment_state
+                    .pending_upload_ids
+                    .retain(|_, issued| issued.issued_at.elapsed() < UPLOAD_ID_LIFETIME);
+                if deployment_state.pending_upload_ids.len() >= MAX_PENDING_UPLOAD_IDS
+                    && !deployment_state.pending_upload_ids.contains_key(&client_id)
+                {
+                    return Err("Too many pending deployment requests. Try again shortly.".into());
+                }
+                let upload_id = rand::random();
+                deployment_state.pending_upload_ids.insert(
+                    client_id,
+                    IssuedUploadId {
+                        bytes: upload_id,
+                        issued_at: Instant::now(),
+                    },
+                );
+                Ok(GetUploadId_Response { upload_id })
+            }),
             ros_service::<UploadArchive>(
                 UploadArchive_Request::SERVICE_NAME,
-                move |client, request| upload(&state, &config, client, request),
+                move |client_id, request| {
+                    receive_archive_chunk(&deployment_state, &config, client_id, request)
+                },
             ),
         ]
     }
 
+    /// Called by the agent's timer so a stalled upload is removed even if no client sends another chunk.
     pub(crate) fn discard_idle_upload(&self) {
         let mut state = self.0.lock().unwrap();
         state.discard_idle_upload();
     }
 }
 
-fn upload(
-    state: &Mutex<State>,
-    config: &ArchiveDeployment,
-    client: ClientId,
+/// Checks the caller and chunk, then appends it to a temporary archive.
+/// Each reply reports the total bytes written. The final reply also confirms
+/// that the Pi installer succeeded.
+fn receive_archive_chunk(
+    deployment_state: &Mutex<ArchiveDeploymentState>,
+    config: &ArchiveDeploymentConfig,
+    client_id: ClientId,
     request: UploadArchive_Request,
 ) -> Result<UploadArchive_Response, String> {
     if request.filename.len() > 128
@@ -147,110 +172,122 @@ fn upload(
     {
         return Err("Choose a .tar.gz bundle with a valid filename.".into());
     }
-    let end = request.offset.checked_add(request.data.len() as u64);
-    if request.size == 0
-        || request.size > UploadArchive_Request::MAX_ARCHIVE_SIZE
-        || request.data.is_empty()
-        || request.data.len() > UploadArchive_Request::MAX_CHUNK_SIZE as usize
-        || end.is_none_or(|end| end > request.size)
+    let chunk_end = request
+        .chunk_offset
+        .checked_add(request.chunk_bytes.len() as u64);
+    if request.archive_size_bytes == 0
+        || request.archive_size_bytes > UploadArchive_Request::MAX_ARCHIVE_SIZE
+        || request.chunk_bytes.is_empty()
+        || request.chunk_bytes.len() > UploadArchive_Request::MAX_CHUNK_SIZE as usize
+        || chunk_end.is_none_or(|end| end > request.archive_size_bytes)
     {
         return Err("Archive size or chunk exceeds the upload limits.".into());
     }
 
-    let mut upload_state = state.lock().unwrap();
-    if upload_state.installing {
+    let mut upload_state = deployment_state.lock().unwrap();
+    if upload_state.installation_in_progress {
         return Err("The Pi is installing another bundle.".into());
     }
     upload_state.discard_idle_upload();
-    if request.offset == 0 {
-        let (nonce, _) = upload_state
-            .challenges
-            .remove(&client)
-            .filter(|(_, time)| time.elapsed() < CHALLENGE_LIFETIME)
-            .ok_or("Request a fresh archive challenge.")?;
-        verify_chunk(&config.token, &nonce, &request)?;
+    if request.chunk_offset == 0 {
+        // Claim the ID issued to this connection before creating the temporary file.
+        let issued_id = upload_state
+            .pending_upload_ids
+            .remove(&client_id)
+            .filter(|issued| issued.issued_at.elapsed() < UPLOAD_ID_LIFETIME)
+            .ok_or("Upload authentication expired. Start the upload again.")?;
+        let upload_id = issued_id.bytes;
+        verify_chunk(&config.token, &upload_id, &request)?;
         if upload_state
-            .upload
+            .active_upload
             .as_ref()
-            .is_some_and(|upload| upload.client != client)
+            .is_some_and(|upload| upload.client_id != client_id)
         {
             return Err("Another bundle is uploading. Try again shortly.".into());
         }
-        let incoming = config.deploy_root.join(".incoming");
+        let incoming_directory = config.deploy_root.join(".incoming");
         let storage_error = |error| format!("Store archive: {error}");
-        fs::create_dir_all(&incoming).map_err(storage_error)?;
-        let directory = TempDir::new_in(incoming).map_err(storage_error)?;
-        let file =
-            fs::File::create(directory.path().join(&request.filename)).map_err(storage_error)?;
-        upload_state.upload = Some(Upload {
-            client,
+        fs::create_dir_all(&incoming_directory).map_err(storage_error)?;
+        let staging_directory = TempDir::new_in(incoming_directory).map_err(storage_error)?;
+        let archive_file = fs::File::create(staging_directory.path().join(&request.filename))
+            .map_err(storage_error)?;
+        upload_state.active_upload = Some(IncomingArchive {
+            client_id,
             filename: request.filename.clone(),
-            size: request.size,
-            received: 0,
-            nonce,
-            last_chunk: Instant::now(),
-            directory,
-            file,
+            archive_size_bytes: request.archive_size_bytes,
+            bytes_received: 0,
+            upload_id,
+            last_chunk_at: Instant::now(),
+            staging_directory,
+            archive_file,
         });
     }
+    // The next chunk must start exactly where this connection's previous chunk ended.
     let upload = upload_state
-        .upload
+        .active_upload
         .as_mut()
         .filter(|upload| {
-            upload.client == client
+            upload.client_id == client_id
                 && upload.filename == request.filename
-                && upload.size == request.size
-                && upload.received == request.offset
+                && upload.archive_size_bytes == request.archive_size_bytes
+                && upload.bytes_received == request.chunk_offset
         })
-        .ok_or("Upload expired or the archive offset changed. Start the upload again.")?;
-    if request.offset != 0 {
-        verify_chunk(&config.token, &upload.nonce, &request)?;
+        .ok_or("The upload expired or the chunk arrived out of order. Start the upload again.")?;
+    if request.chunk_offset != 0 {
+        verify_chunk(&config.token, &upload.upload_id, &request)?;
     }
-    if let Err(error) = upload.file.write_all(&request.data) {
-        upload_state.upload = None;
+    if let Err(error) = upload.archive_file.write_all(&request.chunk_bytes) {
+        upload_state.active_upload = None;
         return Err(format!("Write archive: {error}"));
     }
-    upload.received += request.data.len() as u64;
-    upload.last_chunk = Instant::now();
-    let received = upload.received;
-    if received < upload.size {
-        return Ok(UploadArchive_Response { received });
+    upload.bytes_received += request.chunk_bytes.len() as u64;
+    upload.last_chunk_at = Instant::now();
+    let bytes_received = upload.bytes_received;
+    if bytes_received < upload.archive_size_bytes {
+        return Ok(UploadArchive_Response { bytes_received });
     }
 
-    let finished = upload_state.upload.take().unwrap();
-    upload_state.installing = true;
+    let completed_upload = upload_state.active_upload.take().unwrap();
+    upload_state.installation_in_progress = true;
+    // Let other requests see that installation is in progress while the script runs.
     drop(upload_state);
-    let result = install_archive(config, finished);
-    state.lock().unwrap().installing = false;
-    result?;
-    Ok(UploadArchive_Response { received })
+    let install_result = install_archive(config, completed_upload);
+    deployment_state.lock().unwrap().installation_in_progress = false;
+    install_result?;
+    Ok(UploadArchive_Response { bytes_received })
 }
 
+/// Checks that the sender knew the deployment token and that the chunk matches what it sent.
 fn verify_chunk(
     token: &str,
-    nonce: &[u8; 32],
+    upload_id: &[u8; 32],
     request: &UploadArchive_Request,
 ) -> Result<(), String> {
-    archive_chunk_mac(token, nonce, request)
-        .verify_slice(&request.proof)
-        .map_err(|_| "Invalid deployment token or archive proof.".into())
+    archive_chunk_mac(token, upload_id, request)
+        .verify_slice(&request.authentication_tag)
+        .map_err(|_| "Invalid deployment token or chunk authentication tag.".into())
 }
 
-fn install_archive(config: &ArchiveDeployment, upload: Upload) -> Result<(), String> {
-    drop(upload.file);
-    let output = Command::new("bash")
+/// Closes the upload file and hands it to the Pi's shared archive installer.
+/// The temporary archive is removed when this function returns.
+fn install_archive(
+    config: &ArchiveDeploymentConfig,
+    upload: IncomingArchive,
+) -> Result<(), String> {
+    drop(upload.archive_file);
+    let installer_output = Command::new("bash")
         .arg(&config.installer)
         .arg("--archive")
-        .arg(upload.directory.path().join(&upload.filename))
+        .arg(upload.staging_directory.path().join(&upload.filename))
         .env("DEPLOY_ROOT", &config.deploy_root)
         .output()
         .map_err(|error| format!("Run Pi installer: {error}"))?;
-    if !output.status.success() {
-        let reason = String::from_utf8_lossy(&output.stderr);
-        let detail = reason.chars().take(1024).collect::<String>();
+    if !installer_output.status.success() {
+        let stderr = String::from_utf8_lossy(&installer_output.stderr);
+        let detail = stderr.chars().take(1024).collect::<String>();
         return Err(format!(
             "Pi installer failed ({}): {}",
-            output.status,
+            installer_output.status,
             detail.trim()
         ));
     }
