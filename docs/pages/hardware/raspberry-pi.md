@@ -82,6 +82,22 @@ the selected release:
 sudo systemctl restart pennair-autonomy.service
 ```
 
+### Upload a prebuilt bundle from Mission Control
+
+Download the ARM Fallback artifact and extract the `.tar.gz` from the GitHub
+Actions download. Run the updated Pi agent as the account that owns the deploy
+root. Set `PENNAIR_AGENT_TOKEN` in the agent's environment to a randomly
+generated secret of at least 32 characters. The agent looks for
+`~/monorepo/ros_ws/scripts/deploy.sh` and uses `~/pennair-deploy` by default.
+Set `PENNAIR_AGENT_INSTALLER` and `PENNAIR_AGENT_ROOT` for custom paths. Use the
+same deploy root in the agent and the autonomy unit.
+
+In Mission Control, enter the Pi agent WebSocket URL, enter the token, and select
+the `.tar.gz` file (up to 256 MiB). **Upload and install** sends it to the agent,
+which runs the same installer as `deploy.sh --archive`. Restart autonomy when
+ready to load the selected release. For an HTTPS-hosted GCS, configure a trusted
+`wss://` endpoint in front of the agent.
+
 ## 4. Check the mesh
 
 Plug in the USB Wi-Fi adapter. On the Pi, run:

@@ -1,5 +1,6 @@
 mod components;
 mod hooks;
+#[cfg(not(target_arch = "wasm32"))]
 use gcs::discovery::{run_discovery_task, DiscoveredAgents};
 use gcs::ros;
 mod routes;
@@ -10,7 +11,6 @@ use dioxus::{logger, logger::tracing};
 
 use ros_interfaces::rcl_interfaces::msg::Log;
 use routes::Route;
-use tokio::sync::watch;
 
 use crate::hooks::use_subscription;
 use crate::ros::RosNode;
@@ -25,31 +25,8 @@ fn main() {
 
 #[component]
 fn App() -> Element {
-    let discovered_agents = use_signal_sync(DiscoveredAgents::new);
-
-    // spawm the background discovery recv task and discovery manager task
-    let shutdown_tx = use_hook(|| {
-        let (tx, rx) = watch::channel(false);
-
-        let discovery_recv_rx = rx.clone();
-        tokio::spawn(async move {
-            if let Err(e) = run_discovery_task(discovery_recv_rx, discovered_agents).await {
-                tracing::error!(%e, "Discovery Recv Task Failed");
-            }
-        });
-
-        tx
-    });
-
-    // when App gets dropped, gracefully shutdown the background discovery task
-    use_drop(move || {
-        let _ = shutdown_tx.send(true);
-    });
-
-    // init global state
-
-    // discovered agent state
-    use_context_provider(move || discovered_agents);
+    #[cfg(not(target_arch = "wasm32"))]
+    use_agent_discovery();
 
     // sidebar state
     use_context_provider(|| components::SidebarContext {
@@ -60,7 +37,14 @@ fn App() -> Element {
     let node_handle = use_context_provider(|| {
         let (node_handle, mut node) = RosNode::new(64); // channel depth 64
 
+        #[cfg(not(target_arch = "wasm32"))]
         tokio::spawn(async move {
+            if let Err(e) = node.spin().await {
+                error!("Node stopped: {:?}", e);
+            }
+        });
+        #[cfg(target_arch = "wasm32")]
+        spawn(async move {
             if let Err(e) = node.spin().await {
                 error!("Node stopped: {:?}", e);
             }
@@ -93,4 +77,22 @@ fn App() -> Element {
         document::Link { rel: "stylesheet", href: TAILWIND_CSS }
         Router::<Route> {}
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn use_agent_discovery() {
+    let discovered_agents = use_signal_sync(DiscoveredAgents::new);
+    let shutdown_tx = use_hook(|| {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
+            if let Err(error) = run_discovery_task(rx, discovered_agents).await {
+                tracing::error!(%error, "Discovery receive task failed");
+            }
+        });
+        tx
+    });
+    use_drop(move || {
+        let _ = shutdown_tx.send(true);
+    });
+    use_context_provider(move || discovered_agents);
 }

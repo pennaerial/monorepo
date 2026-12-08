@@ -1,17 +1,17 @@
 use crate::ros::server_types::{CallId, Channel, ChannelId, ServerMessage, Service, ServiceId};
-use crate::ros::subscription::DeliveryError;
+use crate::ros::subscription::{DeliveryError, SubscriptionTask};
 use crate::ros::SubscriptionSink;
 use crate::ros::{
     foxglove_client::FoxgloveClientError, node_command::NodeCommand, FoxgloveClient,
     SubscriptionHandle, SubscriptionId, SubscriptionSinkBase,
 };
+use bytes::Bytes;
 use dioxus::logger::tracing::{debug, error, info, warn};
 use ros_interfaces::{RosMessage, RosService};
 use std::collections::HashMap;
 use std::fmt;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-use tungstenite::Bytes;
 
 pub type NodeCommandReceiver = mpsc::Receiver<NodeCommand>;
 pub type NodeCommandSender = mpsc::Sender<NodeCommand>;
@@ -418,7 +418,7 @@ impl NodeHandle {
             })
             .await?;
 
-        let task = tokio::spawn(async move {
+        let task = SubscriptionTask::spawn(async move {
             while let Some(message) = receiver.recv().await {
                 callback(message);
             }
@@ -470,9 +470,23 @@ impl NodeHandle {
             reply,
         });
         // On timeout the reply receiver is dropped, the node drops the pending call later
-        tokio::time::timeout(timeout, call)
-            .await
-            .map_err(|_| NodeError::Timeout)?
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            tokio::time::timeout(timeout, call)
+                .await
+                .map_err(|_| NodeError::Timeout)?
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            use futures_util::{select, FutureExt};
+            let call = call.fuse();
+            let timer = gloo_timers::future::TimeoutFuture::new(timeout.as_millis() as u32).fuse();
+            futures_util::pin_mut!(call, timer);
+            select! {
+                result = call => result,
+                _ = timer => Err(NodeError::Timeout),
+            }
+        }
     }
 
     /// Generic helper for sending node commands

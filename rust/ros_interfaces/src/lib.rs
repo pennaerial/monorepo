@@ -184,6 +184,117 @@ pub mod geometry_msgs {
     }
 }
 
+pub mod pennair_deployment_interfaces {
+
+    pub mod srv {
+        /// Marker type for the `pennair_deployment_interfaces/srv/ArchiveChallenge` service.
+        pub struct ArchiveChallenge;
+
+        impl crate::RosService for ArchiveChallenge {
+            type Request = ArchiveChallenge_Request;
+            type Response = ArchiveChallenge_Response;
+            const TYPE_NAME: &'static str = "pennair_deployment_interfaces/srv/ArchiveChallenge";
+        }
+
+        #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+        pub struct ArchiveChallenge_Request {
+            pub structure_needs_at_least_one_member: u8,
+        }
+
+        impl ArchiveChallenge_Request {
+            pub const SERVICE_NAME: &'static str = "/pennair/deployment/archive_challenge";
+        }
+
+        impl crate::RosMessage for ArchiveChallenge_Request {
+            const TYPE_NAME: &'static str =
+                "pennair_deployment_interfaces/srv/ArchiveChallenge_Request";
+
+            fn serialize(&self) -> Result<Vec<u8>, cdr::Error> {
+                cdr::serialize::<_, _, cdr::CdrLe>(self, cdr::Infinite)
+            }
+
+            fn deserialize(bytes: &[u8]) -> Result<Self, cdr::Error> {
+                cdr::deserialize(bytes)
+            }
+        }
+
+        #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+        pub struct ArchiveChallenge_Response {
+            pub nonce: [u8; 32],
+        }
+
+        impl crate::RosMessage for ArchiveChallenge_Response {
+            const TYPE_NAME: &'static str =
+                "pennair_deployment_interfaces/srv/ArchiveChallenge_Response";
+
+            fn serialize(&self) -> Result<Vec<u8>, cdr::Error> {
+                cdr::serialize::<_, _, cdr::CdrLe>(self, cdr::Infinite)
+            }
+
+            fn deserialize(bytes: &[u8]) -> Result<Self, cdr::Error> {
+                cdr::deserialize(bytes)
+            }
+        }
+
+        /// Marker type for the `pennair_deployment_interfaces/srv/UploadArchive` service.
+        pub struct UploadArchive;
+
+        impl crate::RosService for UploadArchive {
+            type Request = UploadArchive_Request;
+            type Response = UploadArchive_Response;
+            const TYPE_NAME: &'static str = "pennair_deployment_interfaces/srv/UploadArchive";
+        }
+
+        #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+        pub struct UploadArchive_Request {
+            pub filename: std::string::String,
+            pub size: u64,
+            pub offset: u64,
+            pub data: Vec<u8>,
+            pub proof: [u8; 32],
+        }
+
+        impl UploadArchive_Request {
+            pub const SERVICE_NAME: &'static str = "/pennair/deployment/upload_archive";
+            pub const PROOF_CONTEXT: &'static str = "pennair:upload-archive:v1";
+            pub const MAX_ARCHIVE_SIZE: u64 = 268435456;
+            pub const MAX_CHUNK_SIZE: u32 = 262144;
+            pub const MIN_TOKEN_SIZE: u32 = 32;
+        }
+
+        impl crate::RosMessage for UploadArchive_Request {
+            const TYPE_NAME: &'static str =
+                "pennair_deployment_interfaces/srv/UploadArchive_Request";
+
+            fn serialize(&self) -> Result<Vec<u8>, cdr::Error> {
+                cdr::serialize::<_, _, cdr::CdrLe>(self, cdr::Infinite)
+            }
+
+            fn deserialize(bytes: &[u8]) -> Result<Self, cdr::Error> {
+                cdr::deserialize(bytes)
+            }
+        }
+
+        #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+        pub struct UploadArchive_Response {
+            pub received: u64,
+        }
+
+        impl crate::RosMessage for UploadArchive_Response {
+            const TYPE_NAME: &'static str =
+                "pennair_deployment_interfaces/srv/UploadArchive_Response";
+
+            fn serialize(&self) -> Result<Vec<u8>, cdr::Error> {
+                cdr::serialize::<_, _, cdr::CdrLe>(self, cdr::Infinite)
+            }
+
+            fn deserialize(bytes: &[u8]) -> Result<Self, cdr::Error> {
+                cdr::deserialize(bytes)
+            }
+        }
+    }
+}
+
 pub mod rcl_interfaces {
 
     pub mod msg {

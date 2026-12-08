@@ -1,4 +1,4 @@
-use crate::components::{Button, LogPanel, SideBar};
+use crate::components::{ArchiveDeployment, Button, LogPanel, SideBar};
 use crate::ros::NodeHandle;
 use dioxus::prelude::*;
 use ros_interfaces::std_srvs;
@@ -64,6 +64,8 @@ pub fn MissionControl() -> Element {
                         },
                     }
                 }
+
+                ArchiveDeployment {}
 
                 // change view based on standalone vs fleet
                 match control_mode() {
