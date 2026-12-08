@@ -190,29 +190,20 @@ deploy_to_target() {
         error "Cannot connect to $target"
     fi
 
-    prepare_remote_root "$target"
-    copy_runtime_helper "$target"
-    copy_deploy_lib "$target"
+    prepare_remote_root "$target" || return
+    copy_runtime_helper "$target" || return
+    copy_deploy_lib "$target" || return
 
     info "Copying build artifact"
-    run_scp "$tarball" "$target:$archive_remote"
+    run_scp "$tarball" "$target:$archive_remote" || return
 
     remote_cmd=$(printf 'DEPLOY_ROOT=%q RELEASE_NAME=%q ARCHIVE=%q bash -s' "$REMOTE_DEPLOY_ROOT" "$release_name" "$archive_remote")
     info "Activating release ${release_name}"
-    run_ssh "$target" "$remote_cmd" <<'REMOTE_INSTALL'
+    run_ssh "$target" "$remote_cmd" <<'REMOTE_INSTALL' || return
 set -euo pipefail
 
-deploy_root="${DEPLOY_ROOT/#\~/$HOME}"
-deploy_root="${deploy_root%/}"
-release_name="${RELEASE_NAME}"
-archive="${ARCHIVE}"
-
-releases_dir="${deploy_root}/releases"
-release_dir="${releases_dir}/${release_name}"
-current_link="${deploy_root}/current"
-previous_link="${deploy_root}/previous"
-deploy_lib="${deploy_root}/systemd/deploy-lib.sh"
-stage_dir="$(mktemp -d "${releases_dir}/.staging.${release_name}.XXXXXX")"
+DEPLOY_ROOT="${DEPLOY_ROOT/#\~/$HOME}"
+DEPLOY_ROOT="${DEPLOY_ROOT%/}"
 
 run_root() {
     if [[ "$(id -u)" -eq 0 ]]; then
@@ -222,29 +213,10 @@ run_root() {
     fi
 }
 
-source "$deploy_lib"
-
-mkdir -p "$releases_dir" "${deploy_root}/config" "${deploy_root}/bin" "${deploy_root}/systemd"
-tar -xzf "$archive" -C "$stage_dir"
-rm -f "$archive"
-
-rm -rf "$release_dir"
-mv "$stage_dir" "$release_dir"
-
-current_target=""
-if [ -L "$current_link" ]; then
-    current_target="$(readlink -f "$current_link" 2>/dev/null || true)"
-elif [ -e "$current_link" ]; then
-    rm -rf "$previous_link"
-    mv "$current_link" "$previous_link"
-fi
-
-if [ -n "$current_target" ] && [ "$current_target" != "$release_dir" ]; then
-    ln -sfn "$current_target" "$previous_link"
-fi
-
-ln -sfn "$release_dir" "$current_link"
-chmod +x "${deploy_root}/bin/runtime_fleet" 2>/dev/null || true
+source "$DEPLOY_ROOT/systemd/deploy-lib.sh"
+deploy_install_archive "$ARCHIVE" "$RELEASE_NAME"
+rm -f -- "$ARCHIVE"
+chmod +x "$DEPLOY_ROOT/bin/runtime_fleet" 2>/dev/null || true
 
 deploy_ensure_uav_python_runtime run_root "$(id -un)"
 
@@ -258,7 +230,7 @@ else
     printf 'Release installed, but pennair-autonomy.service is not installed or sudo is unavailable\n' >&2
 fi
 
-printf 'Deployed %s\n' "$release_name"
+printf 'Deployed %s\n' "$RELEASE_NAME"
 REMOTE_INSTALL
 
     info "Deployed to $target"
