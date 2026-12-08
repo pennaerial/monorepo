@@ -35,6 +35,7 @@ pub enum NodeError {
     Timeout,
     Encode(cdr::Error),
     Decode(cdr::Error),
+    Disconnected,
 }
 
 impl fmt::Display for NodeError {
@@ -55,6 +56,7 @@ impl fmt::Display for NodeError {
             Self::Timeout => write!(f, "timed out waiting for a response"),
             Self::Encode(error) => write!(f, "failed to encode request: {error}"),
             Self::Decode(error) => write!(f, "failed to decode response: {error}"),
+            Self::Disconnected => write!(f, "node disconnected")
         }
     }
 }
@@ -68,7 +70,7 @@ struct PendingServiceCall {
 /// stores all necessary data for a pending subscription
 struct PendingSubscription {
     sink: Box<dyn SubscriptionSinkBase>,
-    reply: oneshot::Sender<Result<SubscriptionId, NodeError>>,
+    reply: Option<oneshot::Sender<Result<SubscriptionId, NodeError>>>,
 }
 
 pub struct RosNode {
@@ -128,6 +130,28 @@ impl RosNode {
         Ok(())
     }
 
+    async fn disconnect(&mut self) -> Result<(), NodeError> {
+        let result = self.foxglove_client.disconnect().await;
+        self.fail_all_pending_calls();
+        self.advertised_channels.clear();
+        self.advertised_services.clear();
+
+        // move all active subscriptions to pending subscriptions
+        for (_, sinks) in self.subscriptions.drain() {
+            for sink in sinks {
+                if sink.is_closed() {
+                    continue;
+                }
+
+                self.pending_subscribes
+                    .entry(sink.topic_name().to_owned())
+                    .or_default()
+                    .push(PendingSubscription { sink, reply: None });
+            }
+        }
+        result.map_err(NodeError::Foxglove)
+    }
+
     async fn handle_command(&mut self, command: NodeCommand) {
         match command {
             NodeCommand::Connect { url, reply } => {
@@ -135,10 +159,14 @@ impl RosNode {
                 let result = if self.foxglove_client.is_connected() {
                     Ok(()) // handle already connected case
                 } else {
-                    self.foxglove_client
-                        .connect(&url)
-                        .await
-                        .map_err(NodeError::Foxglove)
+                    match self.disconnect().await {
+                        Ok(()) => self
+                            .foxglove_client
+                            .connect(&url)
+                            .await
+                            .map_err(NodeError::Foxglove),
+                        Err(error) => Err(error),
+                    }
                 };
                 if reply.send(result).is_err() {
                     debug!("Connect caller dropped response receiver");
@@ -156,7 +184,7 @@ impl RosNode {
 
                 // If channel exists, then send subscribe request through foxglove client
                 if let Some(channel_id) = channel_id {
-                    self.activate_subscription(channel_id, sink, reply).await;
+                    self.activate_subscription(channel_id, sink, Some(reply)).await;
                 } else {
                     debug!(
                         "no channel detected for {}, creating pending subscription",
@@ -167,7 +195,7 @@ impl RosNode {
                     self.pending_subscribes
                         .entry(topic.to_owned())
                         .or_default()
-                        .push(PendingSubscription { sink, reply });
+                        .push(PendingSubscription { sink, reply: Some(reply) });
                 }
             }
             // TODO: Skip sending if reply.is_closed(): the caller may have timed out
@@ -195,7 +223,12 @@ impl RosNode {
                     }
                 }
             },
-            NodeCommand::Disconnect { reply } => (),
+            NodeCommand::Disconnect { reply } => {
+                let result = self.disconnect().await;
+                if reply.send(result).is_err() {
+                    debug!("Disconnect caller dropped response receiver");
+                }
+            },
         }
     }
 
@@ -204,7 +237,7 @@ impl RosNode {
         &mut self,
         channel_id: ChannelId,
         sink: Box<dyn SubscriptionSinkBase>,
-        reply: oneshot::Sender<Result<SubscriptionId, NodeError>>,
+        reply: Option<oneshot::Sender<Result<SubscriptionId, NodeError>>>,
     ) {
         let result = self
             .foxglove_client
@@ -217,7 +250,7 @@ impl RosNode {
             self.add_sink(*id, sink);
         }
 
-        if reply.send(result).is_err() {
+        if reply.is_some() && reply.unwrap().send(result).is_err() {
             debug!("Caller dropped CreateSubscription response receiver");
         }
     }
@@ -277,8 +310,10 @@ impl RosNode {
                     self.advertised_channels.insert(id, channel);
 
                     if let Some(mut pendings) = opt_pendings {
-                        // remove all pending subscribes who's requester has dropped reply
-                        pendings.retain(|pending| !pending.reply.is_closed());
+                        pendings.retain(|pending| {
+                            !pending.sink.is_closed()
+                                && pending.reply.as_ref().is_none_or(|reply| !reply.is_closed())
+                        });
 
                         // consume entire removed vector
                         for PendingSubscription { sink, reply } in pendings {
@@ -390,6 +425,12 @@ impl RosNode {
             self.complete_service_call(call_id, Err(NodeError::ServiceUnavailable));
         }
     }
+
+    fn fail_all_pending_calls(&mut self) {
+        for (_, call) in self.pending_service_calls.drain() {
+            let _ = call.reply.send(Err(NodeError::Disconnected));
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -431,6 +472,14 @@ impl NodeHandle {
         debug!("connect requested");
         self.send_request(|reply| NodeCommand::Connect {
             url: url.to_owned(),
+            reply,
+        })
+        .await
+    }
+
+    pub async fn disconnect(&self) -> Result<(), NodeError> {
+        debug!("node disconnect requested");
+        self.send_request(|reply| NodeCommand::Disconnect {
             reply,
         })
         .await

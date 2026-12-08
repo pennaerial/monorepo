@@ -33,6 +33,7 @@ pub enum FoxgloveClientError {
     JsonError(serde_json::Error),
     BinError(ParseError),
     WsError(tokio_tungstenite::tungstenite::Error),
+    ReaderJoin(JoinError),
 }
 
 // These 'impl From's let '?' automatically convert errors to the FoxgloveClientError enum
@@ -62,6 +63,7 @@ impl fmt::Display for FoxgloveClientError {
             Self::JsonError(error) => write!(f, "FoxgloveClient JSON Error: {}", error),
             Self::BinError(error) => write!(f, "FoxgloveClient: {}", error),
             Self::WsError(error) => write!(f, "FoxgloveClient Websocket Error: {}", error),
+            Self::ReaderJoin(error) => write!(f, "failed to join Foxglove reader: {error}"),
         }
     }
 }
@@ -134,7 +136,7 @@ impl FoxgloveClient {
     }
 
     /// Stops the reader and releases the local WebSocket connection.
-    pub async fn disconnect(&mut self) -> Result<(), JoinError> {
+    pub async fn disconnect(&mut self) -> Result<(), FoxgloveClientError> {
         let Some(reader) = self.reader.as_mut() else {
             return Ok(());
         };
@@ -147,7 +149,7 @@ impl FoxgloveClient {
         self.receiver = self.receiver.resubscribe();
         self.next_subscription_id = 0;
         self.next_call_id = 0;
-        result
+        result.map_err(FoxgloveClientError::ReaderJoin)
     }
 
     // keep as associated function (no &mut self) bc we move all necessary resources into it
