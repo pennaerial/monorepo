@@ -398,7 +398,7 @@ pub struct NodeHandle {
 }
 
 impl NodeHandle {
-    /// Creates a subscription whose callback runs on a Tokio task.
+    /// Creates a subscription whose callback runs on a background task.
     /// Keep the returned handle alive to continue receiving messages.
     pub async fn create_subscription<T>(
         &self,

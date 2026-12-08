@@ -1,3 +1,4 @@
+use futures_util::future::{AbortHandle, Abortable};
 use ros_interfaces::RosMessage;
 use std::future::Future;
 use tokio::sync::mpsc;
@@ -51,7 +52,8 @@ impl<T: RosMessage> SubscriptionSinkBase for SubscriptionSink<T> {
 
 // Caller side
 
-/// Keeps a subscription callback running until this handle is dropped.
+/// Owns the subscription callback independently of the UI component that created it.
+/// Dropping this handle cancels the callback task.
 pub struct SubscriptionHandle {
     subscription_id: SubscriptionId,
     topic_name: String,
@@ -80,32 +82,22 @@ impl Drop for SubscriptionHandle {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) struct SubscriptionTask(tokio::task::JoinHandle<()>);
+pub(crate) struct SubscriptionTask(AbortHandle);
 
-#[cfg(not(target_arch = "wasm32"))]
 impl SubscriptionTask {
     pub fn spawn(future: impl Future<Output = ()> + Send + 'static) -> Self {
-        Self(tokio::spawn(future))
+        let (abort, registration) = AbortHandle::new_pair();
+        let task = async move {
+            let _ = Abortable::new(future, registration).await;
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        tokio::spawn(task);
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(task);
+        Self(abort)
     }
 
-    fn cancel(&mut self) {
+    fn cancel(&self) {
         self.0.abort();
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) struct SubscriptionTask(Option<dioxus::dioxus_core::Task>);
-
-#[cfg(target_arch = "wasm32")]
-impl SubscriptionTask {
-    pub fn spawn(future: impl Future<Output = ()> + 'static) -> Self {
-        Self(Some(dioxus::prelude::spawn(future)))
-    }
-
-    fn cancel(&mut self) {
-        if let Some(task) = self.0.take() {
-            task.cancel();
-        }
     }
 }
