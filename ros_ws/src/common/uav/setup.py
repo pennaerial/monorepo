@@ -54,6 +54,10 @@ setup(
             glob(os.path.join("config", "camera_calibrations", "*.yaml")),
         ),
         (
+            os.path.join("share", package_name, "config"),
+            [os.path.join("config", "zenoh_bridge.json5")],
+        ),
+        (
             os.path.join("share", package_name, "missions"),
             glob(os.path.join("missions", "*.yaml")),
         ),
@@ -63,7 +67,7 @@ setup(
         ),
         (
             "share/uav/scripts",
-            ["scripts/mavlink_ulog_streaming.py"],
+            ["scripts/mavlink_ulog_streaming.py", "scripts/px4_dds_params.py"],
         ),
         # (
         #     os.path.join("share", package_name),

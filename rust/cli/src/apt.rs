@@ -226,14 +226,23 @@ pub fn installed_packages(host: Option<&str>) -> Result<BTreeMap<String, String>
         .collect())
 }
 
-/// Returns required system package names that are not installed.
+/// Returns missing packages and packages whose installed version differs from the pin.
 pub fn find_missing_system_packages(
     required: &BTreeSet<String>,
     installed: &BTreeMap<String, String>,
 ) -> BTreeSet<String> {
     required
         .iter()
-        .filter(|name| !installed.contains_key(*name))
+        .filter(|spec| {
+            match spec.split_once('=') {
+                // A pin must match the full installed version, just as it does in apt-get.
+                Some((name, version)) => !installed
+                    .get(name)
+                    .is_some_and(|installed| installed == version),
+                // Without a pin, any installed version satisfies the requirement.
+                None => !installed.contains_key(*spec),
+            }
+        })
         .cloned()
         .collect()
 }
@@ -256,8 +265,12 @@ pub fn find_unsatisfied_custom_debs(
 
 #[cfg(test)]
 mod tests {
-    use super::{AptIndexTarget, RequiredAptIndex, find_missing_apt_indexes, plan_sources_file};
+    use super::{
+        AptIndexTarget, RequiredAptIndex, find_missing_apt_indexes, find_missing_system_packages,
+        plan_sources_file,
+    };
     use crate::config::{AptRepository, AptSource};
+    use std::collections::{BTreeMap, BTreeSet};
 
     const UBUNTU_ARCHIVE: &str = "http://archive.ubuntu.com/ubuntu";
     const UBUNTU_SECURITY: &str = "http://security.ubuntu.com/ubuntu";
@@ -300,6 +313,30 @@ mod tests {
             component: component.to_owned(),
             architecture: "amd64".to_owned(),
         }
+    }
+
+    #[test]
+    fn pinned_packages_check_the_version() {
+        let installed = BTreeMap::from([
+            ("curl".to_string(), "8.5.0-2ubuntu10".to_string()),
+            ("zenoh-bridge-ros2dds".to_string(), "1.8.0".to_string()),
+        ]);
+        let required = BTreeSet::from([
+            "curl".to_string(),
+            "curl=8.5".to_string(),
+            "curl=8.5.0-2ubuntu10".to_string(),
+            "zenoh-bridge-ros2dds=1.9.0".to_string(),
+            "iw".to_string(),
+        ]);
+        let missing = find_missing_system_packages(&required, &installed);
+        assert_eq!(
+            missing,
+            BTreeSet::from([
+                "curl=8.5".to_string(),
+                "iw".to_string(),
+                "zenoh-bridge-ros2dds=1.9.0".to_string(),
+            ])
+        );
     }
 
     #[test]

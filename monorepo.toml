@@ -3,12 +3,13 @@ ubuntu = "24.04"
 architectures = ["amd64", "arm64"]
 
 [groups.base]
-repositories = ["ubuntu", "ros2"]
+repositories = ["ubuntu", "ros2", "zenoh"]
 packages = [
     "ca-certificates",
     "curl",
     "ros-jazzy-apriltag",
     "ros-jazzy-ros-base",
+    "ros-jazzy-rmw-cyclonedds-cpp", # for zenoh bridge
     "ros-jazzy-cv-bridge",
     "ros-jazzy-image-transport",
     "ros-jazzy-camera-info-manager",
@@ -22,6 +23,7 @@ packages = [
     "python3-opencv",
     "python3-scipy",
     "python3-yaml",
+    "zenoh-bridge-ros2dds=1.9.0",
 ]
 
 python_packages = [
@@ -183,3 +185,21 @@ key_url = "https://raw.githubusercontent.com/ros/rosdistro/master/ros.key"
 architectures = ["amd64", "arm64"]
 uri = "http://packages.ros.org/ros2/ubuntu"
 suites = ["noble"]
+
+
+###################################
+#   ZENOH APT CONFIGURATION
+###################################
+
+# Eclipse's repo for zenoh-bridge-ros2dds. It's flat, so it has no components.
+[apt.repositories.zenoh]
+managed_source_file = "pennair-zenoh.sources"
+prod_snapshot = ""  # no snapshots; the package version is pinned in groups.prod instead
+os = "ubuntu"
+signed_by = "/usr/share/keyrings/zenoh-public-key.gpg"
+key_url = "https://download.eclipse.org/zenoh/debian-repo/zenoh-public-key"
+
+[[apt.repositories.zenoh.sources]]
+architectures = ["amd64", "arm64"]
+uri = "https://download.eclipse.org/zenoh/debian-repo/"
+suites = ["/"]
