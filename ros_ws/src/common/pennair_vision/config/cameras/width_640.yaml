@@ -1,0 +1,6 @@
+camera:
+  profile: auto
+  output_width: 640
+  target_fps: 30.0
+  parameters:
+    format: RGB888  # libcamera RGB888 is published with the ROS bgr8 encoding.
