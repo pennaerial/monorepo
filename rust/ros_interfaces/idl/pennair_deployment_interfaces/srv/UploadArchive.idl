@@ -1,0 +1,21 @@
+module pennair_deployment_interfaces {
+  module srv {
+    module UploadArchive_Request_Constants {
+      const string SERVICE_NAME = "/pennair/deployment/upload_archive";
+      const string PROOF_CONTEXT = "pennair:upload-archive:v1";
+      const uint64 MAX_ARCHIVE_SIZE = 268435456;
+      const uint32 MAX_CHUNK_SIZE = 262144;
+      const uint32 MIN_TOKEN_SIZE = 32;
+    };
+    struct UploadArchive_Request {
+      string<128> filename;
+      uint64 size;
+      uint64 offset;
+      sequence<uint8, 262144> data;
+      uint8 proof[32];
+    };
+    struct UploadArchive_Response {
+      uint64 received;
+    };
+  };
+};

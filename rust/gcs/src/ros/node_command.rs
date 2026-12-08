@@ -1,6 +1,6 @@
 use crate::ros::{node::NodeError, SubscriptionId, SubscriptionSinkBase};
+use bytes::Bytes;
 use tokio::sync::oneshot;
-use tungstenite::Bytes;
 
 pub enum NodeCommand {
     Connect {

@@ -9,18 +9,19 @@ edition = "2021"
 [dependencies]
 ros_interfaces = { workspace = true }
 dioxus = { version = "0.7.1", features = ["router"] }
+bytes = "1.12"
 futures-util = "0.3.34"
+hmac = "0.12"
+sha2 = "0.10"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
-tokio = { version = "1.53.1", features = ["net", "sync", "macros", "time"] }
-tokio-tungstenite = "0.30.0"
-tungstenite = "0.30.0"
+tokio = { version = "1.53.1", features = ["sync", "macros", "time", "rt"] }
 cdr = "0.2.4"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
-agent = { path = "../agent" }
 
 [dev-dependencies]
 foxglove = { version = "0.30.3", default-features = false, features = ["websocket"] }
+tempfile = "3"
 # runtime for #[tokio::test]
 tokio = { version = "1.53.1", features = ["rt", "macros", "time", "net", "test-util"] }
 
@@ -32,3 +33,17 @@ web = ["dioxus/web"]
 desktop = ["dioxus/desktop"]
 # The feature that are only required for the mobile = ["dioxus/mobile"] build target should be optional and only enabled in the mobile = ["dioxus/mobile"] feature
 mobile = ["dioxus/mobile"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+agent = { path = "../agent" }
+tokio = { version = "1.53.1", features = ["net", "fs", "io-util"] }
+tokio-tungstenite = "0.30.0"
+tungstenite = "0.30.0"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+gloo-net = { version = "0.6", default-features = false, features = ["websocket"] }
+gloo-timers = { version = "0.3", features = ["futures"] }
+js-sys = "0.3.104"
+wasm-bindgen = "0.2.127"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3.104", features = ["Blob", "File"] }
