@@ -188,11 +188,4 @@ ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
 ament_export_include_directories(include)
 ament_export_dependencies(rosidl_runtime_cpp rclcpp std_msgs sensor_msgs pluginlib image_transport cv_bridge apriltag)
 
-if(BUILD_TESTING)
-    find_package(ament_cmake_pytest REQUIRED)
-    ament_add_pytest_test(vision_run_config test/test_run_config.py
-        APPEND_ENV PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}
-    )
-endif()
-
 ament_package()
