@@ -87,8 +87,8 @@ void LazyCameraPublisher<MessageT>::initialize(
   last_debug_time_.reset();
   camera_topic_ = camera_topic;
   node_ = &node;
-  cv_debug_pub_ = image_transport::create_publisher(node_, "/cv/debug", rclcpp::QoS(1).get_rmw_qos_profile());
-  cv_result_pub_ = node_->create_publisher<MessageT>("/cv/result", 10);
+  cv_debug_pub_ = image_transport::create_publisher(node_, "cv/debug", rclcpp::QoS(1).get_rmw_qos_profile());
+  cv_result_pub_ = node_->create_publisher<MessageT>("cv/result", 10);
 
   start();
 }
