@@ -4,7 +4,6 @@
 # Usage:
 #   ./deploy.sh                 # Deploy latest build
 #   ./deploy.sh abc123f         # Deploy specific build by short SHA
-#   ./deploy.sh --archive PATH  # Install a tarball already on this Pi
 #   ./deploy.sh --list          # List available builds
 #   ./deploy.sh --status        # Show current/previous release state
 #
@@ -46,7 +45,6 @@ Options:
 Examples:
   $0             Deploy latest build
   $0 abc123f     Deploy specific build
-  $0 --archive /tmp/ros2-build-abc123f.tar.gz
   $0 --list      List available builds
   $0 --status    Show current and previous release links
 
@@ -99,6 +97,49 @@ get_release_json_by_sha() {
     release_name="$(deploy_release_name_for_sha "${1:-}")"
     deploy_fetch_release_by_tag "$repo" "$release_name"
 }
+
+# Stage the archive before changing the release that autonomy will load.
+install_local_archive() (
+    local archive="$1" name stage_dir release_dir
+    local DEPLOY_ROOT="${DEPLOY_ROOT:-$(deploy_root_default)}"
+    deploy_require_cmds python3 gzip flock
+    mkdir -p -- "$DEPLOY_ROOT"
+    DEPLOY_ROOT="$(cd "$DEPLOY_ROOT" && pwd -P)"
+    deploy_init_paths
+    deploy_prepare_root
+    exec 9>"$DEPLOY_ROOT/.install.lock"
+    flock 9
+    stage_dir="$(mktemp -d "$RELEASES_DIR/.staging.XXXXXX")"
+    trap 'rm -rf -- "$stage_dir"' EXIT
+
+    deploy_info "Validating and extracting $archive"
+    gzip -t < "$archive"
+    python3 - "$archive" "$stage_dir" <<'PY'
+import sys
+import tarfile
+from pathlib import Path
+
+archive, destination = sys.argv[1:]
+try:
+    with tarfile.open(archive, "r:gz") as bundle:
+        bundle.extractall(destination, filter="data")
+except (OSError, tarfile.TarError) as error:
+    sys.exit(f"Invalid deployment archive: {error}")
+
+if not (Path(destination) / "install" / "setup.bash").is_file():
+    sys.exit("Deployment archive is missing install/setup.bash")
+PY
+
+    name="${archive##*/}"
+    name="${name%.tar.gz}"
+    release_dir="$(deploy_release_dir_for_name "local-${name//[^a-zA-Z0-9._-]/-}")"
+    if [[ -e "$release_dir" || -L "$release_dir" ]]; then
+        release_dir="$release_dir.${stage_dir##*.}"
+    fi
+    mv -- "$stage_dir" "$release_dir"
+    deploy_update_release_links "$release_dir"
+    deploy_info "Selected release $release_dir"
+)
 
 install_release_from_json() {
     local release_json="$1"
@@ -175,10 +216,10 @@ main() {
             if [[ $# -ne 2 || "$2" != *.tar.gz ]]; then
                 deploy_error "Usage: $0 --archive PATH.tar.gz"
             fi
-            local archive_basename="${2##*/}"
-            archive_basename="${archive_basename%.tar.gz}"
-            deploy_install_archive "$2" "local-${archive_basename//[^a-zA-Z0-9._-]/-}" "$SCRIPT_DIR/hardware/runtime_fleet.sh"
-            show_status
+            if [[ ! -f "$2" || ! -r "$2" ]]; then
+                deploy_error "Archive is not a readable file: $2"
+            fi
+            install_local_archive "$2"
             ;;
         "")
             check_deps
