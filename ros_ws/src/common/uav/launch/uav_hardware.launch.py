@@ -8,6 +8,7 @@ from launch import Action, LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
     ExecuteProcess,
+    GroupAction,
     OpaqueFunction,
     RegisterEventHandler,
     SetEnvironmentVariable,
@@ -16,7 +17,7 @@ from launch.actions import (
 from launch.event_handlers import OnProcessExit
 from launch.events import matches_action
 from launch.events.process import SignalProcess
-from launch_ros.actions import Node
+from launch_ros.actions import Node, PushROSNamespace
 from pydantic import ValidationError
 from uav.vehicles.AirframeClass import PX4Airframe
 from vehicle_common.launch_utils import (
@@ -24,6 +25,7 @@ from vehicle_common.launch_utils import (
     TraceMode,
     check_unknown_launch_args,
     get_logger,
+    include_launch,
     is_truthy,
     mission_trace,
     trace_argument,
@@ -41,6 +43,7 @@ class Args(StrEnum):
     MISSION_PACKAGE = "mission_package"
     NS_ID = "ns_id"
     AIRFRAME = "airframe"
+    CAMERA_CONFIG = "camera_config"
     ENABLE_ULOG = "ulog"
     MAVPROXY = "mavproxy"
     PEERS = "peers"
@@ -125,7 +128,7 @@ def launch_setup(context) -> list[Action]:
         output="screen",
         name="MicroXRCEAgent",
     )
-    actions = mission_trace(config[Args.TRACE])
+    actions: list[Action] = mission_trace(config[Args.TRACE])
     if pi is not None:
         # The Pi's hostname gives the ROS domain: 6 on air-06.
         # Each drone gets its own domain, so DDS never crosses the mesh.
@@ -146,6 +149,16 @@ def launch_setup(context) -> list[Action]:
     actions += [
         mode_manager,
         middleware,
+        GroupAction(
+            [
+                PushROSNamespace(vehicle_ns),
+                include_launch(
+                    "pennair_vision",
+                    "vision.launch.py",
+                    launch_arguments={"camera_config": config[Args.CAMERA_CONFIG]},
+                ),
+            ]
+        ),
     ]
 
     mavlink_uart = pi_mavlink_uart()
@@ -266,6 +279,11 @@ def generate_launch_description():
                 Args.AIRFRAME,
                 default_value="quadcopter",
                 description="UAV airframe to load. Run 'ros2 run pennair_cli pennair airframe ls' to see all available airframes.",
+            ),
+            DeclareLaunchArgument(
+                Args.CAMERA_CONFIG,
+                default_value="",
+                description="Vision configuration name or YAML path. Omit for camera driver defaults.",
             ),
             DeclareLaunchArgument(
                 Args.ENABLE_ULOG,
