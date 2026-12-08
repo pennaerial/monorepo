@@ -1,0 +1,10 @@
+camera_config: ../cameras/width_1280.yaml
+
+vision:
+  plugins: []
+
+recording:
+  enabled: true
+  topics:
+    - camera/image_raw
+    - camera/camera_info
