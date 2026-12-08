@@ -465,19 +465,7 @@ deploy_update_release_links() {
         ln -sfn "$current_target" "$PREVIOUS_LINK"
     fi
 
-    # Replace the symlink in one operation so readers always see a workspace.
-    python3 - "$release_dir" "$CURRENT_LINK" <<'PY'
-import os
-import sys
-import tempfile
-from pathlib import Path
-
-release, current = map(Path, sys.argv[1:])
-with tempfile.TemporaryDirectory(dir=current.parent) as staging:
-    link = Path(staging) / "current"
-    link.symlink_to(release)
-    os.replace(link, current)
-PY
+    ln -sfn "$release_dir" "$CURRENT_LINK"
 }
 
 deploy_release_dir_for_name() {
@@ -485,6 +473,8 @@ deploy_release_dir_for_name() {
     printf '%s/%s' "$RELEASES_DIR" "$release_name"
 }
 
+# Validates and unpacks a local archive before selecting it as the current release.
+# The caller owns the original archive and decides when to restart autonomy.
 deploy_install_archive() (
     local archive="$1" release_name="$2" runtime_helper="${3:-}" stage_dir release_dir
     if [[ ! -f "$archive" || ! -r "$archive" ]]; then

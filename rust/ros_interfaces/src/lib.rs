@@ -187,27 +187,26 @@ pub mod geometry_msgs {
 pub mod pennair_deployment_interfaces {
 
     pub mod srv {
-        /// Marker type for the `pennair_deployment_interfaces/srv/ArchiveChallenge` service.
-        pub struct ArchiveChallenge;
+        /// Marker type for the `pennair_deployment_interfaces/srv/GetUploadId` service.
+        pub struct GetUploadId;
 
-        impl crate::RosService for ArchiveChallenge {
-            type Request = ArchiveChallenge_Request;
-            type Response = ArchiveChallenge_Response;
-            const TYPE_NAME: &'static str = "pennair_deployment_interfaces/srv/ArchiveChallenge";
+        impl crate::RosService for GetUploadId {
+            type Request = GetUploadId_Request;
+            type Response = GetUploadId_Response;
+            const TYPE_NAME: &'static str = "pennair_deployment_interfaces/srv/GetUploadId";
         }
 
         #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-        pub struct ArchiveChallenge_Request {
+        pub struct GetUploadId_Request {
             pub structure_needs_at_least_one_member: u8,
         }
 
-        impl ArchiveChallenge_Request {
-            pub const SERVICE_NAME: &'static str = "/pennair/deployment/archive_challenge";
+        impl GetUploadId_Request {
+            pub const SERVICE_NAME: &'static str = "/pennair/deployment/get_upload_id";
         }
 
-        impl crate::RosMessage for ArchiveChallenge_Request {
-            const TYPE_NAME: &'static str =
-                "pennair_deployment_interfaces/srv/ArchiveChallenge_Request";
+        impl crate::RosMessage for GetUploadId_Request {
+            const TYPE_NAME: &'static str = "pennair_deployment_interfaces/srv/GetUploadId_Request";
 
             fn serialize(&self) -> Result<Vec<u8>, cdr::Error> {
                 cdr::serialize::<_, _, cdr::CdrLe>(self, cdr::Infinite)
@@ -219,13 +218,13 @@ pub mod pennair_deployment_interfaces {
         }
 
         #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-        pub struct ArchiveChallenge_Response {
-            pub nonce: [u8; 32],
+        pub struct GetUploadId_Response {
+            pub upload_id: [u8; 32],
         }
 
-        impl crate::RosMessage for ArchiveChallenge_Response {
+        impl crate::RosMessage for GetUploadId_Response {
             const TYPE_NAME: &'static str =
-                "pennair_deployment_interfaces/srv/ArchiveChallenge_Response";
+                "pennair_deployment_interfaces/srv/GetUploadId_Response";
 
             fn serialize(&self) -> Result<Vec<u8>, cdr::Error> {
                 cdr::serialize::<_, _, cdr::CdrLe>(self, cdr::Infinite)
@@ -248,15 +247,15 @@ pub mod pennair_deployment_interfaces {
         #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
         pub struct UploadArchive_Request {
             pub filename: std::string::String,
-            pub size: u64,
-            pub offset: u64,
-            pub data: Vec<u8>,
-            pub proof: [u8; 32],
+            pub archive_size_bytes: u64,
+            pub chunk_offset: u64,
+            pub chunk_bytes: Vec<u8>,
+            pub authentication_tag: [u8; 32],
         }
 
         impl UploadArchive_Request {
             pub const SERVICE_NAME: &'static str = "/pennair/deployment/upload_archive";
-            pub const PROOF_CONTEXT: &'static str = "pennair:upload-archive:v1";
+            pub const HMAC_CONTEXT: &'static str = "pennair:upload-archive:v1";
             pub const MAX_ARCHIVE_SIZE: u64 = 268435456;
             pub const MAX_CHUNK_SIZE: u32 = 262144;
             pub const MIN_TOKEN_SIZE: u32 = 32;
@@ -277,7 +276,7 @@ pub mod pennair_deployment_interfaces {
 
         #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
         pub struct UploadArchive_Response {
-            pub received: u64,
+            pub bytes_received: u64,
         }
 
         impl crate::RosMessage for UploadArchive_Response {

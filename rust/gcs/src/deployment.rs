@@ -3,78 +3,80 @@ use crate::ros::{NodeError, NodeHandle};
 use bytes::Bytes;
 use hmac::Mac;
 use ros_interfaces::pennair_deployment_interfaces::srv::{
-    ArchiveChallenge, ArchiveChallenge_Request, UploadArchive, UploadArchive_Request,
+    GetUploadId, GetUploadId_Request, UploadArchive, UploadArchive_Request,
 };
 use std::{ops::Range, time::Duration};
 
+/// Requests an upload ID, then reads and sends one chunk at a time.
+/// Returns success after the Pi confirms it installed the complete archive.
 pub async fn upload_archive(
     node: &NodeHandle,
     token: &str,
     filename: &str,
-    size: u64,
+    archive_size_bytes: u64,
     mut read_chunk: impl AsyncFnMut(Range<u64>) -> Result<Bytes, String>,
-    mut progress: impl FnMut(u64),
+    mut report_progress: impl FnMut(u64),
 ) -> Result<(), String> {
     if !filename.ends_with(".tar.gz") || filename.len() > 128 {
         return Err("Choose a .tar.gz bundle with a filename of at most 128 bytes.".into());
     }
-    if size == 0 || size > UploadArchive_Request::MAX_ARCHIVE_SIZE {
+    if archive_size_bytes == 0 || archive_size_bytes > UploadArchive_Request::MAX_ARCHIVE_SIZE {
         return Err("Choose a bundle between 1 byte and 256 MiB.".into());
     }
     if token.len() < UploadArchive_Request::MIN_TOKEN_SIZE as usize {
         return Err("Enter the Pi's deployment token.".into());
     }
 
-    let mut discovery_retries = 50;
-    let nonce = loop {
+    // The Pi announces its services just after the WebSocket connection opens.
+    let mut service_discovery_retries = 50;
+    let upload_id = loop {
         let result = node
-            .call_service::<ArchiveChallenge>(
-                ArchiveChallenge_Request::SERVICE_NAME,
-                &ArchiveChallenge_Request {
+            .call_service::<GetUploadId>(
+                GetUploadId_Request::SERVICE_NAME,
+                &GetUploadId_Request {
                     structure_needs_at_least_one_member: 0,
                 },
                 Duration::from_secs(5),
             )
             .await;
         match result {
-            Ok(response) => break response.nonce,
-            Err(NodeError::ServiceNotAdvertised(_)) if discovery_retries > 0 => {
-                discovery_retries -= 1;
-                #[cfg(not(target_arch = "wasm32"))]
+            Ok(response) => break response.upload_id,
+            Err(NodeError::ServiceNotAdvertised(_)) if service_discovery_retries > 0 => {
+                service_discovery_retries -= 1;
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                #[cfg(target_arch = "wasm32")]
-                gloo_timers::future::TimeoutFuture::new(100).await;
             }
             Err(error) => return Err(error.to_string()),
         }
     };
 
-    let mut offset = 0;
-    while offset < size {
-        let end = (offset + u64::from(UploadArchive_Request::MAX_CHUNK_SIZE)).min(size);
-        let data = read_chunk(offset..end).await?;
-        if data.len() as u64 != end - offset {
+    let mut chunk_offset = 0;
+    while chunk_offset < archive_size_bytes {
+        let chunk_end = (chunk_offset + u64::from(UploadArchive_Request::MAX_CHUNK_SIZE))
+            .min(archive_size_bytes);
+        let chunk_bytes = read_chunk(chunk_offset..chunk_end).await?;
+        if chunk_bytes.len() as u64 != chunk_end - chunk_offset {
             return Err("The bundle changed while it was being read. Select it again.".into());
         }
         let mut request = UploadArchive_Request {
             filename: filename.into(),
-            size,
-            offset,
-            data: data.to_vec(),
-            proof: [0; 32],
+            archive_size_bytes,
+            chunk_offset,
+            chunk_bytes: chunk_bytes.to_vec(),
+            authentication_tag: [0; 32],
         };
-        request.proof = archive_chunk_mac(token, &nonce, &request)
+        request.authentication_tag = archive_chunk_mac(token, &upload_id, &request)
             .finalize()
             .into_bytes()
             .into();
-        if end == size {
-            progress(size);
+        if chunk_end == archive_size_bytes {
+            report_progress(archive_size_bytes);
         }
+        // The Pi installs the archive before answering the final request.
         let response = node
             .call_service::<UploadArchive>(
                 UploadArchive_Request::SERVICE_NAME,
                 &request,
-                if end == size {
+                if chunk_end == archive_size_bytes {
                     Duration::from_secs(15 * 60)
                 } else {
                     Duration::from_secs(30)
@@ -82,12 +84,12 @@ pub async fn upload_archive(
             )
             .await
             .map_err(|error| error.to_string())?;
-        if response.received != end {
-            return Err("The Pi acknowledged an unexpected archive offset.".into());
+        if response.bytes_received != chunk_end {
+            return Err("The Pi acknowledged an unexpected number of bytes.".into());
         }
-        offset = end;
-        if offset < size {
-            progress(offset);
+        chunk_offset = chunk_end;
+        if chunk_offset < archive_size_bytes {
+            report_progress(chunk_offset);
         }
     }
     Ok(())

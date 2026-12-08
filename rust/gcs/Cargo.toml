@@ -7,6 +7,7 @@ edition = "2021"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
+agent = { path = "../agent" }
 ros_interfaces = { workspace = true }
 dioxus = { version = "0.7.1", features = ["router"] }
 bytes = "1.12"
@@ -15,7 +16,8 @@ hmac = "0.12"
 sha2 = "0.10"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
-tokio = { version = "1.53.1", features = ["sync", "macros", "time", "rt"] }
+tokio = { version = "1.53.1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-tungstenite = "0.30.0"
 cdr = "0.2.4"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 
@@ -27,23 +29,7 @@ tokio = { version = "1.53.1", features = ["rt", "macros", "time", "net", "test-u
 
 [features]
 default = ["desktop"]
-# The feature that are only required for the web = ["dioxus/web"] build target should be optional and only enabled in the web = ["dioxus/web"] feature
-web = ["dioxus/web"]
 # The feature that are only required for the desktop = ["dioxus/desktop"] build target should be optional and only enabled in the desktop = ["dioxus/desktop"] feature
 desktop = ["dioxus/desktop"]
 # The feature that are only required for the mobile = ["dioxus/mobile"] build target should be optional and only enabled in the mobile = ["dioxus/mobile"] feature
 mobile = ["dioxus/mobile"]
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-agent = { path = "../agent" }
-tokio = { version = "1.53.1", features = ["net", "fs", "io-util"] }
-tokio-tungstenite = "0.30.0"
-tungstenite = "0.30.0"
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-gloo-net = { version = "0.6", default-features = false, features = ["websocket"] }
-gloo-timers = { version = "0.3", features = ["futures"] }
-js-sys = "0.3.104"
-wasm-bindgen = "0.2.127"
-wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3.104", features = ["Blob", "File"] }

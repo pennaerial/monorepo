@@ -20,7 +20,7 @@ project/
 
 ### Automatic Tailwind (Dioxus 0.7+)
 
-As of Dioxus 0.7, there no longer is a need to manually install tailwind. Simply `dx serve` and you're good to go!
+Dioxus 0.7 runs Tailwind automatically when you start the development server.
 
 Automatic tailwind is supported by checking for a file called `tailwind.css` in your app's manifest directory (next to Cargo.toml). To customize the file, use the dioxus.toml:
 
@@ -44,14 +44,9 @@ npx @tailwindcss/cli -i ./input.css -o ./assets/tailwind.css --watch
 
 ### Serving Your App
 
-Run the following command in the root of your project to start developing with the default platform:
+Run the desktop app from `rust/gcs/` with hot patching enabled.
 
 ```bash
-dx serve
-```
-
-To run for a different platform, use the `--platform platform` flag. E.g.
-```bash
-dx serve --platform desktop
+dx serve --desktop --hot-patch
 ```
 

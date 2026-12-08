@@ -3,7 +3,7 @@ use foxglove::{
     websocket::service::{ClientId, Service, ServiceSchema},
 };
 
-pub use crate::deployment::ArchiveDeployment;
+pub use crate::deployment::ArchiveDeploymentConfig;
 use crate::deployment::ArchiveUploads;
 use crate::heartbeat::AgentHeartbeat;
 use crate::timer::Timer;
@@ -112,9 +112,10 @@ impl AgentServer {
         })])
     }
 
+    /// Adds archive upload services to the Pi agent's existing Foxglove server.
     pub fn enable_archive_deployment(
         &self,
-        config: ArchiveDeployment,
+        config: ArchiveDeploymentConfig,
     ) -> Result<(), FoxgloveError> {
         self.server
             .add_services(self.archive_uploads.services(config))
@@ -188,6 +189,8 @@ impl AgentServer {
     }
 }
 
+/// Decodes each Foxglove request, passes it and the caller's connection ID to the handler,
+/// and encodes the reply. The handler runs on a separate thread so it can do file I/O.
 pub(crate) fn ros_service<S: RosService>(
     name: &str,
     handler: impl Fn(ClientId, S::Request) -> Result<S::Response, String> + Send + Sync + 'static,

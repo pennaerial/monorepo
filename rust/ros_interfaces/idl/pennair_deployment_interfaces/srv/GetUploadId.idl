@@ -1,0 +1,14 @@
+module pennair_deployment_interfaces {
+  module srv {
+    module GetUploadId_Request_Constants {
+      const string SERVICE_NAME = "/pennair/deployment/get_upload_id";
+    };
+    struct GetUploadId_Request {
+      uint8 structure_needs_at_least_one_member;
+    };
+    struct GetUploadId_Response {
+      // Random ID issued by the Pi for one upload. Used to authenticate each chunk.
+      uint8 upload_id[32];
+    };
+  };
+};

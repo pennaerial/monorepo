@@ -1,6 +1,5 @@
 mod components;
 mod hooks;
-#[cfg(not(target_arch = "wasm32"))]
 use gcs::discovery::{run_discovery_task, DiscoveredAgents};
 use gcs::ros;
 mod routes;
@@ -25,7 +24,6 @@ fn main() {
 
 #[component]
 fn App() -> Element {
-    #[cfg(not(target_arch = "wasm32"))]
     use_agent_discovery();
 
     // sidebar state
@@ -37,14 +35,7 @@ fn App() -> Element {
     let node_handle = use_context_provider(|| {
         let (node_handle, mut node) = RosNode::new(64); // channel depth 64
 
-        #[cfg(not(target_arch = "wasm32"))]
         tokio::spawn(async move {
-            if let Err(e) = node.spin().await {
-                error!("Node stopped: {:?}", e);
-            }
-        });
-        #[cfg(target_arch = "wasm32")]
-        spawn(async move {
             if let Err(e) = node.spin().await {
                 error!("Node stopped: {:?}", e);
             }
@@ -79,7 +70,6 @@ fn App() -> Element {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn use_agent_discovery() {
     let discovered_agents = use_signal_sync(DiscoveredAgents::new);
     let shutdown_tx = use_hook(|| {

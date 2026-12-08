@@ -108,28 +108,34 @@ round_trip!(
     [x, y, z, w]
 );
 round_trip!(
-    test_0007_pennair_deployment_interfaces_srv_archivechallenge_request,
-    ros_interfaces::pennair_deployment_interfaces::srv::ArchiveChallenge_Request,
-    "pennair_deployment_interfaces/srv/ArchiveChallenge_Request",
+    test_0007_pennair_deployment_interfaces_srv_getuploadid_request,
+    ros_interfaces::pennair_deployment_interfaces::srv::GetUploadId_Request,
+    "pennair_deployment_interfaces/srv/GetUploadId_Request",
     [structure_needs_at_least_one_member]
 );
 round_trip!(
-    test_0008_pennair_deployment_interfaces_srv_archivechallenge_response,
-    ros_interfaces::pennair_deployment_interfaces::srv::ArchiveChallenge_Response,
-    "pennair_deployment_interfaces/srv/ArchiveChallenge_Response",
-    [nonce]
+    test_0008_pennair_deployment_interfaces_srv_getuploadid_response,
+    ros_interfaces::pennair_deployment_interfaces::srv::GetUploadId_Response,
+    "pennair_deployment_interfaces/srv/GetUploadId_Response",
+    [upload_id]
 );
 round_trip!(
     test_0009_pennair_deployment_interfaces_srv_uploadarchive_request,
     ros_interfaces::pennair_deployment_interfaces::srv::UploadArchive_Request,
     "pennair_deployment_interfaces/srv/UploadArchive_Request",
-    [filename, size, offset, data, proof]
+    [
+        filename,
+        archive_size_bytes,
+        chunk_offset,
+        chunk_bytes,
+        authentication_tag
+    ]
 );
 round_trip!(
     test_0010_pennair_deployment_interfaces_srv_uploadarchive_response,
     ros_interfaces::pennair_deployment_interfaces::srv::UploadArchive_Response,
     "pennair_deployment_interfaces/srv/UploadArchive_Response",
-    [received]
+    [bytes_received]
 );
 round_trip!(
     test_0011_rcl_interfaces_msg_log,
