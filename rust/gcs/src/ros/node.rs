@@ -298,7 +298,12 @@ impl RosNode {
 
     async fn handle_server_message(&mut self, message: ServerMessage) {
         match message {
-            ServerMessage::ServerDisconnected => debug!("Foxglove connection closed"),
+            ServerMessage::ServerDisconnected => {
+                debug!("Foxglove bridge connection closed");
+                if let Err(error) = self.disconnect().await {
+                    error!(%error, "Foxglove disconnect cleanup failed");
+                }
+            }
             ServerMessage::ServerInfo(server_info) => info!(?server_info),
             ServerMessage::Advertise(advertise) => {
                 for channel in advertise.channels {
@@ -538,5 +543,57 @@ impl NodeHandle {
             .map_err(|_| NodeError::NodeStopped)?; // command coudn't be sent
 
         response.await.map_err(|_| NodeError::NodeStopped)? // couldn't receive a response from node
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ros_interfaces::std_msgs::msg::Int32;
+
+    #[tokio::test]
+    async fn disconnect_clears_session_state_and_preserves_live_subscription() {
+        let (_handle, mut node) = RosNode::new(4);
+
+        // Seed the advertisements and an in-flight service call.
+        let channel = serde_json::from_str(
+            r#"{"id":1,"topic":"/counter","encoding":"cdr","schemaName":"std_msgs/msg/Int32","schema":""}"#,
+        )
+        .unwrap();
+        let service = serde_json::from_str(
+            r#"{"id":2,"name":"/add_two_ints","type":"example_interfaces/srv/AddTwoInts"}"#,
+        )
+        .unwrap();
+        node.advertised_channels.insert(1, channel);
+        node.advertised_services.insert(2, service);
+        let (call_reply, mut call_result) = oneshot::channel();
+        node.pending_service_calls.insert(
+            3,
+            PendingServiceCall { service_id: 2, reply: call_reply },
+        );
+
+        // Give the node one live subscriber and one whose receiver was dropped.
+        let (live, _messages) = mpsc::channel::<Int32>(1);
+        let (closed, messages) = mpsc::channel::<Int32>(1);
+        drop(messages);
+        node.add_sink(4, Box::new(SubscriptionSink::new("/counter".into(), live)));
+        node.add_sink(5, Box::new(SubscriptionSink::new("/closed".into(), closed)));
+
+        // Exercise the manual command and verify it acknowledges cleanup.
+        let (reply, mut result) = oneshot::channel();
+        node.handle_command(NodeCommand::Disconnect { reply }).await;
+        result.try_recv().unwrap().unwrap();
+
+        // Old wire state is cleared, and the live sink is ready for readvertisement.
+        assert!(node.advertised_channels.is_empty());
+        assert!(node.advertised_services.is_empty());
+        assert!(node.pending_service_calls.is_empty());
+        assert!(matches!(call_result.try_recv(), Ok(Err(NodeError::Disconnected))));
+        assert!(node.subscriptions.is_empty());
+        assert_eq!(node.pending_subscribes.len(), 1);
+        let pending = &node.pending_subscribes["/counter"];
+        assert_eq!(pending.len(), 1);
+        assert!(!pending[0].sink.is_closed());
+        assert!(pending[0].reply.is_none());
     }
 }
