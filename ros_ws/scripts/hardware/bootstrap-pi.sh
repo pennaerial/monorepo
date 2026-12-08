@@ -486,7 +486,7 @@ if [[ -z "$MISSION_STARTED_MARKER" ]]; then
     MISSION_STARTED_MARKER="${DEPLOY_ROOT%/}/state/mission-started"
 fi
 
-# Workspace for source deployments before a bundle is selected.
+# colcon workspace that `pennair push` syncs and builds
 if [[ -z "${ROS_WORKSPACE:-}" ]]; then
     ROS_WORKSPACE="$(getent passwd "$DEPLOY_USER" | cut -d: -f6)/monorepo/ros_ws"
 fi

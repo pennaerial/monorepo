@@ -473,62 +473,6 @@ deploy_release_dir_for_name() {
     printf '%s/%s' "$RELEASES_DIR" "$release_name"
 }
 
-# Validates and unpacks a local archive before selecting it as the current release.
-# The caller owns the original archive and decides when to restart autonomy.
-deploy_install_archive() (
-    local archive="$1" release_name="$2" runtime_helper="${3:-}" stage_dir release_dir
-    if [[ ! -f "$archive" || ! -r "$archive" ]]; then
-        deploy_error "Archive is not a readable file: $archive"
-    fi
-    if [[ ! "$release_name" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
-        deploy_error "Invalid release name: $release_name"
-    fi
-
-    deploy_require_cmds python3 gzip flock
-    deploy_init_paths
-    mkdir -p -- "$DEPLOY_ROOT"
-    DEPLOY_ROOT="$(cd "$DEPLOY_ROOT" && pwd -P)"
-    deploy_init_paths
-    deploy_prepare_root
-    # Link changes and reinstalling the same bundle are serialized per deploy root.
-    exec 9>"$DEPLOY_ROOT/.install.lock"
-    flock 9
-    stage_dir="$(mktemp -d "${RELEASES_DIR}/.staging.XXXXXX")"
-    trap 'rm -rf -- "$stage_dir"' EXIT
-
-    deploy_info "Validating and extracting $archive"
-    gzip -t < "$archive"
-    python3 - "$archive" "$stage_dir" <<'PY'
-import sys
-import tarfile
-from pathlib import Path
-
-archive, destination = sys.argv[1:]
-try:
-    with tarfile.open(archive, "r:gz") as bundle:
-        bundle.extractall(destination, filter="data")
-except (OSError, tarfile.TarError) as error:
-    sys.exit(f"Invalid deployment archive: {error}")
-
-setup = Path(destination) / "install" / "setup.bash"
-if not setup.is_file():
-    sys.exit("Deployment archive is missing install/setup.bash")
-PY
-
-    if [[ -n "$runtime_helper" && -f "$runtime_helper" ]]; then
-        deploy_install_runtime_helper "$runtime_helper"
-    fi
-
-    release_dir="$(deploy_release_dir_for_name "$release_name")"
-    if [[ -e "$release_dir" || -L "$release_dir" ]]; then
-        # A retry must leave the earlier release available for rollback.
-        release_dir="$release_dir.${stage_dir##*.}"
-    fi
-    mv -- "$stage_dir" "$release_dir"
-    deploy_update_release_links "$release_dir"
-    deploy_info "Selected release $release_dir"
-)
-
 deploy_install_runtime_helper() {
     local source_file="${1:-}"
     if [[ -z "$source_file" ]]; then
