@@ -107,7 +107,6 @@ impl RosNode {
 
     /// Runs the node's receive loop and callbacks
     pub async fn spin(&mut self) -> Result<(), NodeError> {
-        let mut server_receiver = self.foxglove_client.get_receiver();
         debug!("Node spinning");
         loop {
             tokio::select! {
@@ -118,7 +117,7 @@ impl RosNode {
                     self.handle_command(command).await;
                 }
 
-                message = server_receiver.recv() => {
+                message = self.foxglove_client.recv() => {
                     match message {
                         Ok(server_message) => self.handle_server_message(server_message).await,
                         Err(e) => error!("{e}"),
@@ -196,7 +195,7 @@ impl RosNode {
                     }
                 }
             },
-            _ => (),
+            NodeCommand::Disconnect { reply } => (),
         }
     }
 
@@ -266,6 +265,7 @@ impl RosNode {
 
     async fn handle_server_message(&mut self, message: ServerMessage) {
         match message {
+            ServerMessage::ServerDisconnected => debug!("Foxglove connection closed"),
             ServerMessage::ServerInfo(server_info) => info!(?server_info),
             ServerMessage::Advertise(advertise) => {
                 for channel in advertise.channels {

@@ -16,7 +16,7 @@ pub type CallId = u32;
 pub enum ServerMessage {
     // Open,
     // Error,
-    // Close,
+    ServerDisconnected,
     #[serde(rename = "serverInfo")]
     ServerInfo(ServerInfo),
     // Status,
