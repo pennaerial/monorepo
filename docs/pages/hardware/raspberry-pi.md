@@ -72,6 +72,25 @@ after the card was flashed, install them and push again:
 pennair deps sync --prod --host penn@air-09.local
 ```
 
+### Install a prebuilt bundle already on the Pi
+
+Run this on the Pi with an ARM64 bundle from the ARM Fallback workflow:
+
+```bash
+ros_ws/scripts/deploy.sh --archive /path/to/ros2-build-abc123f.tar.gz
+```
+
+This uses the same Pi-side installer as `push-deploy.sh` and selects the
+unpacked workspace under `~/pennair-deploy/current`.
+It leaves the archive on disk and the running service alone. Bootstrap using
+the current `ros_ws/scripts/hardware/bootstrap-pi.sh` so the service loads
+that workspace when it starts. Once the unit is configured, restart it to use
+the selected release:
+
+```bash
+sudo systemctl restart pennair-autonomy.service
+```
+
 ## 4. Check the mesh
 
 Plug in the USB Wi-Fi adapter. On the Pi, run:

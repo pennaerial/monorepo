@@ -363,9 +363,9 @@ After=network-online.target pigpiod.service
 Type=simple
 User=${DEPLOY_USER}
 Group=${DEPLOY_USER}
-WorkingDirectory=${ROS_WORKSPACE}
+WorkingDirectory=${DEPLOY_ROOT}
 Environment=DEPLOY_ROOT=${DEPLOY_ROOT}
-Environment=CURRENT_RELEASE=${ROS_WORKSPACE}
+Environment=PENNAIR_FALLBACK_WORKSPACE=${ROS_WORKSPACE}
 Environment=RUNTIME_FLEET_CONFIG=${DEPLOY_ROOT}/config/runtime_fleet.yaml
 Environment=PENNAIR_MISSION_STARTED_MARKER_PATH=${MISSION_STARTED_MARKER}
 ExecStart=${DEPLOY_ROOT}/bin/runtime_fleet
@@ -486,7 +486,7 @@ if [[ -z "$MISSION_STARTED_MARKER" ]]; then
     MISSION_STARTED_MARKER="${DEPLOY_ROOT%/}/state/mission-started"
 fi
 
-# colcon workspace that `pennair push` syncs and builds
+# Workspace for source deployments before a bundle is selected.
 if [[ -z "${ROS_WORKSPACE:-}" ]]; then
     ROS_WORKSPACE="$(getent passwd "$DEPLOY_USER" | cut -d: -f6)/monorepo/ros_ws"
 fi

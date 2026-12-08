@@ -14,6 +14,9 @@ else
 fi
 
 CURRENT_RELEASE="${CURRENT_RELEASE:-$DEPLOY_ROOT/current}"
+if [[ ! -e "$CURRENT_RELEASE" && ! -L "$CURRENT_RELEASE" && -n "${PENNAIR_FALLBACK_WORKSPACE:-}" ]]; then
+    CURRENT_RELEASE="$PENNAIR_FALLBACK_WORKSPACE"
+fi
 RUNTIME_CONFIG="${RUNTIME_FLEET_CONFIG:-$DEPLOY_ROOT/config/runtime_fleet.yaml}"
 ROS_SETUP="${ROS_SETUP:-/opt/ros/jazzy/setup.bash}"
 
@@ -41,6 +44,7 @@ fi
 
 # shellcheck disable=SC1090
 source "$CURRENT_RELEASE/install/setup.bash"
+cd "$CURRENT_RELEASE"
 
 if [[ -n "${RUNTIME_FLEET_CMD:-}" ]]; then
     info "Starting configured runtime command"
