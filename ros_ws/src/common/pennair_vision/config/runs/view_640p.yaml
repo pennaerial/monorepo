@@ -1,4 +1,4 @@
 camera:
   output_width: 640
   parameters:
-    format: RGB888
+    format: YUYV

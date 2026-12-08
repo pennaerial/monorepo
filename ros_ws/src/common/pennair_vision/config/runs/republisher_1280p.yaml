@@ -12,5 +12,5 @@ vision:
 recording:
   enabled: true
   topics:
-    - /cv/result
-    - /cv/debug
+    - cv/result
+    - cv/debug

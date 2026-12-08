@@ -1,7 +1,10 @@
 profiles:
   # force 2x2 camera binning to downsize image resolutions and improve fps
+
+  # picam 2
   imx219:
     sensor_mode: "1640:1232"
 
+  # picam 3
   imx708:
     sensor_mode: "2304:1296"
