@@ -43,14 +43,9 @@ def launch_setup(context) -> list[Action]:
     run = load_camera_config(camera_config, config_directory) if camera_config else {}
 
     vision = run.get("vision", {})
-    vision_params = dict(vision.get("parameters", {}))
     plugins_arg = config[Args.PLUGINS].strip()
     plugins = ast.literal_eval(plugins_arg) if plugins_arg else vision.get("plugins", [])
     camera_topic = config[Args.CAMERA_TOPIC]
-    vision_params["camera_topic"] = camera_topic
-    vision_params["plugins"] = plugins
-    if config[Args.DEBUG_IMAGE_RATE]:
-        vision_params["debug_image_rate"] = float(config[Args.DEBUG_IMAGE_RATE])
 
     recording = run.get("recording", {})
     record_topics = []
@@ -60,11 +55,17 @@ def launch_setup(context) -> list[Action]:
     elif recording.get("enabled") is True:
         record_topics = recording.get("topics", [])
 
-    logger.info(f"Camera configuration: {camera_config or 'launch arguments'}")
-    logger.info(f"Camera topic: {camera_topic}, plugins: {plugins}, recording: {record_topics}")
-
     composable_nodes = []
+    debug_rate_label = "n/a"
     if plugins:
+        vision_params = dict(vision.get("parameters", {}))
+        vision_params["camera_topic"] = camera_topic
+        vision_params["plugins"] = plugins
+        if config[Args.DEBUG_IMAGE_RATE]:
+            vision_params["debug_image_rate"] = float(config[Args.DEBUG_IMAGE_RATE])
+        # VisionManager defaults to 5 Hz in vision_manager_params.schema.yaml.
+        debug_rate = vision_params.get("debug_image_rate", 5.0)
+        debug_rate_label = "unthrottled" if debug_rate == 0.0 else f"{debug_rate} Hz"
         composable_nodes.append(
             ComposableNode(
                 package="pennair_vision",
@@ -76,6 +77,13 @@ def launch_setup(context) -> list[Action]:
                 ],
             )
         )
+
+    logger.info(
+        f"Camera configuration: {camera_config or 'launch arguments'} | "
+        f"Camera topic: {camera_topic} | Plugins: {plugins} | "
+        f"Debug image rate: {debug_rate_label} | Recording: {record_topics}"
+    )
+
     if not sim:
         # CameraSubscriber expects camera_info alongside the image topic.
         camera_prefix, separator, _ = camera_topic.rpartition("/")
@@ -101,21 +109,24 @@ def launch_setup(context) -> list[Action]:
         )
 
     # type hint stops type-checking error about actions containing both ComposableNodeContainer and Node
-    actions: list[Action] = [
-        ComposableNodeContainer(
-            name="vision_container",
-            namespace="",
-            package="rclcpp_components",
-            executable="component_container_mt",
-            arguments=[
-                "--ros-args",
-                "--log-level",
-                f"{node_name}:={'debug' if debug_logs else 'info'}",
-            ],
-            composable_node_descriptions=composable_nodes,
-            output="screen",
-        ),
-    ]
+    actions: list[Action] = []
+    # Start the container only when it has components to load.
+    if composable_nodes:
+        actions.append(
+            ComposableNodeContainer(
+                name="vision_container",
+                namespace="",
+                package="rclcpp_components",
+                executable="component_container_mt",
+                arguments=[
+                    "--ros-args",
+                    "--log-level",
+                    f"{node_name}:={'debug' if debug_logs else 'info'}",
+                ],
+                composable_node_descriptions=composable_nodes,
+                output="screen",
+            )
+        )
 
     if record_topics:
         bag_output = str(Path.home() / "bags" / f"vision_{datetime.now():%Y%m%d_%H%M%S_%f}")
