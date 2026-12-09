@@ -1,24 +1,16 @@
 #pragma once
 
 /// Pure YOLO pre/post-processing math with no ROS, NCNN or OpenCV dependency, so it can be unit tested anywhere.
-/// Targets Ultralytics YOLO26 NCNN exports, which can have either detection head:
-///  - End2End (YOLO26's NMS-free one-to-one head): output [max_det, 6], each row x1, y1, x2, y2, score, class_id in
-///    model-input pixels, already deduplicated, so no NMS is applied.
-///  - OneToMany (YOLO26 one-to-many head, same layout as YOLOv8/YOLO11): output [4 + num_classes, num_anchors];
-///    rows 0-3 are box cx, cy, w, h in model-input pixels, the rest are per-class scores (already sigmoided), with no
-///    objectness score. Needs NMS.
-/// The head is chosen explicitly by parameter rather than guessed from the tensor shape, because the shapes can
-/// coincide (e.g. a 2-class one-to-many output has 6 channels, like an end-to-end row).
+/// Ultralytics NCNN detection exports return [4 + num_classes, num_anchors]. The first four rows contain
+/// box center x, center y, width, and height in model-input pixels. The remaining rows contain class scores.
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <string>
 #include <vector>
 
-namespace pennair_vision::yolo
+namespace pennair_vision
 {
 
 /// Box in some pixel space, (x_min, y_min) top-left, (x_max, y_max) bottom-right.
@@ -34,27 +26,6 @@ struct Detection {
   float score{0.f};
   Box box;
 };
-
-/// Which detection head the exported model ends with.
-enum class OutputFormat {
-  End2End,    // [max_det, 6] rows of x1, y1, x2, y2, score, class_id; NMS-free
-  OneToMany,  // [4 + num_classes, num_anchors]; needs NMS
-};
-
-/// Parses the output_format parameter ("end2end" or "one_to_many").
-inline std::optional<OutputFormat> parse_output_format(const std::string& name)
-{
-  if (name == "end2end") {
-    return OutputFormat::End2End;
-  }
-  if (name == "one_to_many") {
-    return OutputFormat::OneToMany;
-  }
-  return std::nullopt;
-}
-
-/// Number of values per row of an end-to-end output.
-inline constexpr int kEnd2EndColumns = 6;
 
 /// True if a buffer with `step` bytes per row (row padding allowed) really contains height rows of
 /// width * bytes_per_pixel pixel bytes. Guards against reading past the end of a malformed message.
@@ -98,12 +69,6 @@ inline float iou(const Box& a, const Box& b)
   return uni > 0.f ? inter / uni : 0.f;
 }
 
-/// True if a rows x cols output (row-major) is an end-to-end [max_det, 6] tensor.
-inline bool is_end2end_shape(int rows, int cols)
-{
-  return rows > 0 && cols == kEnd2EndColumns;
-}
-
 /// Number of classes in a one-to-many [4 + num_classes, num_anchors] output, or nullopt if the shape does not fit.
 /// When num_classes is known (from class_labels) the channel count must match it exactly.
 inline std::optional<int> one_to_many_classes(int rows, int cols, std::optional<int> num_classes)
@@ -116,28 +81,6 @@ inline std::optional<int> one_to_many_classes(int rows, int cols, std::optional<
   }
   // without labels, there are always far more anchors than channels
   return rows < cols ? std::optional{rows - 4} : std::nullopt;
-}
-
-/// Decodes an end-to-end [rows, 6] output (x1, y1, x2, y2, score, class_id per row) into detections in model-input
-/// pixels, keeping rows with score >= conf_threshold. Rows whose class is outside [0, num_classes) are dropped when
-/// num_classes is known.
-inline std::vector<Detection>
-decode_end2end(const float* data, int rows, float conf_threshold, std::optional<int> num_classes)
-{
-  std::vector<Detection> out;
-  for (int r = 0; r < rows; ++r) {
-    const float* row = data + static_cast<std::size_t>(r) * kEnd2EndColumns;
-    const float score = row[4];
-    if (!(score >= conf_threshold)) {  // also rejects NaN
-      continue;
-    }
-    const int class_id = static_cast<int>(std::lround(row[5]));
-    if (class_id < 0 || (num_classes && class_id >= *num_classes)) {
-      continue;
-    }
-    out.push_back(Detection{class_id, score, Box{row[0], row[1], row[2], row[3]}});
-  }
-  return out;
 }
 
 /// Decodes a one-to-many [4 + num_classes, num_anchors] output into candidate detections in model-input pixels.
@@ -171,16 +114,6 @@ inline std::vector<Detection> decode_one_to_many(const float* data, int rows, in
   return out;
 }
 
-/// Keeps the max_detections highest-scoring detections, highest first. Used for end-to-end output, which needs no NMS.
-inline std::vector<Detection> keep_top(std::vector<Detection> dets, std::size_t max_detections)
-{
-  std::stable_sort(dets.begin(), dets.end(), [](const Detection& a, const Detection& b) { return a.score > b.score; });
-  if (dets.size() > max_detections) {
-    dets.resize(max_detections);
-  }
-  return dets;
-}
-
 /// Greedy per-class non-maximum suppression (Ultralytics default: boxes of different classes never suppress each
 /// other). Returns at most max_detections boxes, highest score first. Used for one-to-many output only.
 inline std::vector<Detection> nms(std::vector<Detection> dets, float iou_threshold, std::size_t max_detections)
@@ -201,4 +134,4 @@ inline std::vector<Detection> nms(std::vector<Detection> dets, float iou_thresho
   return kept;
 }
 
-}  // namespace pennair_vision::yolo
+}  // namespace pennair_vision

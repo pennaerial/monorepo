@@ -12,6 +12,7 @@ endif()
 
 # find dependencies
 find_package(ament_cmake REQUIRED)
+find_package(ament_index_cpp REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rosidl_runtime_cpp REQUIRED)
 find_package(std_msgs REQUIRED)
@@ -171,17 +172,21 @@ install(TARGETS vision_plugins
 # YOLO plugins live in their own library so they can be skipped when NCNN is missing
 if(ncnn_FOUND)
     add_library(yolo_vision_plugins SHARED
+        src/backends/ncnn_backend.cpp
         src/plugins/yolo_mine_detector.cpp
     )
-    target_include_directories(yolo_vision_plugins PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-        $<INSTALL_INTERFACE:include>
+    target_include_directories(yolo_vision_plugins
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+        PUBLIC
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+            $<INSTALL_INTERFACE:include>
     )
     target_link_libraries(yolo_vision_plugins
         yolo_mine_detector_parameters
         ncnn
     )
     ament_target_dependencies(yolo_vision_plugins
+        ament_index_cpp
         rclcpp
         rosidl_runtime_cpp
         pluginlib
@@ -205,6 +210,7 @@ install(DIRECTORY
     config
     DESTINATION share/${PROJECT_NAME}
 )
+install(DIRECTORY models DESTINATION share/${PROJECT_NAME} OPTIONAL)
 
 if(BUILD_TESTING)
     find_package(ament_cmake_gtest REQUIRED)

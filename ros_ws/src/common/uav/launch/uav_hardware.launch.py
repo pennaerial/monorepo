@@ -20,7 +20,7 @@ from launch.event_handlers import OnProcessExit
 from launch.events import matches_action
 from launch.events.process import SignalProcess
 from launch_ros.actions import Node, PushROSNamespace
-from pennair_vision.camera_config import load_camera_config
+from pennair_vision.camera_config import load_yaml
 from pydantic import ValidationError
 from rclpy.expand_topic_name import expand_topic_name
 from uav.vehicles.AirframeClass import PX4Airframe
@@ -45,6 +45,7 @@ class Args(StrEnum):
     NS_ID = "ns_id"
     AIRFRAME = "airframe"
     CAMERA_CONFIG = "camera_config"
+    MODEL_CONFIG = "model_config"
     FLIGHT_BAG = "flight_bag"
     ENABLE_ULOG = "ulog"
     MAVPROXY = "mavproxy"
@@ -92,6 +93,7 @@ def launch_setup(context) -> list[Action]:
     ns_id = int(config[Args.NS_ID]) if config[Args.NS_ID] else (pi if pi is not None else 0)
     vehicle_ns = f"uav_{ns_id}"
     camera_config = config[Args.CAMERA_CONFIG]
+    model_config = config[Args.MODEL_CONFIG]
 
     enable_ulog = is_truthy(config[Args.ENABLE_ULOG])
     enable_mavproxy = is_truthy(config[Args.MAVPROXY])
@@ -165,6 +167,7 @@ def launch_setup(context) -> list[Action]:
                         "vision.launch.py",
                         launch_arguments={
                             "camera_config": camera_config,
+                            "model_config": model_config,
                             "record_topics": "[]",  # let hardware launch handle rosbag
                         },
                     ),
@@ -177,7 +180,7 @@ def launch_setup(context) -> list[Action]:
         topic_names = [f"/{vehicle_ns}/fmu/.+"]  # all topics starting with /uav_{id}/fmu/
         if camera_config:
             config_directory = Path(get_package_share_directory("pennair_vision")) / "config"
-            run = load_camera_config(camera_config, config_directory)
+            run = load_yaml(camera_config, config_directory / "camera")
             recording = run.get("recording", {})
             if recording.get("enabled") is True:
                 for topic in recording.get("topics") or []:
@@ -327,6 +330,11 @@ def generate_launch_description():
                 Args.CAMERA_CONFIG,
                 default_value="",
                 description="Vision configuration name or YAML path to enable the camera.",
+            ),
+            DeclareLaunchArgument(
+                Args.MODEL_CONFIG,
+                default_value="",
+                description="Model preset (e.g. yolo_ncnn_640) or parameter YAML path.",
             ),
             DeclareLaunchArgument(
                 Args.FLIGHT_BAG,

@@ -7,18 +7,17 @@
 #include <string>
 #include <vector>
 
-// the ncnn CMake target puts <prefix>/include/ncnn on the include path
-#include "net.h"
 #include "pennair_vision/lazy_camera_publisher.hpp"
 #include "pennair_vision/yolo_mine_detector_parameters.hpp"
-#include "pennair_vision/yolo_postprocess.hpp"
 #include "vision_msgs/msg/detection2_d_array.hpp"
 
 namespace pennair_vision
 {
 
-/// Runs a YOLO26 NCNN detector on camera frames (end-to-end NMS-free head, or one-to-many head with NMS; see the
-/// output_format parameter).
+class DetectionBackend;
+struct Detection;
+
+/// Runs Ultralytics YOLO26 NCNN detection on camera frames.
 /// Detections for every processed frame go to cv/yolo/result in source-image pixels.
 /// Debug images show the detections from the same inference and are limited by debug_image_rate.
 /// Inference runs synchronously in process(): the camera subscription keeps only the newest frame, so when inference is
@@ -26,7 +25,8 @@ namespace pennair_vision
 class YoloMineDetector : public LazyCameraPublisher<vision_msgs::msg::Detection2DArray>
 {
 public:
-  YoloMineDetector() : LazyCameraPublisher("yolo") {}
+  YoloMineDetector();
+  ~YoloMineDetector() override;
 
   /// Loads parameters and the model, then starts the camera subscription. If loading fails, logs an error and stays
   /// inactive so the other plugins keep running.
@@ -37,32 +37,18 @@ public:
   process(const CameraImage& image, const CameraInfo& info, bool generate_debug) override;
 
 private:
-  /// Loads the NCNN model; returns false and logs on failure.
-  bool load_model(const rclcpp::Logger& logger);
-  /// Builds the normalized model input from an rgb8 frame, padding vertically as needed.
-  bool preprocess(const CameraImage& image, ncnn::Mat& input, int& pad_top);
-  /// Runs the network and decodes the output per output_format_ into final detections in model-input pixels
-  /// (NMS applied for the one-to-many head only).
-  std::optional<std::vector<yolo::Detection>> infer(const ncnn::Mat& input);
   /// Draws detections on a BGR copy of the frame.
-  cv::Mat annotate(const CameraImage& image, const std::vector<yolo::Detection>& detections) const;
-  /// Logs inference throughput every few seconds.
-  void
-  record_timing(std::chrono::duration<double, std::milli> inference, std::chrono::duration<double, std::milli> total);
+  cv::Mat annotate(const CameraImage& image, const std::vector<Detection>& detections) const;
+  /// Logs processed frames per second and average processing time.
+  void record_timing(std::chrono::duration<double, std::milli> total);
 
-  std::shared_ptr<yolo_mine_detector::ParamListener> param_listener_;
-  yolo_mine_detector::Params params_;
-  /// Parsed from params_.output_format at startup.
-  yolo::OutputFormat output_format_{yolo::OutputFormat::End2End};
-
-  /// Reuses preprocessing buffers between frames instead of allocating new ones.
-  ncnn::PoolAllocator input_allocator_;
-  ncnn::Net net_;
+  std::shared_ptr<ParamListener> param_listener_;
+  Params params_;
+  std::unique_ptr<DetectionBackend> backend_;
 
   // throughput statistics, reset every log period
   std::chrono::steady_clock::time_point stats_start_{std::chrono::steady_clock::now()};
   int stats_frames_{0};
-  double stats_inference_ms_{0.0};
   double stats_total_ms_{0.0};
 };
 

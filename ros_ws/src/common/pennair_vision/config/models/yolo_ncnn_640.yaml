@@ -1,0 +1,12 @@
+yolo_mine_detector:
+  backend: ncnn
+  model:
+    # Relative paths use the package's installed models directory by default.
+    path: yolo_ncnn_640/model.ncnn.param
+    weights_path: yolo_ncnn_640/model.ncnn.bin
+    input_size: 640
+    decoder: yolo26_one_to_many
+    class_labels: ["YOLO-Mine-Detection"]
+  conf_threshold: 0.25
+  iou_threshold: 0.3
+  num_threads: 4

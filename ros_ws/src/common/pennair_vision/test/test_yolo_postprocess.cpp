@@ -1,11 +1,11 @@
 #include <gtest/gtest.h>
 
-#include <cmath>
 #include <vector>
 
 #include "pennair_vision/yolo_postprocess.hpp"
 
-using namespace pennair_vision::yolo;
+namespace pennair_vision
+{
 
 namespace
 {
@@ -89,20 +89,6 @@ TEST(SourcePixels, ClampsBoxesToImage)
   EXPECT_FLOAT_EQ(src.y_max, 480.f);
 }
 
-TEST(Format, ParsesParameterValues)
-{
-  EXPECT_EQ(parse_output_format("end2end"), OutputFormat::End2End);
-  EXPECT_EQ(parse_output_format("one_to_many"), OutputFormat::OneToMany);
-  EXPECT_FALSE(parse_output_format("yolov8").has_value());
-}
-
-TEST(Shape, End2EndNeedsSixColumns)
-{
-  EXPECT_TRUE(is_end2end_shape(300, 6));
-  EXPECT_FALSE(is_end2end_shape(6, 8400));  // a 2-class one-to-many output is not mistaken for end-to-end
-  EXPECT_FALSE(is_end2end_shape(0, 6));
-}
-
 TEST(Shape, OneToManyClassCount)
 {
   EXPECT_EQ(one_to_many_classes(6, 8400, 2), 2);
@@ -111,53 +97,6 @@ TEST(Shape, OneToManyClassCount)
   EXPECT_FALSE(one_to_many_classes(300, 6, 2).has_value());             // end-to-end output with the wrong format
   EXPECT_FALSE(one_to_many_classes(300, 6, std::nullopt).has_value());  // same, without labels
   EXPECT_FALSE(one_to_many_classes(4, 8400, std::nullopt).has_value());
-}
-
-TEST(End2End, DecodesRowsAboveThreshold)
-{
-  // rows of x1, y1, x2, y2, score, class_id; the tail is padding the model fills with low scores
-  const std::vector<float> data{
-      10.f,  20.f,  110.f, 220.f, 0.92f, 1.f,  //
-      300.f, 300.f, 350.f, 380.f, 0.40f, 0.f,  //
-      0.f,   0.f,   0.f,   0.f,   0.01f, 0.f,
-  };
-  const std::vector<Detection> dets = decode_end2end(data.data(), 3, 0.25f, 2);
-  ASSERT_EQ(dets.size(), 2u);
-  EXPECT_EQ(dets[0].class_id, 1);
-  EXPECT_FLOAT_EQ(dets[0].score, 0.92f);
-  EXPECT_FLOAT_EQ(dets[0].box.x_min, 10.f);
-  EXPECT_FLOAT_EQ(dets[0].box.y_min, 20.f);
-  EXPECT_FLOAT_EQ(dets[0].box.x_max, 110.f);
-  EXPECT_FLOAT_EQ(dets[0].box.y_max, 220.f);
-  EXPECT_EQ(dets[1].class_id, 0);
-}
-
-TEST(End2End, DropsUnknownClassesAndNan)
-{
-  const std::vector<float> data{
-      0.f, 0.f, 10.f, 10.f, 0.9f,          5.f,      // class 5 with only 2 labels
-      0.f, 0.f, 10.f, 10.f, 0.9f,          -1.f,     // negative class
-      0.f, 0.f, 10.f, 10.f, std::nanf(""), 0.f,      // NaN score
-      0.f, 0.f, 10.f, 10.f, 0.9f,          0.9999f,  // float class rounds to 1
-  };
-  const std::vector<Detection> dets = decode_end2end(data.data(), 4, 0.25f, 2);
-  ASSERT_EQ(dets.size(), 1u);
-  EXPECT_EQ(dets[0].class_id, 1);
-  // without labels, any non-negative class is kept
-  EXPECT_EQ(decode_end2end(data.data(), 4, 0.25f, std::nullopt).size(), 2u);
-}
-
-TEST(End2End, KeepTopSortsAndCaps)
-{
-  const std::vector<Detection> dets{
-      {0, 0.5f, {}},
-      {1, 0.9f, {}},
-      {0, 0.7f, {}},
-  };
-  const std::vector<Detection> kept = keep_top(dets, 2);
-  ASSERT_EQ(kept.size(), 2u);
-  EXPECT_FLOAT_EQ(kept[0].score, 0.9f);
-  EXPECT_FLOAT_EQ(kept[1].score, 0.7f);
 }
 
 TEST(OneToMany, KeepsBestClassAboveThreshold)
@@ -220,3 +159,5 @@ TEST(Iou, KnownValues)
   EXPECT_FLOAT_EQ(iou({0.f, 0.f, 10.f, 10.f}, {20.f, 20.f, 30.f, 30.f}), 0.f);
   EXPECT_NEAR(iou({0.f, 0.f, 10.f, 10.f}, {5.f, 0.f, 15.f, 10.f}), 50.f / 150.f, 1e-6);
 }
+
+}  // namespace pennair_vision

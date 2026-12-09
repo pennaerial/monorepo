@@ -8,7 +8,7 @@ from launch import Action, LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch_ros.actions import ComposableNodeContainer, Node
 from launch_ros.descriptions import ComposableNode
-from pennair_vision.camera_config import load_camera_config, resolve_camera_parameters
+from pennair_vision.camera_config import load_yaml, resolve_camera_parameters
 from vehicle_common.launch_utils import check_unknown_launch_args, get_logger, is_truthy
 
 logger = get_logger("vision.launch")
@@ -28,8 +28,8 @@ class Args(StrEnum):
     CAMERA_HEIGHT = "camera_height"
     CAMERA_ORIENTATION = "camera_orientation"
     RECORD_TOPICS = "record_topics"
-    PARAMS_FILE = "params_file"
     CAMERA_CONFIG = "camera_config"
+    MODEL_CONFIG = "model_config"
 
 
 def launch_setup(context) -> list[Action]:
@@ -41,7 +41,8 @@ def launch_setup(context) -> list[Action]:
     debug_logs: bool = is_truthy(config[Args.DEBUG_LOGS])
     config_directory = Path(get_package_share_directory("pennair_vision")) / "config"
     camera_config = config[Args.CAMERA_CONFIG]
-    run = load_camera_config(camera_config, config_directory) if camera_config else {}
+    model_config = config[Args.MODEL_CONFIG].strip()
+    run = load_yaml(camera_config, config_directory / "camera") if camera_config else {}
 
     vision = run.get("vision", {})
     plugins_arg = config[Args.PLUGINS].strip()
@@ -51,7 +52,6 @@ def launch_setup(context) -> list[Action]:
     recording = run.get("recording", {})
     record_topics = []
     record_topics_arg = config[Args.RECORD_TOPICS].strip()
-    params_file = config[Args.PARAMS_FILE].strip()
     if record_topics_arg:
         record_topics = ast.literal_eval(record_topics_arg)
     elif recording.get("enabled") is True:
@@ -65,6 +65,9 @@ def launch_setup(context) -> list[Action]:
         vision_params["plugins"] = plugins
         if config[Args.DEBUG_IMAGE_RATE]:
             vision_params["debug_image_rate"] = float(config[Args.DEBUG_IMAGE_RATE])
+        combined_params = [vision_params]
+        if model_config:
+            combined_params.append(load_yaml(model_config, config_directory / "models"))
         # VisionManager defaults to 5 Hz in vision_manager_params.schema.yaml.
         debug_rate = vision_params.get("debug_image_rate", 5.0)
         debug_rate_label = "unthrottled" if debug_rate == 0.0 else f"{debug_rate} Hz"
@@ -73,11 +76,7 @@ def launch_setup(context) -> list[Action]:
                 package="pennair_vision",
                 plugin="pennair_vision::VisionManager",
                 name=node_name,
-                parameters=[
-                    vision_params,
-                    # plugin parameters (e.g. yolo_mine_detector.*); applied last so they win
-                    *([params_file] if params_file else []),
-                ],
+                parameters=combined_params,
                 extra_arguments=[
                     {"use_intra_process_comms": True},
                 ],
@@ -251,9 +250,9 @@ def generate_launch_description():
                 description='Override the recording topic list ("[]" disables recording).',
             ),
             DeclareLaunchArgument(
-                Args.PARAMS_FILE,
+                Args.MODEL_CONFIG,
                 default_value="",
-                description="Optional ROS parameter YAML for the vision manager and its plugins, e.g. config/yolo_mine_detector.example.yaml. Empty means none.",
+                description="Model preset (e.g. yolo_ncnn_640) or parameter YAML path.",
             ),
             OpaqueFunction(function=launch_setup),
         ]
