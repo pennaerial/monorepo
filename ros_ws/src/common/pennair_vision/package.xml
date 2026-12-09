@@ -19,7 +19,7 @@
   <depend>image_transport</depend>
   <depend>pluginlib</depend>
   <depend>rclcpp_components</depend>
-  <depend>pennair_vision_msgs</depend>
+  <depend>vision_msgs</depend>
   <!-- ncnn (YoloMineDetector) has no rosdep key; it is installed from the pennaerial/Dependencies .deb -->
   <depend>apriltag</depend>
   <depend>geometry_msgs</depend>

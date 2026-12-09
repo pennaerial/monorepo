@@ -74,7 +74,7 @@ def launch_setup(context) -> list[Action]:
                 plugin="pennair_vision::VisionManager",
                 name=node_name,
                 parameters=[
-                    vision_params, 
+                    vision_params,
                     # plugin parameters (e.g. yolo_mine_detector.*); applied last so they win
                     *([params_file] if params_file else []),
                 ],

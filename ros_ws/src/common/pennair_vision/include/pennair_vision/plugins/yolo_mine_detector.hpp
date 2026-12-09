@@ -12,26 +12,28 @@
 #include "pennair_vision/lazy_camera_publisher.hpp"
 #include "pennair_vision/yolo_mine_detector_parameters.hpp"
 #include "pennair_vision/yolo_postprocess.hpp"
-#include "pennair_vision_msgs/msg/detection_array.hpp"
+#include "vision_msgs/msg/detection2_d_array.hpp"
 
 namespace pennair_vision
 {
 
 /// Runs a YOLO26 NCNN detector on camera frames (end-to-end NMS-free head, or one-to-many head with NMS; see the
 /// output_format parameter).
-/// Detections for every processed frame go to /cv/result. When LazyCameraPublisher requests a debug image (at most
-/// debug_image_rate), the same frame is annotated with the detections from that same inference.
+/// Detections for every processed frame go to cv/yolo_ncnn/result in source-image pixels.
+/// Debug images show the detections from the same inference and are limited by debug_image_rate.
 /// Inference runs synchronously in process(): the camera subscription keeps only the newest frame, so when inference is
 /// slower than the camera, stale frames are dropped rather than queued.
-class YoloMineDetector : public LazyCameraPublisher<pennair_vision_msgs::msg::DetectionArray>
+class YoloMineDetector : public LazyCameraPublisher<vision_msgs::msg::Detection2DArray>
 {
 public:
+  YoloMineDetector() : LazyCameraPublisher("yolo_ncnn") {}
+
   /// Loads parameters and the model, then starts the camera subscription. If loading fails, logs an error and stays
   /// inactive so the other plugins keep running.
   void initialize(rclcpp::Node& node, const std::string& camera_topic, std::optional<double> debug_image_rate) override;
 
   /// See LazyCameraPublisher
-  ProcessResult<pennair_vision_msgs::msg::DetectionArray>
+  ProcessResult<vision_msgs::msg::Detection2DArray>
   process(const CameraImage& image, const CameraInfo& info, bool generate_debug) override;
 
 private:

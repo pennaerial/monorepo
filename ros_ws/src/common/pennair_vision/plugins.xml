@@ -10,10 +10,10 @@
       <description>Republishes raw camera frames on cv/republisher/debug at debug_image_rate</description>
     </class>
   </library>
-  
+
   <library path="yolo_vision_plugins">
     <class type="pennair_vision::YoloMineDetector" base_class_type="pennair_vision::VisionPlugin">
-      <description>YOLO26 NCNN detector: detections on /cv/result, annotated frames on /cv/debug at debug_image_rate</description>
+      <description>Publishes 2D detections on cv/yolo_ncnn/result and annotated frames on cv/yolo_ncnn/debug.</description>
     </class>
   </library>
 </class_libraries>

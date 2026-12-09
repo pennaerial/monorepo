@@ -89,7 +89,6 @@ void YoloMineDetector::initialize(
     return;
   }
 
-  // sets up /cv/result, /cv/debug and the camera subscription
   LazyCameraPublisher::initialize(node, camera_topic, debug_image_rate);
   RCLCPP_INFO(
       logger, "YoloMineDetector: loaded %s (%s head, input %ld px, %ld threads)", params_.model_param_path.c_str(),
@@ -130,7 +129,7 @@ bool YoloMineDetector::load_model(const rclcpp::Logger& logger)
   return true;
 }
 
-ProcessResult<pennair_vision_msgs::msg::DetectionArray>
+ProcessResult<vision_msgs::msg::Detection2DArray>
 YoloMineDetector::process(const CameraImage& image, const CameraInfo& /* info */, bool generate_debug)
 {
   const auto start = std::chrono::steady_clock::now();
@@ -138,10 +137,8 @@ YoloMineDetector::process(const CameraImage& image, const CameraInfo& /* info */
     params_ = param_listener_->get_params();  // picks up runtime threshold changes
   }
 
-  ProcessResult<pennair_vision_msgs::msg::DetectionArray> result;
+  ProcessResult<vision_msgs::msg::Detection2DArray> result;
   result.message.header = image->header;  // stamp and frame_id of the exact frame these detections came from
-  result.message.image_width = image->width;
-  result.message.image_height = image->height;
 
   ncnn::Mat input;
   yolo::Letterbox letterbox;
@@ -156,15 +153,20 @@ YoloMineDetector::process(const CameraImage& image, const CameraInfo& /* info */
   }
 
   std::vector<yolo::Detection>& detections = *inferred;
+  result.message.detections.reserve(detections.size());
   for (yolo::Detection& d : detections) {
     d.box = yolo::to_source_pixels(d.box, letterbox, static_cast<int>(image->width), static_cast<int>(image->height));
-    pennair_vision_msgs::msg::Detection& msg = result.message.detections.emplace_back();
-    msg.class_id = d.class_id;
-    msg.score = d.score;
-    msg.x_min = d.box.x_min;
-    msg.y_min = d.box.y_min;
-    msg.x_max = d.box.x_max;
-    msg.y_max = d.box.y_max;
+    vision_msgs::msg::Detection2D& detection = result.message.detections.emplace_back();
+    detection.header = result.message.header;
+    vision_msgs::msg::BoundingBox2D& bbox = detection.bbox;
+    bbox.size_x = d.box.x_max - d.box.x_min;
+    bbox.size_y = d.box.y_max - d.box.y_min;
+    bbox.center.position.x = d.box.x_min + bbox.size_x / 2.0;
+    bbox.center.position.y = d.box.y_min + bbox.size_y / 2.0;
+
+    vision_msgs::msg::ObjectHypothesis& hypothesis = detection.results.emplace_back().hypothesis;
+    hypothesis.class_id = std::to_string(d.class_id);
+    hypothesis.score = d.score;
   }
 
   if (generate_debug) {

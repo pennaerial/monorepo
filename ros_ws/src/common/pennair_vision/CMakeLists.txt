@@ -21,7 +21,7 @@ find_package(rclcpp_components REQUIRED) # for vision_manager_component
 find_package(ament_cmake_python REQUIRED) # for pennair_vision python module
 find_package(cv_bridge REQUIRED)
 find_package(image_transport REQUIRED) # for pennair_vision lazy publisher
-find_package(pennair_vision_msgs REQUIRED) # detection results
+find_package(vision_msgs REQUIRED)
 # NCNN has no Ubuntu 24.04 apt package or rosdep key; it comes from the pennaerial/Dependencies .deb.
 # Optional so the rest of the package still builds where it is not installed.
 find_package(ncnn QUIET) # for YoloMineDetector
@@ -188,7 +188,7 @@ if(ncnn_FOUND)
         sensor_msgs
         image_transport
         cv_bridge
-        pennair_vision_msgs
+        vision_msgs
     )
     target_compile_features(yolo_vision_plugins PUBLIC cxx_std_20)
     install(TARGETS yolo_vision_plugins
@@ -239,6 +239,8 @@ install_python_entry_point(basic_vision_py pennair_vision.basic_vision main)
 
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
 ament_export_include_directories(include)
-ament_export_dependencies(rosidl_runtime_cpp rclcpp std_msgs sensor_msgs pluginlib image_transport cv_bridge pennair_vision_msgs)
+ament_export_dependencies(
+    rosidl_runtime_cpp rclcpp std_msgs sensor_msgs pluginlib image_transport cv_bridge apriltag vision_msgs
+)
 
 ament_package()
