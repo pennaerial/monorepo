@@ -171,6 +171,11 @@ class SearchMode(Mode[UAV, SearchParams]):
             self._publish_stop(state)
             return
 
+        if not self.waypoints:
+            self._status, self._reason = "complete", "survey complete"
+            self.log(self._reason)
+            return
+
         # Count all wall time since submission, including camera/clock startup waits.
         if (
             self.follower.trajectory is None
