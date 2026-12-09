@@ -16,7 +16,7 @@ def load_camera_config(name_or_path: str, config_directory: Path) -> dict[str, A
     path = Path(name_or_path).expanduser()
     if not path.is_file() and path.parent == Path("."):
         filename = path.name if path.suffix else f"{path.name}.yaml"
-        path = config_directory / "runs" / filename
+        path = config_directory / "camera" / filename
     return _load_yaml(path)
 
 

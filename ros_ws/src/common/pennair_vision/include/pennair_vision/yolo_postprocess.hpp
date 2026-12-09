@@ -81,7 +81,9 @@ inline bool buffer_holds_image(
 inline Box to_source_pixels(const Box& input_box, int pad_top, int src_width, int src_height)
 {
   auto map_x = [&](float x) { return std::clamp(x, 0.f, static_cast<float>(src_width)); };
-  auto map_y = [&](float y) {return std::clamp(y - static_cast<float>(pad_top), 0.f, static_cast<float>(src_height)); };
+  auto map_y = [&](float y) {
+    return std::clamp(y - static_cast<float>(pad_top), 0.f, static_cast<float>(src_height));
+  };
   return Box{map_x(input_box.x_min), map_y(input_box.y_min), map_x(input_box.x_max), map_y(input_box.y_max)};
 }
 
