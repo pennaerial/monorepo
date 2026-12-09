@@ -1,4 +1,5 @@
 import re
+import shutil
 import signal
 from datetime import datetime
 from enum import StrEnum
@@ -11,7 +12,11 @@ from launch.actions import (
     ExecuteProcess,
     GroupAction,
     OpaqueFunction,
+    RegisterEventHandler,
+    SetEnvironmentVariable,
+    Shutdown,
 )
+from launch.event_handlers import OnProcessExit
 from launch.events import matches_action
 from launch.events.process import SignalProcess
 from launch_ros.actions import Node, PushROSNamespace
@@ -27,7 +32,7 @@ from vehicle_common.launch_utils import (
     is_truthy,
 )
 from vehicle_common.mission_loader import RuntimeMission, get_mission_path
-from vehicle_common.utils import get_available_missions
+from vehicle_common.utils import get_available_missions, pi_id
 
 logger = get_logger("uav_hardware.launch")
 
@@ -43,6 +48,19 @@ class Args(StrEnum):
     FLIGHT_BAG = "flight_bag"
     ENABLE_ULOG = "ulog"
     MAVPROXY = "mavproxy"
+    PEERS = "peers"
+    CHECK_DDS = "check_dds"
+
+
+def pi_mavlink_uart() -> str:
+    """The Pi UART wired to the flight controller's MAVLink port, on GPIO12/13.
+
+    Those pins are UART5 on a Pi 4 and UART4 on a Pi 5. image/build.sh enables both.
+    """
+    model_file = Path("/proc/device-tree/model")
+    model = model_file.read_text() if model_file.exists() else ""
+    is_pi5 = "Raspberry Pi 5" in model or "Compute Module 5" in model
+    return "/dev/ttyAMA4" if is_pi5 else "/dev/ttyAMA5"
 
 
 def launch_setup(context) -> list[Action]:
@@ -69,7 +87,9 @@ def launch_setup(context) -> list[Action]:
     except KeyError:
         raise LaunchError(f"Airframe: {config[Args.AIRFRAME]} is not valid. Use --show-args to see list of valid airframes")  # fmt: skip
 
-    ns_id = int(config[Args.NS_ID])
+    pi = pi_id()  # 6 on air-06, None off a Pi
+    # uav_6 on air-06 unless ns_id is given
+    ns_id = int(config[Args.NS_ID]) if config[Args.NS_ID] else (pi if pi is not None else 0)
     vehicle_ns = f"uav_{ns_id}"
     camera_config = config[Args.CAMERA_CONFIG]
 
@@ -81,6 +101,7 @@ def launch_setup(context) -> list[Action]:
     logger.debug("LAUNCH PARAMS")
     logger.debug(f"Mission:             {mission}")
     logger.debug(f"Vehicle Namespace:   {vehicle_ns}")
+    logger.debug(f"ROS Domain:          {pi if pi is not None else 'unchanged'}")
     logger.debug(f"PX4 Airframe:        {airframe}")
     logger.debug(f"Enable ULOG:         {enable_ulog}")
     logger.debug(f"Forward to QGC:      {enable_mavproxy}")
@@ -109,8 +130,25 @@ def launch_setup(context) -> list[Action]:
         output="screen",
         name="MicroXRCEAgent",
     )
-    # type hint stops type-checking error about actions containing both ComposableNodeContainer and Node
-    actions: list[Action] = [
+    actions: list[Action] = []
+    if pi is not None:
+        # The Pi's hostname gives the ROS domain: 6 on air-06.
+        # Each drone gets its own domain, so DDS never crosses the mesh.
+        # The bridge passes only the topics zenoh_bridge.json5 allows.
+        actions.append(SetEnvironmentVariable("ROS_DOMAIN_ID", str(pi)))
+        if shutil.which("zenoh-bridge-ros2dds"):
+            bridge_config = (
+                Path(get_package_share_directory("uav")) / "config" / "zenoh_bridge.json5"
+            )
+            cmd = ["zenoh-bridge-ros2dds", "-c", str(bridge_config), "-d", str(pi)]
+            cmd += ["-l", "tcp/0.0.0.0:7447"]
+            for peer in config[Args.PEERS].split(","):
+                if peer.strip():
+                    cmd += ["-e", f"tcp/10.10.0.{int(peer)}:7447"]
+            actions.append(ExecuteProcess(cmd=cmd, output="screen", name="zenoh_bridge"))
+        else:
+            logger.warning("zenoh-bridge-ros2dds is not installed. Other drones won't see this one.")  # fmt: skip
+    actions += [
         mode_manager,
         middleware,
     ]
@@ -165,13 +203,13 @@ def launch_setup(context) -> list[Action]:
                 ],
             )
         )
-
-    # /dev/ttyAMA5 is the Pi UART used for the MAVLink connection.
-    # one process owns UART5 and the flags select its UDP destinations
+        
+    mavlink_uart = pi_mavlink_uart()
+    # one process owns the MAVLink UART and the flags select its UDP destinations
     if enable_mavproxy or enable_ulog:
         mavproxy_cmd = [
             "mavproxy.py",
-            "--master=/dev/ttyAMA5",
+            f"--master={mavlink_uart}",
             "--baudrate=921600",
             "--non-interactive",
             "--default-modules=output",
@@ -186,7 +224,7 @@ def launch_setup(context) -> list[Action]:
 
         mavproxy = ExecuteProcess(
             cmd=mavproxy_cmd,
-            # Keep UART5 available for LOGGING_STOP while the logger handles Ctrl+C.
+            # Keep the MAVLink UART available for LOGGING_STOP while the logger handles Ctrl+C.
             prefix="/usr/bin/env --block-signal=INT" if enable_ulog else None,
             output="screen",
             name="mavproxy",
@@ -223,7 +261,38 @@ def launch_setup(context) -> list[Action]:
             )
             actions.append(ulog_logger)
 
-    return actions
+    if pi is None or not is_truthy(config[Args.CHECK_DDS]):
+        return actions
+
+    # TODO: move this check to pi agent
+
+    # Sets PX4's DDS namespace and domain to this drone's, rebooting PX4 if they changed.
+    # Everything else starts only if that works: with the wrong settings, our nodes
+    # wouldn't find PX4's topics. It also needs the MAVLink UART to itself, before mavproxy.
+    px4_dds_params = ExecuteProcess(
+        cmd=[
+            "/usr/bin/python3",
+            "-u",
+            str(Path(get_package_share_directory("uav")) / "scripts" / "px4_dds_params.py"),
+            mavlink_uart,
+            "--ns-idx",
+            str(ns_id),
+            "--domain",
+            str(pi),
+        ],
+        output="screen",
+        name="px4_dds_params",
+    )
+
+    def after_check(event, _context):
+        if event.returncode == 0:
+            return actions
+        return [Shutdown(reason="PX4's DDS settings couldn't be set. See px4_dds_params above.")]
+
+    return [
+        px4_dds_params,
+        RegisterEventHandler(OnProcessExit(target_action=px4_dds_params, on_exit=after_check)),
+    ]
 
 
 def generate_launch_description():
@@ -241,8 +310,13 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 Args.NS_ID,
-                default_value="0",
-                description="Integer namespace id for the vehicle. An id of 0 makes the namespace uav_0. Correponds to the ROS node namespace and PX4 UXRCE namespace",
+                default_value="",
+                description=(
+                    "Vehicle namespace ID. An explicit value overrides the Pi number for "
+                    "the namespace only. For example, ns_id:=9 on air-06 uses uav_9 "
+                    "in ROS domain 6. If omitted, the namespace ID defaults to the Pi "
+                    "number, or 0 off a Pi."
+                ),
             ),
             DeclareLaunchArgument(
                 Args.AIRFRAME,
@@ -262,12 +336,22 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 Args.ENABLE_ULOG,
                 default_value="false",
-                description="Record PX4 ULog over UART5; starts MAVProxy.",
+                description="Record PX4 ULog over the MAVLink UART; starts MAVProxy.",
             ),
             DeclareLaunchArgument(
                 Args.MAVPROXY,
+                default_value="true",
+                description="Forward MAVLink to QGC at 10.10.0.254:14550.",
+            ),
+            DeclareLaunchArgument(
+                Args.PEERS,
+                default_value="",
+                description="Other drones' numbers for the Zenoh bridge to connect to, e.g. 4,6. Only needed if the drones don't find each other on the mesh.",
+            ),
+            DeclareLaunchArgument(
+                Args.CHECK_DDS,
                 default_value="false",
-                description="Forward UART5 MAVLink to QGC at 10.10.0.254:14550.",
+                description="Check and update PX4's DDS settings before starting on a Pi.",
             ),
             OpaqueFunction(function=launch_setup),
         ]

@@ -3,7 +3,7 @@
 You need:
 
 - a Raspberry Pi 4 and a 32 GB or larger SD card
-- a Linux laptop with a card reader and the `pennair` CLI installed (see `rust/cli/README.md`)
+- a Linux laptop with a card reader, the `pennair` CLI installed (see `rust/cli/README.md`), and set up as in [Laptop Setup](laptop.md)
 - an Ethernet cable
 - a MediaTek MT7612U USB Wi-Fi adapter for the mesh
 
@@ -43,8 +43,8 @@ in PowerShell, then run `sudo modprobe usb-storage` in WSL.
 
 ## 2. Boot and connect
 
-Put the card in the Pi, connect Ethernet to your laptop, and power it on. The
-first boot takes about two minutes. Then connect, using your Pi's name (e.g. `air-09`):
+Put the card in the Pi, connect Ethernet to your laptop, and power it on.
+Once it boots, connect using your Pi's name (e.g. `air-09`):
 
 ```bash
 ssh penn@air-09.local
@@ -60,8 +60,14 @@ Again with your Pi's name (e.g. `air-09`):
 pennair push penn@air-09.local --no-restart
 ```
 
-The first push to a new card takes 15 to 20 minutes, because the Pi builds
-`px4_msgs`. Later pushes take under a minute.
+On the first push to a new card, the Pi builds `px4_msgs`.
+
+If push says dependencies are missing, which happens when `monorepo.toml` changed
+after the card was flashed, install them and push again:
+
+```bash
+pennair deps sync --prod --host penn@air-09.local
+```
 
 ## 4. Check the mesh
 

@@ -27,5 +27,6 @@ param set-default NAV_FORCE_VT 0
 This is expected. The stack still launches, but the mission stays idle until `/<vehicle>/mode_manager/start_mission` is called. This applies to both UAV and payload missions.
 
 ```bash
-ros2 service call /<vehicle>/mode_manager/start_mission std_srvs/srv/Trigger "{}"
+# each drone is in its own ROS domain: 6 on air-06
+ROS_DOMAIN_ID=6 ros2 service call /uav_6/mode_manager/start_mission std_srvs/srv/Trigger "{}"
 ```
