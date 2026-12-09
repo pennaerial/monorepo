@@ -77,51 +77,11 @@ inline bool buffer_holds_image(
   return data_size >= static_cast<std::uint64_t>(step) * (height - 1) + row_bytes;
 }
 
-/// True if a frame already has the model's square input size, so it needs no resize or letterbox.
-inline bool matches_model_input(int width, int height, int input_size)
+/// Removes the vertical input padding and clamps the box to the source image.
+inline Box to_source_pixels(const Box& input_box, int pad_top, int src_width, int src_height)
 {
-  return width == input_size && height == input_size;
-}
-
-/// How an image was resized and padded into the square model input (Ultralytics-style centered letterbox).
-struct Letterbox {
-  float scale{1.f};  // model-input pixels per source pixel
-  int resized_width{0};
-  int resized_height{0};
-  int pad_left{0};
-  int pad_top{0};
-  int pad_right{0};
-  int pad_bottom{0};
-};
-
-/// Computes a letterbox that fits a src_width x src_height image into input_size x input_size, keeping aspect ratio.
-inline Letterbox compute_letterbox(int src_width, int src_height, int input_size)
-{
-  Letterbox lb;
-  lb.scale = std::min(
-      static_cast<float>(input_size) / static_cast<float>(src_width),
-      static_cast<float>(input_size) / static_cast<float>(src_height)
-  );
-  lb.resized_width = std::clamp(static_cast<int>(std::lround(src_width * lb.scale)), 1, input_size);
-  lb.resized_height = std::clamp(static_cast<int>(std::lround(src_height * lb.scale)), 1, input_size);
-  const int pad_w = input_size - lb.resized_width;
-  const int pad_h = input_size - lb.resized_height;
-  lb.pad_left = pad_w / 2;
-  lb.pad_right = pad_w - lb.pad_left;
-  lb.pad_top = pad_h / 2;
-  lb.pad_bottom = pad_h - lb.pad_top;
-  return lb;
-}
-
-/// Maps a box from model-input pixels back to source-image pixels, clamped to the image.
-inline Box to_source_pixels(const Box& input_box, const Letterbox& lb, int src_width, int src_height)
-{
-  auto map_x = [&](float x) {
-    return std::clamp((x - static_cast<float>(lb.pad_left)) / lb.scale, 0.f, static_cast<float>(src_width));
-  };
-  auto map_y = [&](float y) {
-    return std::clamp((y - static_cast<float>(lb.pad_top)) / lb.scale, 0.f, static_cast<float>(src_height));
-  };
+  auto map_x = [&](float x) { return std::clamp(x, 0.f, static_cast<float>(src_width)); };
+  auto map_y = [&](float y) {return std::clamp(y - static_cast<float>(pad_top), 0.f, static_cast<float>(src_height)); };
   return Box{map_x(input_box.x_min), map_y(input_box.y_min), map_x(input_box.x_max), map_y(input_box.y_max)};
 }
 

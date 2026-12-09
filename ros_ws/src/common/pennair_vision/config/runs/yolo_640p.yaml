@@ -1,0 +1,10 @@
+camera:
+  output_width: 640
+  parameters:
+    format: BGR888
+
+vision:
+  plugins:
+    - pennair_vision::YoloMineDetector
+  parameters:
+    debug_image_rate: 15.0

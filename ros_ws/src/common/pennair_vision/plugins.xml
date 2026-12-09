@@ -13,7 +13,7 @@
 
   <library path="yolo_vision_plugins">
     <class type="pennair_vision::YoloMineDetector" base_class_type="pennair_vision::VisionPlugin">
-      <description>Publishes 2D detections on cv/yolo_ncnn/result and annotated frames on cv/yolo_ncnn/debug.</description>
+      <description>Publishes 2D detections on cv/yolo/result and annotated frames on cv/yolo/debug.</description>
     </class>
   </library>
 </class_libraries>

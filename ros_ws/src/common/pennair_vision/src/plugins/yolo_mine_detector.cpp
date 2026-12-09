@@ -18,28 +18,6 @@ constexpr auto kStatsPeriod = std::chrono::seconds(5);
 /// Ultralytics letterbox padding color (gray 114 on every channel).
 constexpr float kPadValue = 114.f;
 
-/// NCNN pixel conversion that reads `encoding` directly as RGB, or nullopt if cv_bridge must convert it first.
-std::optional<int> ncnn_pixel_type(const std::string& encoding)
-{
-  namespace enc = sensor_msgs::image_encodings;
-  if (encoding == enc::RGB8) {
-    return ncnn::Mat::PIXEL_RGB;
-  }
-  if (encoding == enc::BGR8) {
-    return ncnn::Mat::PIXEL_BGR2RGB;
-  }
-  if (encoding == enc::RGBA8) {
-    return ncnn::Mat::PIXEL_RGBA2RGB;
-  }
-  if (encoding == enc::BGRA8) {
-    return ncnn::Mat::PIXEL_BGRA2RGB;
-  }
-  if (encoding == enc::MONO8) {
-    return ncnn::Mat::PIXEL_GRAY2RGB;
-  }
-  return std::nullopt;
-}
-
 bool has_blob(const std::vector<const char*>& names, const std::string& name)
 {
   return std::any_of(names.begin(), names.end(), [&](const char* n) { return name == n; });
@@ -141,8 +119,8 @@ YoloMineDetector::process(const CameraImage& image, const CameraInfo& /* info */
   result.message.header = image->header;  // stamp and frame_id of the exact frame these detections came from
 
   ncnn::Mat input;
-  yolo::Letterbox letterbox;
-  if (!preprocess(image, input, letterbox)) {
+  int pad_top = 0;
+  if (!preprocess(image, input, pad_top)) {
     return result;
   }
   const auto inference_start = std::chrono::steady_clock::now();
@@ -155,7 +133,7 @@ YoloMineDetector::process(const CameraImage& image, const CameraInfo& /* info */
   std::vector<yolo::Detection>& detections = *inferred;
   result.message.detections.reserve(detections.size());
   for (yolo::Detection& d : detections) {
-    d.box = yolo::to_source_pixels(d.box, letterbox, static_cast<int>(image->width), static_cast<int>(image->height));
+    d.box = yolo::to_source_pixels(d.box, pad_top, static_cast<int>(image->width), static_cast<int>(image->height));
     vision_msgs::msg::Detection2D& detection = result.message.detections.emplace_back();
     detection.header = result.message.header;
     vision_msgs::msg::BoundingBox2D& bbox = detection.bbox;
@@ -176,30 +154,33 @@ YoloMineDetector::process(const CameraImage& image, const CameraInfo& /* info */
   return result;
 }
 
-bool YoloMineDetector::preprocess(const CameraImage& image, ncnn::Mat& input, yolo::Letterbox& letterbox)
+bool YoloMineDetector::preprocess(const CameraImage& image, ncnn::Mat& input, int& pad_top)
 {
-  const int input_size = static_cast<int>(params_.input_size);
-  const int width = static_cast<int>(image->width);
-  const int height = static_cast<int>(image->height);
-  // identity (scale 1, no padding) when the frame already matches the model input
-  letterbox = yolo::compute_letterbox(width, height, input_size);
-
-  // Check the message really holds width x height pixels at its declared step before reading it. camera_ros sets
-  // step to the libcamera stride, which may include row padding, so it is never assumed to be width * 3.
-  std::uint32_t bytes_per_pixel = 0;
-  try {
-    bytes_per_pixel = static_cast<std::uint32_t>(
-        sensor_msgs::image_encodings::numChannels(image->encoding) *
-        sensor_msgs::image_encodings::bitDepth(image->encoding) / 8
-    );
-  } catch (const std::exception& ex) {
+  /// enforce RGB8 image encoding to avoid conversion latency
+  if (image->encoding != sensor_msgs::image_encodings::RGB8) {
     RCLCPP_ERROR_THROTTLE(
-        node_->get_logger(), *node_->get_clock(), 5000, "YoloMineDetector: unsupported encoding %s: %s",
-        image->encoding.c_str(), ex.what()
+        node_->get_logger(), *node_->get_clock(), 5000, "YoloMineDetector: expected rgb8 image, got %s",
+        image->encoding.c_str()
     );
     return false;
   }
-  if (!yolo::buffer_holds_image(image->data.size(), image->width, image->height, image->step, bytes_per_pixel)) {
+
+  const int input_size = static_cast<int>(params_.input_size);
+  const int width = static_cast<int>(image->width);
+  const int height = static_cast<int>(image->height);
+  /// enforce image width = model input width and valid height
+  if (width != input_size || height <= 0 || height > input_size) {
+    RCLCPP_ERROR_THROTTLE(
+        node_->get_logger(), *node_->get_clock(), 5000,
+        "YoloMineDetector: expected width %d and height 1 to %d, got %ux%u", input_size, input_size, image->width,
+        image->height
+    );
+    return false;
+  }
+
+  // camera_ros publishes the libcamera row stride, which can include padding after the RGB pixels.
+  constexpr std::uint32_t kRgbBytesPerPixel = 3;
+  if (!yolo::buffer_holds_image(image->data.size(), image->width, image->height, image->step, kRgbBytesPerPixel)) {
     RCLCPP_ERROR_THROTTLE(
         node_->get_logger(), *node_->get_clock(), 5000,
         "YoloMineDetector: malformed %s image: %ux%u, step %u, %zu bytes", image->encoding.c_str(), image->width,
@@ -208,64 +189,33 @@ bool YoloMineDetector::preprocess(const CameraImage& image, ncnn::Mat& input, yo
     return false;
   }
 
-  const unsigned char* pixels = image->data.data();
-  int stride = static_cast<int>(image->step);
-  std::optional<int> pixel_type = ncnn_pixel_type(image->encoding);
+  /// converts rgb8 image (HWC uint8) into CHW float32 tensor
+  input = ncnn::Mat::from_pixels(
+      image->data.data(), ncnn::Mat::PIXEL_RGB, width, height, static_cast<int>(image->step), &input_allocator_
+  );
+  if (input.empty()) {
+    return false;
+  }
 
-  // Fast path: the camera already delivers model-sized frames in a packed 8-bit encoding (e.g. libcamera RGB888,
-  // which camera_ros publishes as bgr8). Build the CHW float tensor straight from the message, stepping rows by
-  // `stride`; bgr8 is swapped to RGB inside this same pass. No resize, letterbox or cv_bridge conversion.
-  const bool fast_path = pixel_type.has_value() && yolo::matches_model_input(width, height, input_size);
-  if (fast_path_active_ != fast_path) {
-    fast_path_active_ = fast_path;
-    RCLCPP_INFO(
-        node_->get_logger(), "YoloMineDetector: %s preprocessing for %ux%u %s frames (model input %d)",
-        fast_path ? "direct (no resize)" : "resize/letterbox", image->width, image->height, image->encoding.c_str(),
-        input_size
+  const int pad_height = input_size - height;
+  pad_top = pad_height / 2;
+  if (pad_height > 0) {
+    ncnn::Mat padded;
+    ncnn::Option border_opt;
+    border_opt.blob_allocator = &input_allocator_;
+    ncnn::copy_make_border(
+        input, padded, pad_top, pad_height - pad_top, 0, 0, ncnn::BORDER_CONSTANT, kPadValue, border_opt
     );
-  }
-  if (fast_path) {
-    input = ncnn::Mat::from_pixels(pixels, *pixel_type, width, height, stride, &input_allocator_);
-    normalize(input);
-    return !input.empty();
-  }
-
-  // Fallback: other resolutions are resized and letterboxed by NCNN. Encodings NCNN cannot read directly (e.g. YUYV)
-  // are converted to RGB by cv_bridge first, costing one extra conversion.
-  cv_bridge::CvImageConstPtr converted;  // keeps converted pixels alive until resized
-  if (!pixel_type) {
-    try {
-      converted = cv_bridge::toCvShare(image, sensor_msgs::image_encodings::RGB8);
-    } catch (const cv_bridge::Exception& ex) {
-      RCLCPP_ERROR_THROTTLE(
-          node_->get_logger(), *node_->get_clock(), 5000, "YoloMineDetector: cannot convert %s image: %s",
-          image->encoding.c_str(), ex.what()
-      );
+    if (padded.empty()) {
       return false;
     }
-    pixels = converted->image.data;
-    stride = static_cast<int>(converted->image.step);
-    pixel_type = ncnn::Mat::PIXEL_RGB;
+    input = padded;
   }
 
-  const ncnn::Mat resized = ncnn::Mat::from_pixels_resize(
-      pixels, *pixel_type, width, height, stride, letterbox.resized_width, letterbox.resized_height, &input_allocator_
-  );
-  ncnn::Option border_opt;
-  border_opt.blob_allocator = &input_allocator_;
-  ncnn::copy_make_border(
-      resized, input, letterbox.pad_top, letterbox.pad_bottom, letterbox.pad_left, letterbox.pad_right,
-      ncnn::BORDER_CONSTANT, kPadValue, border_opt
-  );
-  normalize(input);
-  return !input.empty();
-}
-
-void YoloMineDetector::normalize(ncnn::Mat& input)
-{
-  // Ultralytics YOLO26 (same as earlier Ultralytics models): RGB scaled to [0, 1], no mean subtraction
+  // yolo26n ncnn expects normalized RGB values
   static constexpr float kNorm[3] = {1.f / 255.f, 1.f / 255.f, 1.f / 255.f};
   input.substract_mean_normalize(nullptr, kNorm);
+  return true;
 }
 
 std::optional<std::vector<yolo::Detection>> YoloMineDetector::infer(const ncnn::Mat& input)

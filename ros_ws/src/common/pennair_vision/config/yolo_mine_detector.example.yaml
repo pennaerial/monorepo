@@ -1,6 +1,7 @@
-# Example YoloMineDetector parameters. Copy, set the model paths and labels, and pass with
-#   ros2 launch pennair_vision vision.launch.py params_file:=/path/to/this.yaml plugins:="['pennair_vision::YoloMineDetector']"
-# See yolo_mine_detector_params.schema.yaml for every parameter.
+# Set the model paths and labels before launching.
+#   ros2 launch pennair_vision vision.launch.py params_file:=/path/to/this.yaml camera_config:=yolo_640p
+# The preset uses BGR888 (rgb8) and derives height from the sensor mode.
+# Match output width to input_size. See yolo_mine_detector_params.schema.yaml.
 /**:
   ros__parameters:
     yolo_mine_detector:

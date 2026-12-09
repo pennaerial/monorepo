@@ -62,82 +62,31 @@ TEST(Buffer, NoOverflowOnHugeDimensions)
   EXPECT_FALSE(buffer_holds_image(1024u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 4));
 }
 
-TEST(FastPath, OnlyExactModelSize)
+TEST(SourcePixels, LeavesInBoundsCoordinatesUnchangedWithoutPadding)
 {
-  EXPECT_TRUE(matches_model_input(640, 640, 640));
-  EXPECT_FALSE(matches_model_input(640, 480, 640));
-  EXPECT_FALSE(matches_model_input(1280, 1280, 640));
-  EXPECT_FALSE(matches_model_input(320, 320, 640));
-}
-
-TEST(FastPath, ModelSizedFrameHasIdentityLetterbox)
-{
-  const Letterbox lb = compute_letterbox(640, 640, 640);
-  EXPECT_FLOAT_EQ(lb.scale, 1.f);
-  EXPECT_EQ(lb.resized_width, 640);
-  EXPECT_EQ(lb.resized_height, 640);
-  EXPECT_EQ(lb.pad_left + lb.pad_right + lb.pad_top + lb.pad_bottom, 0);
-  const Box src = to_source_pixels(Box{12.5f, 30.f, 200.f, 639.f}, lb, 640, 640);
+  const Box src = to_source_pixels(Box{12.5f, 30.f, 200.f, 639.f}, 0, 640, 640);
   EXPECT_FLOAT_EQ(src.x_min, 12.5f);
   EXPECT_FLOAT_EQ(src.y_min, 30.f);
   EXPECT_FLOAT_EQ(src.x_max, 200.f);
   EXPECT_FLOAT_EQ(src.y_max, 639.f);
 }
 
-TEST(Letterbox, LandscapeImagePadsTopAndBottom)
+TEST(SourcePixels, SubtractsTopPaddingFromYCoordinates)
 {
-  // 1280x720 into 640: scale 0.5 -> 640x360, 280 rows of padding split evenly
-  const Letterbox lb = compute_letterbox(1280, 720, 640);
-  EXPECT_FLOAT_EQ(lb.scale, 0.5f);
-  EXPECT_EQ(lb.resized_width, 640);
-  EXPECT_EQ(lb.resized_height, 360);
-  EXPECT_EQ(lb.pad_left, 0);
-  EXPECT_EQ(lb.pad_right, 0);
-  EXPECT_EQ(lb.pad_top, 140);
-  EXPECT_EQ(lb.pad_bottom, 140);
+  const Box src = to_source_pixels(Box{100.f, 280.f, 300.f, 480.f}, 80, 640, 480);
+  EXPECT_FLOAT_EQ(src.x_min, 100.f);
+  EXPECT_FLOAT_EQ(src.y_min, 200.f);
+  EXPECT_FLOAT_EQ(src.x_max, 300.f);
+  EXPECT_FLOAT_EQ(src.y_max, 400.f);
 }
 
-TEST(Letterbox, OddPaddingPutsRemainderBottomRight)
+TEST(SourcePixels, ClampsBoxesToImage)
 {
-  // 640x481 into 320: scale 320/640 = 0.5 -> 320x241 (240.5 rounds up), 79 rows of padding
-  const Letterbox lb = compute_letterbox(640, 481, 320);
-  EXPECT_EQ(lb.resized_width, 320);
-  EXPECT_EQ(lb.resized_height, 241);
-  EXPECT_EQ(lb.pad_top + lb.pad_bottom, 79);
-  EXPECT_EQ(lb.pad_top, 39);
-  EXPECT_EQ(lb.pad_bottom, 40);
-}
-
-TEST(Letterbox, PortraitImagePadsLeftAndRight)
-{
-  const Letterbox lb = compute_letterbox(480, 640, 640);
-  EXPECT_EQ(lb.resized_width, 480);
-  EXPECT_EQ(lb.resized_height, 640);
-  EXPECT_EQ(lb.pad_left, 80);
-  EXPECT_EQ(lb.pad_right, 80);
-  EXPECT_EQ(lb.pad_top, 0);
-}
-
-TEST(Letterbox, MapsInputBoxBackToSourcePixels)
-{
-  const Letterbox lb = compute_letterbox(1280, 720, 640);
-  // source box (100, 200)-(300, 400) appears in the input at scale 0.5 shifted down by pad_top
-  const Box input_box{50.f, 100.f + 140.f, 150.f, 200.f + 140.f};
-  const Box src = to_source_pixels(input_box, lb, 1280, 720);
-  EXPECT_NEAR(src.x_min, 100.f, 1e-4);
-  EXPECT_NEAR(src.y_min, 200.f, 1e-4);
-  EXPECT_NEAR(src.x_max, 300.f, 1e-4);
-  EXPECT_NEAR(src.y_max, 400.f, 1e-4);
-}
-
-TEST(Letterbox, ClampsBoxesInPaddingToImage)
-{
-  const Letterbox lb = compute_letterbox(1280, 720, 640);
-  const Box src = to_source_pixels(Box{-10.f, 0.f, 700.f, 640.f}, lb, 1280, 720);
+  const Box src = to_source_pixels(Box{-10.f, 0.f, 700.f, 640.f}, 80, 640, 480);
   EXPECT_FLOAT_EQ(src.x_min, 0.f);
   EXPECT_FLOAT_EQ(src.y_min, 0.f);
-  EXPECT_FLOAT_EQ(src.x_max, 1280.f);
-  EXPECT_FLOAT_EQ(src.y_max, 720.f);
+  EXPECT_FLOAT_EQ(src.x_max, 640.f);
+  EXPECT_FLOAT_EQ(src.y_max, 480.f);
 }
 
 TEST(Format, ParsesParameterValues)
