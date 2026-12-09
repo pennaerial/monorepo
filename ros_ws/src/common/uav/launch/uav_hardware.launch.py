@@ -203,7 +203,7 @@ def launch_setup(context) -> list[Action]:
                 ],
             )
         )
-        
+
     mavlink_uart = pi_mavlink_uart()
     # one process owns the MAVLink UART and the flags select its UDP destinations
     if enable_mavproxy or enable_ulog:
