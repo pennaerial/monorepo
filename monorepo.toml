@@ -3,11 +3,13 @@ ubuntu = "24.04"
 architectures = ["amd64", "arm64"]
 
 [groups.base]
-repositories = ["ubuntu", "ros2"]
+repositories = ["ubuntu", "ros2", "zenoh"]
 packages = [
     "ca-certificates",
     "curl",
+    "ros-jazzy-apriltag",
     "ros-jazzy-ros-base",
+    "ros-jazzy-rmw-cyclonedds-cpp", # for zenoh bridge
     "ros-jazzy-cv-bridge",
     "ros-jazzy-image-transport",
     "ros-jazzy-camera-info-manager",
@@ -21,6 +23,7 @@ packages = [
     "python3-opencv",
     "python3-scipy",
     "python3-yaml",
+    "zenoh-bridge-ros2dds=1.9.0",
 ]
 
 python_packages = [
@@ -54,7 +57,7 @@ packages = [
     "python3-rosdep",
     "python3-venv",
     "libeigen3-dev",
-    "libcamera-dev",
+    "ros-jazzy-libcamera",
 
     # Tests
     "python3-pytest",
@@ -68,13 +71,10 @@ packages = [
     "ros-jazzy-ament-copyright",
     "ros-jazzy-ament-flake8",
     "ros-jazzy-ament-pep257",
-    "ros-jazzy-ament-cmake-clang-format",
     "ros-jazzy-ament-cmake-cppcheck",
     "ros-jazzy-ament-cmake-flake8",
     "ros-jazzy-ament-cmake-lint-cmake",
-    "ros-jazzy-ament-cmake-mypy",
     "ros-jazzy-ament-cmake-pep257",
-    "ros-jazzy-ament-cmake-pyflakes",
     "ros-jazzy-ament-cmake-uncrustify",
     "ros-jazzy-ament-cmake-xmllint",
     "clang-format",
@@ -95,16 +95,23 @@ packages = [
     "python3-pip",  # deps sync installs python packages with it
     "pkg-config",  # camera_ros finds libcamera with it
     "rsync",
+    # networking
+    "network-manager",
+    "avahi-daemon",  # air-NN.local names
+    "dnsmasq",  # DHCP for a laptop on eth0
+    "iw",  # mesh
+    "batctl",  # mesh
 ]
 python_packages = [
     "pymavlink",  # uav ulog streaming
+    "MAVProxy==1.8.74",  # UART MAVLink forwarding for QGC and ULog streaming
 ]
 # Built by pennaerial/Dependencies CI. deps sync installs them from these releases.
 debs = [
     # must match PX4 1.17's XRCE client
     { package = "pennair-micro-xrce-dds-agent", version = "2.4.3", url = "https://github.com/pennaerial/Dependencies/releases/download/microxrceagent-dec8a4071c8a693c96ebaa961b43dd298919cbbc/microxrceagent-pi4-noble-arm64.tar.gz" },
-    # Raspberry Pi fork, used by camera_ros
-    { package = "pennair-libcamera-rpi", version = "0.8.0", url = "https://github.com/pennaerial/Dependencies/releases/download/libcamera-d638b39fafdf54075995b1293c217d6a701de851/libcamera-pi4-noble-arm64.tar.gz" },
+    # Raspberry Pi fork, used by camera_ros. Built for both Pi 4 and Pi 5.
+    { package = "pennair-libcamera-rpi", version = "0.8.0", url = "https://github.com/pennaerial/Dependencies/releases/download/libcamera-de22840a56cd59d6826e1f918e327b8de2192cd0/libcamera-pi4-noble-arm64.tar.gz" },
 ]
 
 # Source that `pennair push` copies to ~/monorepo on each Pi and builds there.
@@ -118,8 +125,6 @@ paths = [
     "ros_ws/src/common/vehicle_common",
     "ros_ws/src/common/uav",
     "ros_ws/src/iarc/iarc_flight",
-    "ros_ws/src/sae/payload_interfaces",
-    "ros_ws/src/sae/payload_controller",
 ]
 
 [environments.dev]
@@ -141,6 +146,7 @@ repository_policy = "snapshot"  # pin package versions for reproducibility
 
 # Ubuntu-only APT repository; select sources matching the host architecture.
 [apt.repositories.ubuntu]
+managed_source_file = "pennair-ubuntu.sources"
 prod_snapshot = "20261013T000000Z"
 os = "ubuntu"
 signed_by = "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
@@ -149,6 +155,7 @@ components = ["main", "universe"]
 [[apt.repositories.ubuntu.sources]]
 architectures = ["amd64"]
 uri = "http://archive.ubuntu.com/ubuntu"
+allowed_mirrors = ["http://us.archive.ubuntu.com/ubuntu"]
 suites = ["noble", "noble-updates"]
 
 [[apt.repositories.ubuntu.sources]]
@@ -167,13 +174,33 @@ suites = ["noble", "noble-updates", "noble-security"]
 ###################################
 
 [apt.repositories.ros2]
+managed_source_file = "pennair-ros2.sources"
 prod_snapshot = "2026-10-05"
 # Snapshot sources require the separate ROS snapshots signing key.
 os = "ubuntu"
 components = ["main"]
 signed_by = "/usr/share/keyrings/ros2-archive-keyring.gpg"
+key_url = "https://raw.githubusercontent.com/ros/rosdistro/master/ros.key"
 
 [[apt.repositories.ros2.sources]]
 architectures = ["amd64", "arm64"]
 uri = "http://packages.ros.org/ros2/ubuntu"
 suites = ["noble"]
+
+
+###################################
+#   ZENOH APT CONFIGURATION
+###################################
+
+# Eclipse's repo for zenoh-bridge-ros2dds. It's flat, so it has no components.
+[apt.repositories.zenoh]
+managed_source_file = "pennair-zenoh.sources"
+prod_snapshot = ""  # no snapshots; the package version is pinned in groups.prod instead
+os = "ubuntu"
+signed_by = "/usr/share/keyrings/zenoh-public-key.gpg"
+key_url = "https://download.eclipse.org/zenoh/debian-repo/zenoh-public-key"
+
+[[apt.repositories.zenoh.sources]]
+architectures = ["amd64", "arm64"]
+uri = "https://download.eclipse.org/zenoh/debian-repo/"
+suites = ["/"]

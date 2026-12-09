@@ -1,0 +1,16 @@
+camera:
+  output_width: 1280
+  parameters:
+    format: RGB888
+
+vision:
+  plugins:
+    - pennair_vision::VisionRepublisher
+  parameters:
+    debug_image_rate: 15.0
+
+recording:
+  enabled: true
+  topics:
+    - cv/republisher/result
+    - cv/republisher/debug

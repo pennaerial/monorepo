@@ -2,12 +2,7 @@
 
 use crate::config::{MonorepoConfig, load_config};
 use crate::{deps, sh};
-use std::{
-    env,
-    error::Error,
-    path::Path,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{env, error::Error, path::Path};
 
 /// Where pushed source lives on a Pi, relative to the user's home.
 const REMOTE_ROOT: &str = "monorepo";
@@ -35,15 +30,9 @@ pub fn push(
         println!("== {h}");
         deps::check(&config, "prod", Some(h))?;
 
-        // Pis have no hardware clock, and make compares file times to decide what to rebuild
-        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-        sh::run(
-            Some(h),
-            &format!(
-                "sudo -n date -s @{now} > /dev/null || \
-                 echo 'warning: no passwordless sudo, so the clock was not set'"
-            ),
-        )?;
+        // make compares file times to decide what to rebuild, so the clocks must agree.
+        // sudo asks for the Pi's password here unless the Pi has passwordless sudo.
+        deps::set_clock(h)?;
 
         sh::run(None, &format!("{RSYNC} {paths} {h}:{REMOTE_ROOT}/"))?;
 
@@ -67,7 +56,7 @@ pub fn push(
         )?;
 
         if restart {
-            sh::run(Some(h), &format!("sudo -n systemctl restart {SERVICE}"))?;
+            sh::run(Some(h), &format!("sudo systemctl restart {SERVICE}"))?;
         }
         println!("pushed to {h}");
     }

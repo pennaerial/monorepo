@@ -3,16 +3,15 @@ from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 
+from ament_index_python.packages import get_package_share_directory
 from launch import Action, LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch_ros.actions import ComposableNodeContainer, Node
 from launch_ros.descriptions import ComposableNode
+from pennair_vision.camera_config import load_camera_config, resolve_camera_parameters
 from vehicle_common.launch_utils import check_unknown_launch_args, get_logger, is_truthy
 
 logger = get_logger("vision.launch")
-
-# sentinel meaning "let camera_ros detect this from the sensor rather than forcing a value"
-AUTO = "auto"
 
 
 class Args(StrEnum):
@@ -30,6 +29,7 @@ class Args(StrEnum):
     CAMERA_ORIENTATION = "camera_orientation"
     RECORD_TOPICS = "record_topics"
     PARAMS_FILE = "params_file"
+    CAMERA_CONFIG = "camera_config"
 
 
 def launch_setup(context) -> list[Action]:
@@ -37,79 +37,66 @@ def launch_setup(context) -> list[Action]:
     check_unknown_launch_args(Args, config, logger)  # warn for unknown args
 
     node_name = config[Args.NODE_NAME]
-    debug_logs: bool = is_truthy(config[Args.DEBUG_LOGS])
-    debug_image_rate = float(config[Args.DEBUG_IMAGE_RATE])
-    camera_topic = config[Args.CAMERA_TOPIC]
     sim: bool = is_truthy(config[Args.SIM])
-    # "auto" means leave the setting to camera_ros, which picks whatever the sensor reports.
-    # Anything we do not override is simply left out of the parameter dict below.
-    camera_format = config[Args.CAMERA_FORMAT]
-    camera_width = config[Args.CAMERA_WIDTH]
-    camera_height = config[Args.CAMERA_HEIGHT]
-    camera_orientation = int(config[Args.CAMERA_ORIENTATION])
+    debug_logs: bool = is_truthy(config[Args.DEBUG_LOGS])
+    config_directory = Path(get_package_share_directory("pennair_vision")) / "config"
+    camera_config = config[Args.CAMERA_CONFIG]
+    run = load_camera_config(camera_config, config_directory) if camera_config else {}
 
-    # launch arguments always arrive as strings, so parse the list literal into a real list[str].
-    # Otherwise the parameter would be typed as a string rather than a string array.
+    vision = run.get("vision", {})
     plugins_arg = config[Args.PLUGINS].strip()
-    plugins: list[str] = ast.literal_eval(plugins_arg) if plugins_arg else []
+    plugins = ast.literal_eval(plugins_arg) if plugins_arg else vision.get("plugins", [])
+    camera_topic = config[Args.CAMERA_TOPIC]
+
+    recording = run.get("recording", {})
+    record_topics = []
     record_topics_arg = config[Args.RECORD_TOPICS].strip()
-    record_topics = ast.literal_eval(record_topics_arg) if record_topics_arg else []
     params_file = config[Args.PARAMS_FILE].strip()
+    if record_topics_arg:
+        record_topics = ast.literal_eval(record_topics_arg)
+    elif recording.get("enabled") is True:
+        record_topics = recording.get("topics", [])
 
-    # PRINTING HEADER
-    logger.debug("LAUNCH PARAMS")
-    logger.debug(f"Node Name:           {node_name}")
-    logger.debug(f"Camera Topic:        {camera_topic}")
-    logger.debug(f"Vision Plugins:      {plugins}")
-    logger.debug(f"Debug:               {debug_logs}")
-    logger.debug(f"Image Debug Rate (Hz):     {debug_image_rate}")
-    logger.debug(f"Sim:                 {sim}")
-    logger.debug(f"Params File:         {params_file}")
-    if not sim:
-        logger.debug(f"Camera Format:       {camera_format}")
-        logger.debug(f"Camera Resolution:   {camera_width}x{camera_height}")
-        logger.debug(f"Camera Orientation:  {camera_orientation}")
+    composable_nodes = []
+    debug_rate_label = "n/a"
+    if plugins:
+        vision_params = dict(vision.get("parameters", {}))
+        vision_params["camera_topic"] = camera_topic
+        vision_params["plugins"] = plugins
+        if config[Args.DEBUG_IMAGE_RATE]:
+            vision_params["debug_image_rate"] = float(config[Args.DEBUG_IMAGE_RATE])
+        # VisionManager defaults to 5 Hz in vision_manager_params.schema.yaml.
+        debug_rate = vision_params.get("debug_image_rate", 5.0)
+        debug_rate_label = "unthrottled" if debug_rate == 0.0 else f"{debug_rate} Hz"
+        composable_nodes.append(
+            ComposableNode(
+                package="pennair_vision",
+                plugin="pennair_vision::VisionManager",
+                name=node_name,
+                parameters=[
+                    vision_params, 
+                    # plugin parameters (e.g. yolo_mine_detector.*); applied last so they win
+                    *([params_file] if params_file else []),
+                ],
+                extra_arguments=[
+                    {"use_intra_process_comms": True},
+                ],
+            )
+        )
 
-    ## create actions
-    # camera_ros autodetects anything left unset, so only send the settings that were overridden.
-    camera_params: dict = {
-        "orientation": camera_orientation,
-    }
-    if camera_format != AUTO:
-        camera_params["format"] = camera_format
-    if camera_width != AUTO:
-        camera_params["width"] = int(camera_width)
-    if camera_height != AUTO:
-        camera_params["height"] = int(camera_height)
+    logger.info(
+        f"Camera configuration: {camera_config or 'launch arguments'} | "
+        f"Camera topic: {camera_topic} | Plugins: {plugins} | "
+        f"Debug image rate: {debug_rate_label} | Recording: {record_topics}"
+    )
 
-    # On real hardware nothing publishes camera frames, so run the libcamera driver.
-    composable_nodes = [
-        ComposableNode(
-            package="pennair_vision",
-            plugin="pennair_vision::VisionManager",
-            name=node_name,
-            parameters=[
-                {
-                    "camera_topic": camera_topic,
-                    "debug_logs": debug_logs,
-                    "debug_image_rate": debug_image_rate,
-                },
-                {"plugins": plugins} if plugins else {},
-                # plugin parameters (e.g. yolo_mine_detector.*); applied last so they win
-                *([params_file] if params_file else []),
-            ],
-            extra_arguments=[
-                {"use_intra_process_comms": True},
-            ],
-        ),
-    ]
     if not sim:
         # CameraSubscriber expects camera_info alongside the image topic.
-        camera_info_topic = (
-            camera_topic.rpartition("/")[0] + "/camera_info"
-            if "/" in camera_topic
-            else "camera_info"
-        )
+        camera_prefix, separator, _ = camera_topic.rpartition("/")
+        camera_info_topic = f"{camera_prefix}{separator}camera_info"
+        camera = run["camera"] if camera_config else None
+        camera_params = camera_parameters(config, camera, config_directory)
+        logger.info(f"Camera parameters: {camera_params}")
         composable_nodes.append(
             ComposableNode(
                 package="camera_ros",
@@ -128,21 +115,24 @@ def launch_setup(context) -> list[Action]:
         )
 
     # type hint stops type-checking error about actions containing both ComposableNodeContainer and Node
-    actions: list[Action] = [
-        ComposableNodeContainer(
-            name="vision_container",
-            namespace="",
-            package="rclcpp_components",
-            executable="component_container_mt",
-            arguments=[
-                "--ros-args",
-                "--log-level",
-                f"{node_name}:={'debug' if debug_logs else 'info'}",
-            ],
-            composable_node_descriptions=composable_nodes,
-            output="screen",
-        ),
-    ]
+    actions: list[Action] = []
+    # Start the container only when it has components to load.
+    if composable_nodes:
+        actions.append(
+            ComposableNodeContainer(
+                name="vision_container",
+                namespace="",
+                package="rclcpp_components",
+                executable="component_container_mt",
+                arguments=[
+                    "--ros-args",
+                    "--log-level",
+                    f"{node_name}:={'debug' if debug_logs else 'info'}",
+                ],
+                composable_node_descriptions=composable_nodes,
+                output="screen",
+            )
+        )
 
     if record_topics:
         bag_output = str(Path.home() / "bags" / f"vision_{datetime.now():%Y%m%d_%H%M%S_%f}")
@@ -166,10 +156,39 @@ def launch_setup(context) -> list[Action]:
     return actions
 
 
-# camera_topic expects frames, will error out otherwise
+def camera_parameters(config, preset: dict | None, config_directory: Path) -> dict:
+    parameters = preset.copy() if preset is not None else {}
+    width = config[Args.CAMERA_WIDTH]
+    if width:
+        width_key = "output_width" if preset is not None else "width"
+        parameters[width_key] = int(width)
+    orientation = config[Args.CAMERA_ORIENTATION]
+    if orientation:
+        parameters["orientation"] = int(orientation)
+
+    # Derive preset height from width and orientation.
+    if preset is not None:
+        parameters = resolve_camera_parameters(
+            parameters, config_directory / "camera_profiles.yaml"
+        )
+
+    height = config[Args.CAMERA_HEIGHT]
+    if height:
+        parameters["height"] = int(height)
+    pixel_format = config[Args.CAMERA_FORMAT]
+    if pixel_format:
+        parameters["format"] = pixel_format
+    return parameters
+
+
 def generate_launch_description():
     return LaunchDescription(
         [
+            DeclareLaunchArgument(
+                Args.CAMERA_CONFIG,
+                default_value="",
+                description="Installed camera configuration name or YAML path.",
+            ),
             DeclareLaunchArgument(
                 Args.NODE_NAME,
                 default_value="vision_manager",
@@ -183,17 +202,17 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 Args.DEBUG_IMAGE_RATE,
-                default_value="5.0",
-                description="Maximum debug image rate per plugin in Hz; 0 means unlimited. Also limits processing when only debug has subscribers. Algorithm output subscribers always request full-speed processing. Independent of the debug log-level flag.",
+                default_value="",
+                description="Per-plugin debug image rate in Hz (0 for unlimited).",
             ),
             DeclareLaunchArgument(
                 Args.CAMERA_TOPIC,
                 default_value="camera/image_raw",
-                description="Image topic used by the vision manager and hardware camera driver. Relative names use the node namespace; names starting with / are absolute.",
+                description="Camera image topic (relative to the node namespace unless it starts with /).",
             ),
             DeclareLaunchArgument(
                 Args.PLUGINS,
-                default_value="[]",
+                default_value="",
                 description="list of VisionPlugin names to load, as a python list literal, e.g. \"['AprilTagPlugin']\"",
             ),
             DeclareLaunchArgument(
@@ -204,29 +223,32 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 Args.CAMERA_FORMAT,
-                default_value=AUTO,
-                description=f'pixel format for the camera_ros driver, e.g. YUYV, RGB888, BGR888. "{AUTO}" lets the driver pick the sensor default. ignored when sim is true.',
+                default_value="",
+                description="Camera pixel format, e.g. YUYV, RGB888, BGR888. Omit to use the YAML or driver default.",
             ),
             DeclareLaunchArgument(
                 Args.CAMERA_WIDTH,
-                default_value=AUTO,
-                description=f'camera capture width in pixels. must be a mode the sensor supports. "{AUTO}" lets the driver pick. ignored when sim is true.',
+                default_value="",
+                description=(
+                    "Output width in pixels. Omit for the preset or driver default. "
+                    "Without a preset, set both dimensions for a manual size."
+                ),
             ),
             DeclareLaunchArgument(
                 Args.CAMERA_HEIGHT,
-                default_value=AUTO,
-                description=f'camera capture height in pixels. must be a mode the sensor supports. "{AUTO}" lets the driver pick. ignored when sim is true.',
+                default_value="",
+                description="Output height in pixels. Omit for the proportional preset height or driver default.",
             ),
             DeclareLaunchArgument(
                 Args.CAMERA_ORIENTATION,
-                default_value="0",
+                default_value="",
                 description="clockwise rotation applied to the camera image, in degrees. set this to match how the camera is physically mounted. ignored when sim is true.",
-                choices=["0", "90", "180", "270"],
+                choices=["", "0", "90", "180", "270"],
             ),
             DeclareLaunchArgument(
                 Args.RECORD_TOPICS,
-                default_value="[]",
-                description="List of topics to record in a rosbag",
+                default_value="",
+                description='Override the recording topic list ("[]" disables recording).',
             ),
             DeclareLaunchArgument(
                 Args.PARAMS_FILE,

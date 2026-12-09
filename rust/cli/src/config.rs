@@ -61,8 +61,27 @@ pub fn load_config(manifest: Option<&Path>) -> Result<(PathBuf, MonorepoConfig),
     let path =
         fs::canonicalize(&path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
     let contents = fs::read_to_string(&path)?;
-    let config = toml::from_str(&contents)
+    let config: MonorepoConfig = toml::from_str(&contents)
         .map_err(|e| format!("failed to parse {}: {e}", path.display()))?;
+    for (group_name, group) in &config.groups {
+        for spec in &group.packages {
+            let Some((name, version)) = spec.split_once('=') else {
+                continue;
+            };
+            // Reject malformed pins here. Apt resolves well-formed pins against its repositories.
+            if name.is_empty()
+                || version.is_empty()
+                || version.contains('=')
+                || spec.chars().any(char::is_whitespace)
+            {
+                return Err(format!(
+                    "{}: [groups.{group_name}] has invalid apt package pin {spec:?}; expected name=version",
+                    path.display()
+                )
+                .into());
+            }
+        }
+    }
     Ok((path, config))
 }
 
@@ -84,7 +103,7 @@ pub struct DependencyGroup {
 }
 
 /// A .deb from a pennaerial/Dependencies release, from `debs` in a group.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone)]
 pub struct Deb {
     pub package: String,
     /// The installed version has to start with this, e.g. "2.4.3"
@@ -107,15 +126,22 @@ pub struct Environment {
 pub struct AptSource {
     pub architectures: Vec<String>,
     pub uri: String,
+    #[serde(default)]
+    pub allowed_mirrors: Vec<String>,
     pub suites: Vec<String>,
 }
 
 /// Shared settings and sources from `[apt.repositories.<name>]`.
 #[derive(Debug, Deserialize)]
 pub struct AptRepository {
+    pub managed_source_file: Option<String>,
     pub prod_snapshot: String,
     pub os: String,
     pub signed_by: String,
+    /// Where `deps sync` downloads the key from when `signed_by` doesn't exist yet
+    pub key_url: Option<String>,
+    /// Empty for a flat repository, whose sources entry is `Suites: /`
+    #[serde(default)]
     pub components: Vec<String>,
     pub sources: Vec<AptSource>,
 }
