@@ -1,9 +1,6 @@
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
-#include <string>
 
-#include "ament_index_cpp/get_package_share_directory.hpp"
 #include "net.h"
 #include "pennair_vision/yolo_mine_detector_parameters.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -20,25 +17,11 @@ namespace
 constexpr float kPadValue = 114.f;
 constexpr std::size_t kMaxDetections = 100;
 
-std::filesystem::path resolve_model_path(const std::string& filename, const std::string& model_root)
-{
-  const std::filesystem::path path(filename);
-  if (path.empty() || path.is_absolute()) {
-    return path;
-  }
-  if (!model_root.empty()) {
-    return std::filesystem::path(model_root) / path;
-  }
-  return std::filesystem::path(ament_index_cpp::get_package_share_directory("pennair_vision")) / "models" / path;
-}
-
 class NcnnBackend final : public DetectionBackend
 {
 public:
   NcnnBackend(rclcpp::Node& node, const Params& params)
-      : node_(node),
-        input_size_(static_cast<int>(params.model.input_size)),
-        class_count_(params.model.class_labels.size())
+      : node_(node), input_size_(static_cast<int>(params.model.input_size))
   {
   }
 
@@ -52,7 +35,6 @@ private:
 
   rclcpp::Node& node_;
   int input_size_;
-  std::size_t class_count_;
 
   /// Reuses preprocessing buffers between frames.
   ncnn::PoolAllocator input_allocator_;
@@ -67,6 +49,10 @@ bool NcnnBackend::load_model(const Params& params)
     RCLCPP_ERROR(logger, "YoloMineDetector: NCNN does not support model.decoder '%s'", model.decoder.c_str());
     return false;
   }
+  if (model.class_labels.size() > 1) {
+    RCLCPP_ERROR(logger, "YoloMineDetector: the single-class NCNN decoder accepts at most one class label");
+    return false;
+  }
 
   const auto param_path = resolve_model_path(model.path, model.root);
   const auto bin_path = resolve_model_path(model.weights_path, model.root);
@@ -76,7 +62,7 @@ bool NcnnBackend::load_model(const Params& params)
   }
 
   net_.opt.num_threads = static_cast<int>(params.num_threads);
-  net_.opt.use_vulkan_compute = false;  // the Pi 4 GPU is slower than its CPU for this
+  net_.opt.use_vulkan_compute = false;  // use CPU instead of GPU
   if (net_.load_param(param_path.c_str()) != 0) {
     RCLCPP_ERROR(logger, "YoloMineDetector: failed to load model graph %s", param_path.c_str());
     return false;
@@ -182,7 +168,7 @@ bool NcnnBackend::preprocess(const sensor_msgs::msg::Image& image, ncnn::Mat& in
 std::optional<std::vector<Detection>>
 NcnnBackend::infer(const ncnn::Mat& input, float conf_threshold, float iou_threshold)
 {
-  // The camera callback runs inference synchronously on one frame at a time.
+  // The camera callback in yolo plugin runs inference synchronously on one frame at a time.
   ncnn::Extractor ex = net_.create_extractor();
   ncnn::Mat output;
   if (ex.input(net_.input_indexes().front(), input) != 0 || ex.extract(net_.output_indexes().front(), output) != 0) {
@@ -190,26 +176,17 @@ NcnnBackend::infer(const ncnn::Mat& input, float conf_threshold, float iou_thres
     return std::nullopt;
   }
 
-  // Ultralytics exports give a 2D blob; accept a single-channel 3D blob too. NCNN's h is rows, w is columns.
-  const ncnn::Mat out2d = (output.dims == 3 && output.c == 1) ? output.channel(0) : output;
-  std::optional<int> num_classes;
-  if (class_count_ != 0) {
-    num_classes = static_cast<int>(class_count_);
-  }
-
-  if (out2d.dims != 2 || !one_to_many_classes(out2d.h, out2d.w, num_classes)) {
+  if (output.dims != 2 || output.h != 5 || output.w <= 0) {
     RCLCPP_ERROR_THROTTLE(
         node_.get_logger(), *node_.get_clock(), 5000,
-        "YoloMineDetector: output shape (dims=%d h=%d w=%d c=%d) does not match [4 + classes, anchors] with %zu "
-        "class labels",
-        output.dims, output.h, output.w, output.c, class_count_
+        "YoloMineDetector: expected a 2D output shaped [5, anchors], got dims=%d h=%d w=%d c=%d", output.dims, output.h,
+        output.w, output.c
     );
     return std::nullopt;
   }
 
   return nms(
-      decode_one_to_many(static_cast<const float*>(out2d.data), out2d.h, out2d.w, conf_threshold), iou_threshold,
-      kMaxDetections
+      decode_one_to_many(static_cast<const float*>(output.data), output.w, conf_threshold), iou_threshold, kMaxDetections
   );
 }
 

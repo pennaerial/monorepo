@@ -1,13 +1,12 @@
 #pragma once
 
-/// Pure YOLO pre/post-processing math with no ROS, NCNN or OpenCV dependency, so it can be unit tested anywhere.
-/// Ultralytics NCNN detection exports return [4 + num_classes, num_anchors]. The first four rows contain
-/// box center x, center y, width, and height in model-input pixels. The remaining rows contain class scores.
+/// Pure YOLO pre/post-processing math with no ROS, NCNN or OpenCV dependency
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
+#include <span>
 #include <vector>
 
 namespace pennair_vision
@@ -69,47 +68,23 @@ inline float iou(const Box& a, const Box& b)
   return uni > 0.f ? inter / uni : 0.f;
 }
 
-/// Number of classes in a one-to-many [4 + num_classes, num_anchors] output, or nullopt if the shape does not fit.
-/// When num_classes is known (from class_labels) the channel count must match it exactly.
-inline std::optional<int> one_to_many_classes(int rows, int cols, std::optional<int> num_classes)
+/// Decodes a single-class [5, num_anchors] output into candidate detections in model-input pixels.
+/// Rows contain box center x, center y, width, height, and score. Needs NMS afterwards.
+inline std::vector<Detection> decode_one_to_many(const float* data, int num_anchors, float conf_threshold)
 {
-  if (rows <= 4 || cols <= 0) {
-    return std::nullopt;
-  }
-  if (num_classes) {
-    return rows == 4 + *num_classes ? num_classes : std::nullopt;
-  }
-  // without labels, there are always far more anchors than channels
-  return rows < cols ? std::optional{rows - 4} : std::nullopt;
-}
-
-/// Decodes a one-to-many [4 + num_classes, num_anchors] output into candidate detections in model-input pixels.
-/// Keeps, per anchor, only the best class, and only if its score is >= conf_threshold. Needs NMS afterwards.
-inline std::vector<Detection> decode_one_to_many(const float* data, int rows, int cols, float conf_threshold)
-{
-  const int num_anchors = cols;
-  const int num_classes = rows - 4;
-  auto at = [&](int c, int a) { return data[static_cast<std::size_t>(c) * cols + a]; };
+  auto at = [&](int row, int anchor) { return data[static_cast<std::size_t>(row) * num_anchors + anchor]; };
 
   std::vector<Detection> out;
-  for (int a = 0; a < num_anchors; ++a) {
-    int best_class = 0;
-    float best_score = at(4, a);
-    for (int k = 1; k < num_classes; ++k) {
-      const float s = at(4 + k, a);
-      if (s > best_score) {
-        best_score = s;
-        best_class = k;
-      }
-    }
-    if (!(best_score >= conf_threshold)) {
+  for (int anchor = 0; anchor < num_anchors; ++anchor) {
+    const float score = at(4, anchor);
+    if (!(score >= conf_threshold)) {
       continue;
     }
-    const float cx = at(0, a);
-    const float cy = at(1, a);
-    const float w = at(2, a);
-    const float h = at(3, a);
-    out.push_back(Detection{best_class, best_score, Box{cx - w / 2.f, cy - h / 2.f, cx + w / 2.f, cy + h / 2.f}});
+    const float cx = at(0, anchor);
+    const float cy = at(1, anchor);
+    const float w = at(2, anchor);
+    const float h = at(3, anchor);
+    out.push_back(Detection{0, score, Box{cx - w / 2.f, cy - h / 2.f, cx + w / 2.f, cy + h / 2.f}});
   }
   return out;
 }
