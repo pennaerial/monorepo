@@ -6,9 +6,8 @@
 set -euo pipefail
 
 # 'clean': triggers a clean rebuild of all ros packages in src/, including 3rd party ros submodules (px4_msgs)
-# 'quick': tries to use build cache of all 3rd party submodules if git commit refs match up.
-#          if commit refs of a 3rd party submodule doesn't match up it triggers a clean build. Non 3rd party submodules (if built)
-#          behave the same as in 'clean' mode.
+# 'quick': reuses third-party builds when their source commits match and, for
+#          px4_msgs, when NumPy matches. Other packages get a clean build.
 BUILD_MODE="quick"
 BUILD_THIRD=false # if flag set, only builds THIRD_ROS_PACKAGES
 
@@ -78,10 +77,19 @@ done
 echo "[build_ros.sh] 3rd party packages: ${THIRD_ROS_PACKAGES[*]}"
 echo "[build_ros.sh] Non 3rd party packages: ${non_third_party_packages[*]}"
 
+cd "${PENNAIR_ROS_WS_PATH}"
+set +u
+source "/opt/ros/$ROS_DISTRO/setup.bash"
+set -u
+
+# ROS generates Python bindings for px4_msgs using NumPy's C headers.
+numpy_tag=$(python3 -c 'import sys, numpy; print(sys.executable, numpy.__version__, numpy.get_include(), sep="\n")')
+numpy_tag_file="${BUILD_DIR}/px4_msgs/NUMPY_TAG"
+
 if [[ "$BUILD_MODE" == "clean" ]]; then
 	rm -rf "${BUILD_DIR}" "${INSTALL_DIR}"
 elif [[ "$BUILD_MODE" == "quick" ]]; then
-	# --- Handle third-party packages: only wipe build/install if commit SHA changed ---
+	# --- Invalidate stale third-party builds ---
 	for pkg in "${THIRD_ROS_PACKAGES[@]}"; do
 		pkg_src_dir="$(third_party_src_dir "${pkg}")"
 		commit_tag_file="${BUILD_DIR}/${pkg}/COMMIT_TAG"
@@ -103,6 +111,12 @@ elif [[ "$BUILD_MODE" == "quick" ]]; then
 				stale="true"
 			fi
 		fi
+		if [[ "${pkg}" == "px4_msgs" && "${stale}" == "false" ]]; then
+			if [[ ! -f "${numpy_tag_file}" || "$(<"${numpy_tag_file}")" != "${numpy_tag}" ]]; then
+				echo "[build_ros.sh] NumPy changed or NUMPY_TAG is missing for '${pkg}', treating as stale"
+				stale="true"
+			fi
+		fi
 		if [[ "${stale}" == "true" ]]; then
 			echo "[build_ros.sh] Removing build/install for '${pkg}'"
 			rm -rf "${BUILD_DIR}/${pkg}" "${INSTALL_DIR}/${pkg}"
@@ -114,11 +128,6 @@ elif [[ "$BUILD_MODE" == "quick" ]]; then
 		rm -rf "${BUILD_DIR}/${pkg}" "${INSTALL_DIR}/${pkg}"
 	done
 fi
-
-cd "${PENNAIR_ROS_WS_PATH}"
-set +u
-source "/opt/ros/$ROS_DISTRO/setup.bash"
-set -u
 
 if [[ "${BUILD_THIRD}" == "true" ]]; then
 	echo "[build_ros.sh] Building only third-party packages: ${THIRD_ROS_PACKAGES[*]}"
@@ -147,6 +156,9 @@ if [[ ${#THIRD_ROS_PACKAGES[@]} -gt 0 ]]; then
 		if [[ -d "${pkg_build_dir}" ]]; then
 			echo "[build_ros.sh] Writing COMMIT_TAG at ${pkg_build_dir}/COMMIT_TAG"
 			git -C "${pkg_src_dir}" rev-parse HEAD >"${pkg_build_dir}/COMMIT_TAG"
+			if [[ "${pkg}" == "px4_msgs" ]]; then
+				printf '%s\n' "${numpy_tag}" >"${numpy_tag_file}"
+			fi
 		else
 			echo "[build_ros.sh] WARNING: expected build dir for '${pkg}' not found at ${pkg_build_dir}, skipping COMMIT_TAG write"
 		fi
