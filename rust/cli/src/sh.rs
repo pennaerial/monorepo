@@ -1,11 +1,80 @@
 use std::{
     error::Error,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
+const SSH_REUSE_ARGS: [&str; 3] = ["-o", "ControlMaster=no", "-S"];
+
+#[derive(Clone, Copy)]
+pub struct SshTarget<'a> {
+    pub host: &'a str,
+    socket: Option<&'a Path>,
+}
+
+impl<'a> SshTarget<'a> {
+    pub fn direct(host: &'a str) -> Self {
+        Self { host, socket: None }
+    }
+}
+
+/// Keeps one authenticated SSH connection open for a push.
+pub struct SshSession<'a> {
+    host: &'a str,
+    socket: PathBuf,
+    _socket_dir: tempfile::TempDir,
+}
+
+impl<'a> SshSession<'a> {
+    pub fn connect(host: &'a str) -> Result<Self, Box<dyn Error>> {
+        // Open one SSH connection for this push and share it through a temporary Unix socket.
+        let socket_dir = tempfile::Builder::new()
+            .prefix("pennair-ssh.")
+            .tempdir_in("/tmp")?;
+        let socket = socket_dir.path().join("s");
+        /// Make this ssh the master 
+        let status = Command::new("ssh")
+            .args(["-M", "-fN", "-o", "ControlPersist=60s", "-S"])
+            .arg(&socket)
+            .args(["--", host])
+            .status()?;
+        if !status.success() {
+            return Err(format!("Could not open SSH connection to {host} ({status})").into());
+        }
+        Ok(Self {
+            host,
+            socket,
+            _socket_dir: socket_dir,
+        })
+    }
+
+    pub fn target(&self) -> SshTarget<'_> {
+        SshTarget {
+            host: self.host,
+            socket: Some(&self.socket),
+        }
+    }
+
+    pub fn rsync_shell(&self) -> String {
+        format!("ssh {} {}", SSH_REUSE_ARGS.join(" "), self.socket.display())
+    }
+}
+
+/// Close connection and clean up
+impl Drop for SshSession<'_> {
+    fn drop(&mut self) {
+        let _ = Command::new("ssh")
+            .arg("-S")
+            .arg(&self.socket)
+            .args(["-O", "exit", "--", self.host])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
 /// Runs a shell command locally, or on `host` over ssh, and returns its stdout.
-pub fn output(host: Option<&str>, cmd: &str) -> Result<String, Box<dyn Error>> {
+pub fn output(host: Option<SshTarget<'_>>, cmd: &str) -> Result<String, Box<dyn Error>> {
     let out = command(host, cmd, false)
         .stderr(Stdio::inherit())
         .output()?;
@@ -16,7 +85,7 @@ pub fn output(host: Option<&str>, cmd: &str) -> Result<String, Box<dyn Error>> {
 }
 
 /// Like `output`, but prints straight to the terminal, and lets sudo ask for a password.
-pub fn run(host: Option<&str>, cmd: &str) -> Result<(), Box<dyn Error>> {
+pub fn run(host: Option<SshTarget<'_>>, cmd: &str) -> Result<(), Box<dyn Error>> {
     let status = command(host, cmd, true).status()?;
     if !status.success() {
         return Err(format!("`{cmd}` failed ({status})").into());
@@ -25,7 +94,10 @@ pub fn run(host: Option<&str>, cmd: &str) -> Result<(), Box<dyn Error>> {
 }
 
 /// Reads a UTF-8 file on the target host, returning `None` if it is absent.
-pub fn read_file(host: Option<&str>, path: &Path) -> Result<Option<String>, Box<dyn Error>> {
+pub fn read_file(
+    host: Option<SshTarget<'_>>,
+    path: &Path,
+) -> Result<Option<String>, Box<dyn Error>> {
     let path_text = path.to_str().ok_or("file path must be UTF-8")?;
     let quoted_path = shell_quote(path_text);
     let cmd = format!(
@@ -45,7 +117,7 @@ pub fn read_file(host: Option<&str>, path: &Path) -> Result<Option<String>, Box<
 
 /// Atomically replaces a file on the target host as root with mode 0644.
 pub fn write_file_atomic(
-    host: Option<&str>,
+    host: Option<SshTarget<'_>>,
     path: &Path,
     contents: &str,
 ) -> Result<(), Box<dyn Error>> {
@@ -68,13 +140,13 @@ mv -fT -- "$tmp" "$1"
 }
 
 /// Removes a file on the target host as root.
-pub fn remove_file(host: Option<&str>, path: &Path) -> Result<(), Box<dyn Error>> {
+pub fn remove_file(host: Option<SshTarget<'_>>, path: &Path) -> Result<(), Box<dyn Error>> {
     let path = path.to_str().ok_or("file path must be UTF-8")?;
     run(host, &format!("sudo rm -f -- {}", shell_quote(path)))
 }
 
 /// Whether a path exists on the target host.
-pub fn exists(host: Option<&str>, path: &Path) -> Result<bool, Box<dyn Error>> {
+pub fn exists(host: Option<SshTarget<'_>>, path: &Path) -> Result<bool, Box<dyn Error>> {
     let path_text = path.to_str().ok_or("file path must be UTF-8")?;
     let cmd = format!("test -e {}", shell_quote(path_text));
     let status = command(host, &cmd, false)
@@ -91,12 +163,19 @@ pub fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-fn command(host: Option<&str>, cmd: &str, tty: bool) -> Command {
-    let mut c = Command::new(if host.is_some() { "ssh" } else { "sh" });
-    match host {
-        Some(host) if tty => c.args(["-t", host, cmd]),
-        Some(host) => c.args([host, cmd]),
-        None => c.args(["-c", cmd]),
+fn command(target: Option<SshTarget<'_>>, cmd: &str, tty: bool) -> Command {
+    let Some(target) = target else {
+        let mut command = Command::new("sh");
+        command.args(["-c", cmd]);
+        return command;
     };
-    c
+    let mut command = Command::new("ssh");
+    if tty {
+        command.arg("-t");
+    }
+    if let Some(socket) = target.socket {
+        command.args(SSH_REUSE_ARGS).arg(socket).arg("--");
+    }
+    command.args([target.host, cmd]);
+    command
 }

@@ -22,7 +22,7 @@ for name, version in sorted(packages):
 
 /// Normalized names of python packages visible to python3.
 pub fn installed_packages(
-    host: Option<&str>,
+    host: Option<sh::SshTarget<'_>>,
 ) -> Result<BTreeMap<PackageName, Version>, Box<dyn Error>> {
     let command =
         format!("python3 - <<'PENNAIR_PYTHON'\n{LIST_INSTALLED_PACKAGES}\nPENNAIR_PYTHON");

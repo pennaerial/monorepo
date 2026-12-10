@@ -16,12 +16,16 @@ const MAX_CLOCK_OFFSET_SECS: i64 = 120;
 pub fn run_deps(args: DepsArgs, manifest: Option<&Path>) -> Result<(), Box<dyn Error>> {
     let (_, config) = load_config(manifest)?;
     match args.command {
-        DepsCommand::Check { dev, host, .. } => {
-            check(&config, if dev { "dev" } else { "prod" }, host.as_deref())
-        }
-        DepsCommand::Sync { dev, host, .. } => {
-            sync(&config, if dev { "dev" } else { "prod" }, host.as_deref())
-        }
+        DepsCommand::Check { dev, host, .. } => check(
+            &config,
+            if dev { "dev" } else { "prod" },
+            host.as_deref().map(sh::SshTarget::direct),
+        ),
+        DepsCommand::Sync { dev, host, .. } => sync(
+            &config,
+            if dev { "dev" } else { "prod" },
+            host.as_deref().map(sh::SshTarget::direct),
+        ),
     }
 }
 
@@ -29,7 +33,7 @@ pub fn run_deps(args: DepsArgs, manifest: Option<&Path>) -> Result<(), Box<dyn E
 pub fn check(
     config: &MonorepoConfig,
     env_name: &str,
-    host: Option<&str>,
+    host: Option<sh::SshTarget<'_>>,
 ) -> Result<(), Box<dyn Error>> {
     if let Some(offset) = clock_offset(host)? {
         println!(
@@ -47,7 +51,7 @@ pub fn check(
 
 /// How many seconds `host`'s clock is ahead of this machine's, if it's off by too much.
 /// Always `None` without a host: this machine is the reference.
-fn clock_offset(host: Option<&str>) -> Result<Option<i64>, Box<dyn Error>> {
+fn clock_offset(host: Option<sh::SshTarget<'_>>) -> Result<Option<i64>, Box<dyn Error>> {
     let Some(host) = host else { return Ok(None) };
     let remote: i64 = sh::output(Some(host), "date -u +%s")?.trim().parse()?;
     let local = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
@@ -69,7 +73,7 @@ fn describe_offset(offset: i64) -> String {
 }
 
 /// Sets a host's clock from this machine's. Pis have no hardware clock.
-pub fn set_clock(host: &str) -> Result<(), Box<dyn Error>> {
+pub fn set_clock(host: sh::SshTarget<'_>) -> Result<(), Box<dyn Error>> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let cmd =
         format!("sudo date -u -s @{now} > /dev/null && sudo systemctl restart systemd-timesyncd");
@@ -81,7 +85,7 @@ pub fn set_clock(host: &str) -> Result<(), Box<dyn Error>> {
 pub fn sync(
     config: &MonorepoConfig,
     env_name: &str,
-    host: Option<&str>,
+    host: Option<sh::SshTarget<'_>>,
 ) -> Result<(), Box<dyn Error>> {
     let missing = find_missing(config, env_name, host)?;
 
@@ -198,11 +202,11 @@ impl Missing {
 fn find_missing(
     config: &MonorepoConfig,
     env_name: &str,
-    host: Option<&str>,
+    host: Option<sh::SshTarget<'_>>,
 ) -> Result<Missing, Box<dyn Error>> {
     println!(
         "checking {env_name} dependencies on {}",
-        host.unwrap_or("this machine")
+        host.map(|target| target.host).unwrap_or("this machine")
     );
     let env = config
         .environments
@@ -345,7 +349,7 @@ fn append_source_stanzas(existing: &str, additions: &str) -> String {
 }
 
 fn apply_source_file_updates(
-    host: Option<&str>,
+    host: Option<sh::SshTarget<'_>>,
     updates: &[(&str, String)],
 ) -> Result<(), Box<dyn Error>> {
     if updates.is_empty() {
