@@ -1,4 +1,4 @@
-"""Load vision run YAML and resolve camera settings."""
+"""Load vision configuration YAML and resolve camera settings."""
 
 from pathlib import Path
 from typing import Any

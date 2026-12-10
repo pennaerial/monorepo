@@ -28,8 +28,7 @@ class Args(StrEnum):
     CAMERA_HEIGHT = "camera_height"
     CAMERA_ORIENTATION = "camera_orientation"
     RECORD_TOPICS = "record_topics"
-    CAMERA_CONFIG = "camera_config"
-    MODEL_CONFIG = "model_config"
+    VISION_CONFIG = "vision_config"
 
 
 def launch_setup(context) -> list[Action]:
@@ -40,16 +39,15 @@ def launch_setup(context) -> list[Action]:
     sim: bool = is_truthy(config[Args.SIM])
     debug_logs: bool = is_truthy(config[Args.DEBUG_LOGS])
     config_directory = Path(get_package_share_directory("pennair_vision")) / "config"
-    camera_config = config[Args.CAMERA_CONFIG]
-    model_config = config[Args.MODEL_CONFIG].strip()
-    run = load_yaml(camera_config, config_directory / "camera") if camera_config else {}
+    vision_config = config[Args.VISION_CONFIG]
+    vision = load_yaml(vision_config, config_directory / "vision") if vision_config else {}
 
-    plugin_config = run.get("plugins", {})
+    plugin_config = vision.get("plugins", {})
     plugins_arg = config[Args.PLUGINS].strip()
     plugins = ast.literal_eval(plugins_arg) if plugins_arg else plugin_config.get("active", [])
     camera_topic = config[Args.CAMERA_TOPIC]
 
-    recording = run.get("recording", {})
+    recording = vision.get("recording", {})
     record_topics = []
     record_topics_arg = config[Args.RECORD_TOPICS].strip()
     if record_topics_arg:
@@ -65,9 +63,6 @@ def launch_setup(context) -> list[Action]:
         vision_params["plugins"] = plugins
         if config[Args.DEBUG_IMAGE_RATE]:
             vision_params["debug_image_rate"] = float(config[Args.DEBUG_IMAGE_RATE])
-        combined_params = [vision_params]
-        if model_config:
-            combined_params.append(load_yaml(model_config, config_directory / "models"))
         # VisionManager defaults to 5 Hz in vision_manager_params.schema.yaml.
         debug_rate = vision_params.get("debug_image_rate", 5.0)
         debug_rate_label = "unthrottled" if debug_rate == 0.0 else f"{debug_rate} Hz"
@@ -76,7 +71,7 @@ def launch_setup(context) -> list[Action]:
                 package="pennair_vision",
                 plugin="pennair_vision::VisionManager",
                 name=node_name,
-                parameters=combined_params,
+                parameters=[vision_params],
                 extra_arguments=[
                     {"use_intra_process_comms": True},
                 ],
@@ -84,7 +79,7 @@ def launch_setup(context) -> list[Action]:
         )
 
     logger.info(
-        f"Camera configuration: {camera_config or 'launch arguments'} | "
+        f"Vision configuration: {vision_config or 'launch arguments'} | "
         f"Camera topic: {camera_topic} | Plugins: {plugins} | "
         f"Debug image rate: {debug_rate_label} | Recording: {record_topics}"
     )
@@ -93,7 +88,7 @@ def launch_setup(context) -> list[Action]:
         # CameraSubscriber expects camera_info alongside the image topic.
         camera_prefix, separator, _ = camera_topic.rpartition("/")
         camera_info_topic = f"{camera_prefix}{separator}camera_info"
-        camera = run["camera"] if camera_config else None
+        camera = vision["camera"] if vision_config else None
         camera_params = camera_parameters(config, camera, config_directory)
         logger.info(f"Camera parameters: {camera_params}")
         composable_nodes.append(
@@ -184,9 +179,9 @@ def generate_launch_description():
     return LaunchDescription(
         [
             DeclareLaunchArgument(
-                Args.CAMERA_CONFIG,
+                Args.VISION_CONFIG,
                 default_value="",
-                description="Installed camera configuration name or YAML path.",
+                description="Vision configuration name or YAML path, e.g. yolo_ncnn_640p.",
             ),
             DeclareLaunchArgument(
                 Args.NODE_NAME,
@@ -248,11 +243,6 @@ def generate_launch_description():
                 Args.RECORD_TOPICS,
                 default_value="",
                 description='Override the recording topic list ("[]" disables recording).',
-            ),
-            DeclareLaunchArgument(
-                Args.MODEL_CONFIG,
-                default_value="",
-                description="Model preset (e.g. yolo_ncnn_640) or parameter YAML path.",
             ),
             OpaqueFunction(function=launch_setup),
         ]

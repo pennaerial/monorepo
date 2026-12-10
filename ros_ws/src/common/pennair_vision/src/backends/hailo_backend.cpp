@@ -1,9 +1,8 @@
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstdint>
 #include <map>
-#include <opencv2/imgproc.hpp>
+#include <opencv2/core.hpp>
 #include <string>
 #include <utility>
 
@@ -39,7 +38,7 @@ public:
 
 private:
   bool bind_streams();
-  std::optional<cv::Rect> prepare_input(const sensor_msgs::msg::Image& image);
+  std::optional<int> preprocess(const sensor_msgs::msg::Image& image);
   bool report_error(const char* operation, hailo_status status) const;
 
   rclcpp::Node& node_;
@@ -73,12 +72,13 @@ bool HailoBackend::load_model(const std::filesystem::path& path)
     );
     return false;
   }
+
+  /// device controls the Hailo accelerator
   auto device = hailort::VDevice::create();
   if (!device) {
     return report_error("device creation", device.status());
   }
   device_ = std::move(device.value());
-
   auto groups = device_->configure(hef.value());
   if (!groups) {
     return report_error("network configuration", groups.status());
@@ -95,6 +95,8 @@ bool HailoBackend::load_model(const std::filesystem::path& path)
   if (!input_params) {
     return report_error("input stream setup", input_params.status());
   }
+
+  // HailoRT dequantizes the output tensors to float32.
   auto output_params = network_group_->make_output_vstream_params(
       {}, HAILO_FORMAT_TYPE_FLOAT32, HAILO_DEFAULT_VSTREAM_TIMEOUT_MS, HAILO_DEFAULT_VSTREAM_QUEUE_SIZE
   );
@@ -162,37 +164,39 @@ bool HailoBackend::bind_streams()
   return true;
 }
 
-std::optional<cv::Rect> HailoBackend::prepare_input(const sensor_msgs::msg::Image& image)
+std::optional<int> HailoBackend::preprocess(const sensor_msgs::msg::Image& image)
 {
-  if (image.encoding != sensor_msgs::image_encodings::RGB8 ||
+  const auto size = static_cast<std::uint32_t>(input_size_);
+  if (image.encoding != sensor_msgs::image_encodings::RGB8 || image.width != size || image.height > size ||
       !buffer_holds_image(image.data.size(), image.width, image.height, image.step, kRgbChannels)) {
     RCLCPP_ERROR_THROTTLE(
-        node_.get_logger(), *node_.get_clock(), 5000, "YoloMineDetector: Hailo needs a valid rgb8 image"
+        node_.get_logger(), *node_.get_clock(), 5000,
+        "YoloMineDetector: Hailo expected valid rgb8 with width %d and height 1 to %d, got %s %ux%u",
+        input_size_, input_size_, image.encoding.c_str(), image.width, image.height
     );
     return std::nullopt;
   }
 
-  const double scale = static_cast<double>(input_size_) / std::max(image.width, image.height);
-  const int width = std::max(1, static_cast<int>(std::lround(image.width * scale)));
-  const int height = std::max(1, static_cast<int>(std::lround(image.height * scale)));
-  const cv::Rect content((input_size_ - width) / 2, (input_size_ - height) / 2, width, height);
-  // OpenCV's buffer constructor requires a mutable pointer. The camera image is only read by resize().
-  const cv::Mat frame(image.height, image.width, CV_8UC3, const_cast<std::uint8_t*>(image.data.data()), image.step);
+  const int height = static_cast<int>(image.height);
+  const int pad_top = (input_size_ - height) / 2;
+  // OpenCV's buffer constructor requires a mutable pointer. copyTo() only reads the camera image.
+  const cv::Mat frame(height, input_size_, CV_8UC3, const_cast<std::uint8_t*>(image.data.data()), image.step);
   cv::Mat input(input_size_, input_size_, CV_8UC3, input_.data());
-  if (width != input_size_ || height != input_size_) {
-    input.setTo(cv::Scalar::all(kPadValue));
-  }
-  cv::resize(frame, input(content), content.size());
-  return content;
+  const auto pad_color = cv::Scalar::all(kPadValue);
+  input.rowRange(0, pad_top).setTo(pad_color);
+  input.rowRange(pad_top + height, input_size_).setTo(pad_color);
+  frame.copyTo(input.rowRange(pad_top, pad_top + height));
+  return pad_top;
 }
 
 std::optional<std::vector<Detection>>
 HailoBackend::detect(const sensor_msgs::msg::Image& image, float conf_threshold, float /*iou_threshold*/)
 {
-  const auto content = prepare_input(image);
-  if (!content) {
+  const auto pad_top = preprocess(image);
+  if (!pad_top) {
     return std::nullopt;
   }
+  /// call HailoRT::libhailort's infer function
   const auto status = pipeline_->infer(input_views_, output_views_, 1);
   if (status != HAILO_SUCCESS) {
     RCLCPP_ERROR_THROTTLE(
@@ -202,10 +206,11 @@ HailoBackend::detect(const sensor_msgs::msg::Image& image, float conf_threshold,
     return std::nullopt;
   }
 
+  const float minimum_logit = confidence_to_logit(conf_threshold);
   std::vector<Detection> detections;
   for (const auto& scale : scales_) {
     decode_raw_one_to_one(
-        scale.boxes, scale.logits, input_size_ / scale.stride, scale.stride, conf_threshold, detections
+        scale.boxes, scale.logits, input_size_ / scale.stride, scale.stride, minimum_logit, detections
     );
   }
   // The one-to-one head uses top scores without NMS.
@@ -215,15 +220,8 @@ HailoBackend::detect(const sensor_msgs::msg::Image& image, float conf_threshold,
   });
   detections.erase(end, detections.end());
 
-  const float source_width = static_cast<float>(image.width);
-  const float source_height = static_cast<float>(image.height);
-  const float x_scale = source_width / content->width;
-  const float y_scale = source_height / content->height;
-  const auto map_x = [&](float x) { return std::clamp((x - content->x) * x_scale, 0.f, source_width); };
-  const auto map_y = [&](float y) { return std::clamp((y - content->y) * y_scale, 0.f, source_height); };
   for (auto& detection : detections) {
-    const auto& box = detection.box;
-    detection.box = {map_x(box.x_min), map_y(box.y_min), map_x(box.x_max), map_y(box.y_max)};
+    detection.box = to_source_pixels(detection.box, *pad_top, input_size_, static_cast<int>(image.height));
   }
   return detections;
 }
@@ -233,16 +231,12 @@ HailoBackend::detect(const sensor_msgs::msg::Image& image, float conf_threshold,
 std::unique_ptr<DetectionBackend> make_hailo_backend(rclcpp::Node& node, const Params& params)
 {
   const auto& model = params.model;
-  if (model.decoder != "yolo26_raw_one_to_one" || model.class_labels.size() > 1) {
-    RCLCPP_ERROR(node.get_logger(), "YoloMineDetector: Hailo requires the single-class yolo26_raw_one_to_one decoder");
-    return nullptr;
-  }
-  if (model.path.empty() || model.input_size <= 0 || model.input_size % kStrides.back() != 0) {
+  if (model.path.empty() || model.input_size % kStrides.back() != 0) {
     RCLCPP_ERROR(node.get_logger(), "YoloMineDetector: Hailo requires model.path and an input size divisible by 32");
     return nullptr;
   }
   auto backend = std::make_unique<HailoBackend>(node, static_cast<int>(model.input_size));
-  if (!backend->load_model(resolve_model_path(model.path, model.root))) {
+  if (!backend->load_model(resolve_model_path(model.path))) {
     return nullptr;
   }
   return backend;

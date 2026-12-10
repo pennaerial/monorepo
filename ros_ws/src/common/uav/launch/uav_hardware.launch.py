@@ -44,8 +44,7 @@ class Args(StrEnum):
     MISSION_PACKAGE = "mission_package"
     NS_ID = "ns_id"
     AIRFRAME = "airframe"
-    CAMERA_CONFIG = "camera_config"
-    MODEL_CONFIG = "model_config"
+    VISION_CONFIG = "vision_config"
     FLIGHT_BAG = "flight_bag"
     ENABLE_ULOG = "ulog"
     MAVPROXY = "mavproxy"
@@ -92,8 +91,7 @@ def launch_setup(context) -> list[Action]:
     # uav_6 on air-06 unless ns_id is given
     ns_id = int(config[Args.NS_ID]) if config[Args.NS_ID] else (pi if pi is not None else 0)
     vehicle_ns = f"uav_{ns_id}"
-    camera_config = config[Args.CAMERA_CONFIG]
-    model_config = config[Args.MODEL_CONFIG]
+    vision_config = config[Args.VISION_CONFIG]
 
     enable_ulog = is_truthy(config[Args.ENABLE_ULOG])
     enable_mavproxy = is_truthy(config[Args.MAVPROXY])
@@ -155,8 +153,7 @@ def launch_setup(context) -> list[Action]:
         middleware,
     ]
 
-    # launch vision if camera config is provided
-    if camera_config:
+    if vision_config:
         actions.append(
             # allows vision launch to inherit uav namespace
             GroupAction(
@@ -166,9 +163,8 @@ def launch_setup(context) -> list[Action]:
                         "pennair_vision",
                         "vision.launch.py",
                         launch_arguments={
-                            "camera_config": camera_config,
-                            "model_config": model_config,
-                            "record_topics": "[]",  # let hardware launch handle rosbag
+                            "vision_config": vision_config,
+                            "record_topics": "[]",  # let hardware own the flight bag
                         },
                     ),
                 ]
@@ -177,17 +173,16 @@ def launch_setup(context) -> list[Action]:
 
     # rosbag fmu topics and vision topics
     if is_truthy(config[Args.FLIGHT_BAG]):
-        topic_names = [f"/{vehicle_ns}/fmu/.+"]  # all topics starting with /uav_{id}/fmu/
-        if camera_config:
-            config_directory = Path(get_package_share_directory("pennair_vision")) / "config"
-            run = load_yaml(camera_config, config_directory / "camera")
-            recording = run.get("recording", {})
+        topic_patterns = [f"/{vehicle_ns}/fmu/.+"]  # all topics starting with /uav_{id}/fmu/
+        if vision_config:
+            vision_dir = Path(get_package_share_directory("pennair_vision")) / "config" / "vision"
+            recording = load_yaml(vision_config, vision_dir).get("recording", {})
             if recording.get("enabled") is True:
                 for topic in recording.get("topics") or []:
                     full_topic = expand_topic_name(topic, "vision_recorder", f"/{vehicle_ns}")
-                    topic_names.append(re.escape(full_topic))
+                    topic_patterns.append(re.escape(full_topic))
 
-        topic_regex = f"^({'|'.join(topic_names)})$"  # OR operation
+        topic_regex = f"^({'|'.join(topic_patterns)})$"
         bag_output = Path.home() / "bags" / f"flight_{vehicle_ns}_{datetime.now():%Y%m%d_%H%M%S_%f}"
         logger.info(f"Flight bag: {bag_output} | Topic filter: {topic_regex}")
         actions.append(
@@ -327,19 +322,14 @@ def generate_launch_description():
                 description="UAV airframe to load. Run 'ros2 run pennair_cli pennair airframe ls' to see all available airframes.",
             ),
             DeclareLaunchArgument(
-                Args.CAMERA_CONFIG,
+                Args.VISION_CONFIG,
                 default_value="",
-                description="Vision configuration name or YAML path to enable the camera.",
-            ),
-            DeclareLaunchArgument(
-                Args.MODEL_CONFIG,
-                default_value="",
-                description="Model preset (e.g. yolo_ncnn_640) or parameter YAML path.",
+                description="Vision configuration name or YAML path, e.g. yolo_ncnn_640p. Omit to leave vision off.",
             ),
             DeclareLaunchArgument(
                 Args.FLIGHT_BAG,
                 default_value="false",
-                description="Record this vehicle's PX4 topics and the selected vision preset's recording topics.",
+                description="Record this vehicle's PX4 topics and the topics listed in the vision configuration.",
             ),
             DeclareLaunchArgument(
                 Args.ENABLE_ULOG,

@@ -126,16 +126,14 @@ cv::Mat YoloMineDetector::annotate(const CameraImage& image, const std::vector<D
     return {};
   }
 
-  const auto& class_labels = params_.model.class_labels;
+  const auto& debug_label = params_.debug_label;
   for (const Detection& d : detections) {
     const cv::Scalar color = class_color(d.class_id);
     const cv::Point top_left(static_cast<int>(d.box.x_min), static_cast<int>(d.box.y_min));
     const cv::Point bottom_right(static_cast<int>(d.box.x_max), static_cast<int>(d.box.y_max));
     cv::rectangle(canvas->image, top_left, bottom_right, color, 2);
 
-    const std::string name = d.class_id >= 0 && static_cast<std::size_t>(d.class_id) < class_labels.size()
-                                 ? class_labels[static_cast<std::size_t>(d.class_id)]
-                                 : std::to_string(d.class_id);
+    const std::string name = debug_label.empty() ? std::to_string(d.class_id) : debug_label;
     char text[128];
     std::snprintf(text, sizeof(text), "%s %.2f", name.c_str(), d.score);
     int baseline = 0;

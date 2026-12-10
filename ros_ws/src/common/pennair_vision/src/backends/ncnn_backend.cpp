@@ -20,17 +20,14 @@ constexpr std::size_t kMaxDetections = 100;
 class NcnnBackend final : public DetectionBackend
 {
 public:
-  NcnnBackend(rclcpp::Node& node, const Params& params)
-      : node_(node), input_size_(static_cast<int>(params.model.input_size))
-  {
-  }
+  NcnnBackend(rclcpp::Node& node, int input_size) : node_(node), input_size_(input_size) {}
 
   bool load_model(const Params& params);
   std::optional<std::vector<Detection>>
   detect(const sensor_msgs::msg::Image& image, float conf_threshold, float iou_threshold) override;
 
 private:
-  bool preprocess(const sensor_msgs::msg::Image& image, ncnn::Mat& input, int& pad_top);
+  std::optional<int> preprocess(const sensor_msgs::msg::Image& image, ncnn::Mat& input);
   std::optional<std::vector<Detection>> infer(const ncnn::Mat& input, float conf_threshold, float iou_threshold);
 
   rclcpp::Node& node_;
@@ -45,23 +42,10 @@ bool NcnnBackend::load_model(const Params& params)
 {
   const auto logger = node_.get_logger();
   const auto& model = params.model;
-  if (model.decoder != "yolo26_one_to_many") {
-    RCLCPP_ERROR(logger, "YoloMineDetector: NCNN does not support model.decoder '%s'", model.decoder.c_str());
-    return false;
-  }
-  if (model.class_labels.size() > 1) {
-    RCLCPP_ERROR(logger, "YoloMineDetector: the single-class NCNN decoder accepts at most one class label");
-    return false;
-  }
+  const auto param_path = resolve_model_path(model.path);
+  const auto bin_path = resolve_model_path(model.weights_path);
 
-  const auto param_path = resolve_model_path(model.path, model.root);
-  const auto bin_path = resolve_model_path(model.weights_path, model.root);
-  if (param_path.empty() || bin_path.empty()) {
-    RCLCPP_ERROR(logger, "YoloMineDetector: NCNN requires model.path and model.weights_path");
-    return false;
-  }
-
-  net_.opt.num_threads = static_cast<int>(params.num_threads);
+  net_.opt.num_threads = 4;
   net_.opt.use_vulkan_compute = false;  // use CPU instead of GPU
   if (net_.load_param(param_path.c_str()) != 0) {
     RCLCPP_ERROR(logger, "YoloMineDetector: failed to load model graph %s", param_path.c_str());
@@ -88,8 +72,8 @@ std::optional<std::vector<Detection>>
 NcnnBackend::detect(const sensor_msgs::msg::Image& image, float conf_threshold, float iou_threshold)
 {
   ncnn::Mat input;
-  int pad_top = 0;
-  if (!preprocess(image, input, pad_top)) {
+  const auto pad_top = preprocess(image, input);
+  if (!pad_top) {
     return std::nullopt;
   }
 
@@ -99,13 +83,12 @@ NcnnBackend::detect(const sensor_msgs::msg::Image& image, float conf_threshold, 
   }
 
   for (auto& detection : *detections) {
-    detection.box =
-        to_source_pixels(detection.box, pad_top, static_cast<int>(image.width), static_cast<int>(image.height));
+    detection.box = to_source_pixels(detection.box, *pad_top, input_size_, static_cast<int>(image.height));
   }
   return detections;
 }
 
-bool NcnnBackend::preprocess(const sensor_msgs::msg::Image& image, ncnn::Mat& input, int& pad_top)
+std::optional<int> NcnnBackend::preprocess(const sensor_msgs::msg::Image& image, ncnn::Mat& input)
 {
   // Require rgb8 so ncnn can read the camera bytes directly.
   if (image.encoding != sensor_msgs::image_encodings::RGB8) {
@@ -113,18 +96,17 @@ bool NcnnBackend::preprocess(const sensor_msgs::msg::Image& image, ncnn::Mat& in
         node_.get_logger(), *node_.get_clock(), 5000, "YoloMineDetector: expected rgb8 image, got %s",
         image.encoding.c_str()
     );
-    return false;
+    return std::nullopt;
   }
 
-  const int width = static_cast<int>(image.width);
-  const int height = static_cast<int>(image.height);
-  if (width != input_size_ || height <= 0 || height > input_size_) {
+  const auto size = static_cast<std::uint32_t>(input_size_);
+  if (image.width != size || image.height > size) {
     RCLCPP_ERROR_THROTTLE(
         node_.get_logger(), *node_.get_clock(), 5000,
         "YoloMineDetector: expected width %d and height 1 to %d, got %ux%u", input_size_, input_size_, image.width,
         image.height
     );
-    return false;
+    return std::nullopt;
   }
 
   // camera_ros publishes the libcamera row stride, which can include padding after the RGB pixels.
@@ -134,18 +116,19 @@ bool NcnnBackend::preprocess(const sensor_msgs::msg::Image& image, ncnn::Mat& in
         node_.get_logger(), *node_.get_clock(), 5000, "YoloMineDetector: malformed %s image: %ux%u, step %u, %zu bytes",
         image.encoding.c_str(), image.width, image.height, image.step, image.data.size()
     );
-    return false;
+    return std::nullopt;
   }
 
+  const int height = static_cast<int>(image.height);
   input = ncnn::Mat::from_pixels(
-      image.data.data(), ncnn::Mat::PIXEL_RGB, width, height, static_cast<int>(image.step), &input_allocator_
+      image.data.data(), ncnn::Mat::PIXEL_RGB, input_size_, height, static_cast<int>(image.step), &input_allocator_
   );
   if (input.empty()) {
-    return false;
+    return std::nullopt;
   }
 
   const int pad_height = input_size_ - height;
-  pad_top = pad_height / 2;
+  const int pad_top = pad_height / 2;
   if (pad_height > 0) {
     ncnn::Mat padded;
     ncnn::Option border_opt;
@@ -154,7 +137,7 @@ bool NcnnBackend::preprocess(const sensor_msgs::msg::Image& image, ncnn::Mat& in
         input, padded, pad_top, pad_height - pad_top, 0, 0, ncnn::BORDER_CONSTANT, kPadValue, border_opt
     );
     if (padded.empty()) {
-      return false;
+      return std::nullopt;
     }
     input = padded;
   }
@@ -162,7 +145,7 @@ bool NcnnBackend::preprocess(const sensor_msgs::msg::Image& image, ncnn::Mat& in
   // yolo26n ncnn expects normalized RGB values
   static constexpr float kNorm[3] = {1.f / 255.f, 1.f / 255.f, 1.f / 255.f};
   input.substract_mean_normalize(nullptr, kNorm);
-  return true;
+  return pad_top;
 }
 
 std::optional<std::vector<Detection>>
@@ -194,7 +177,8 @@ NcnnBackend::infer(const ncnn::Mat& input, float conf_threshold, float iou_thres
 
 std::unique_ptr<DetectionBackend> make_ncnn_backend(rclcpp::Node& node, const Params& params)
 {
-  auto backend = std::make_unique<NcnnBackend>(node, params);
+  const auto& model = params.model;
+  auto backend = std::make_unique<NcnnBackend>(node, static_cast<int>(model.input_size));
   if (!backend->load_model(params)) {
     RCLCPP_ERROR(node.get_logger(), "YoloMineDetector: model failed to load, plugin disabled");
     return nullptr;

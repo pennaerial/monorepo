@@ -20,7 +20,11 @@ class DetectionBackend
 public:
   virtual ~DetectionBackend() = default;
 
-  /// Runs on the borrowed frame and returns boxes in its pixel coordinates. An empty optional indicates failure.
+  /// Processes one borrowed rgb8 frame synchronously. Serialize calls per instance.
+  /// The frame must match the model's input width, with height in [1, width]. Row padding is allowed.
+  /// Returns boxes in the frame's pixel coordinates filtered by conf_threshold. Backends that use
+  /// non-maximum suppression also apply iou_threshold.
+  /// An empty vector means success with no detections. std::nullopt means the frame could not be processed.
   virtual std::optional<std::vector<Detection>>
   detect(const sensor_msgs::msg::Image& image, float conf_threshold, float iou_threshold) = 0;
 };
@@ -28,14 +32,11 @@ public:
 std::unique_ptr<DetectionBackend> make_ncnn_backend(rclcpp::Node& node, const Params& params);
 std::unique_ptr<DetectionBackend> make_hailo_backend(rclcpp::Node& node, const Params& params);
 
-inline std::filesystem::path resolve_model_path(const std::string& filename, const std::string& model_root)
+inline std::filesystem::path resolve_model_path(const std::string& filename)
 {
   const std::filesystem::path path(filename);
   if (path.empty() || path.is_absolute()) {
     return path;
-  }
-  if (!model_root.empty()) {
-    return std::filesystem::path(model_root) / path;
   }
   return std::filesystem::path(ament_index_cpp::get_package_share_directory("pennair_vision")) / "models" / path;
 }

@@ -1,0 +1,16 @@
+camera:
+  output_width: 1280
+  parameters:
+    format: BGR888  # camera_ros publishes this as rgb8.
+
+plugins:
+  active:
+    - pennair_vision::YoloMineDetector
+  parameters:
+    debug_image_rate: 10.0
+    yolo_mine_detector:
+      backend: hailo
+      model:
+        path: yolo_hailo_1280p/best.hef
+        input_size: 1280
+      conf_threshold: 0.25

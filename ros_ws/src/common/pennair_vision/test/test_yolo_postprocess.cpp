@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <cmath>
+#include <limits>
 #include <vector>
 
 #include "pennair_vision/yolo_postprocess.hpp"
@@ -98,7 +100,7 @@ TEST(RawOneToOne, DecodesGridDistancesAndFiltersLogits)
   };
   const float logits[]{-2.f, 0.f, -2.f, 2.f};
   std::vector<Detection> detections;
-  decode_raw_one_to_one(boxes, logits, 2, 8, 0.5f, detections);
+  decode_raw_one_to_one(boxes, logits, 2, 8, confidence_to_logit(0.5f), detections);
 
   ASSERT_EQ(detections.size(), 2u);
   EXPECT_FLOAT_EQ(detections[0].score, 0.5f);
@@ -108,6 +110,26 @@ TEST(RawOneToOne, DecodesGridDistancesAndFiltersLogits)
   EXPECT_FLOAT_EQ(detections[1].box.y_min, 10.f);
   EXPECT_FLOAT_EQ(detections[1].box.x_max, 20.f);
   EXPECT_FLOAT_EQ(detections[1].box.y_max, 22.f);
+}
+
+TEST(RawOneToOne, UsesLogitCutoffAndHandlesConfidenceEndpoints)
+{
+  const float infinity = std::numeric_limits<float>::infinity();
+  EXPECT_EQ(confidence_to_logit(0.f), -infinity);
+  EXPECT_EQ(confidence_to_logit(1.f), infinity);
+
+  const float cutoff = confidence_to_logit(0.25f);
+  EXPECT_FLOAT_EQ(cutoff, -std::log(3.f));
+  const float logits[]{std::nextafter(cutoff, -infinity), cutoff, 17.f};
+  const float boxes[12]{};
+  std::vector<Detection> detections;
+  decode_raw_one_to_one(boxes, logits, 3, 8, cutoff, detections);
+  ASSERT_EQ(detections.size(), 2u);
+  EXPECT_FLOAT_EQ(detections.front().box.x_min, 12.f);
+
+  detections.clear();
+  decode_raw_one_to_one(boxes, logits, 3, 8, confidence_to_logit(1.f), detections);
+  EXPECT_TRUE(detections.empty());
 }
 
 TEST(Nms, SuppressesOverlappingBoxesOfSameClassOnly)

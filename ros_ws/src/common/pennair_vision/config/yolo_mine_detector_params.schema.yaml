@@ -8,23 +8,17 @@ pennair_vision:
       one_of<>: [["ncnn", "hailo"]]
 
   model:
-    root:
-      type: string
-      default_value: ""
-      read_only: true
-      description: "Base directory for relative model paths. Empty uses the models directory in pennair_vision package share."
-
     path:
       type: string
       default_value: ""
       read_only: true
-      description: "Primary model file (e.g. NCNN .param or Hailo .hef), absolute or relative to model.root."
+      description: "NCNN .param or Hailo .hef file. Relative paths use the models directory in pennair_vision package share."
 
     weights_path:
       type: string
       default_value: ""
       read_only: true
-      description: "Separate weights file, absolute or relative to model.root. Required for NCNN."
+      description: "Weights file required by NCNN. Relative paths use the models directory in pennair_vision package share."
 
     input_size:
       type: int
@@ -34,17 +28,11 @@ pennair_vision:
       validation:
         gt<>: [0]
 
-    decoder:
-      type: string
-      default_value: "yolo26_one_to_many"
-      read_only: true
-      description: "Decoder matching the exported model's output tensors."
-
-    class_labels:
-      type: string_array
-      default_value: []
-      read_only: true
-      description: "Class names in training order (see the export's metadata.yaml). If set, the length must match the model's class count. Empty draws labels as numeric IDs."
+  debug_label:
+    type: string
+    default_value: "mine"
+    read_only: true
+    description: "Label drawn on debug images. An empty string displays the numeric class ID."
 
   conf_threshold:
     type: double
@@ -59,11 +47,3 @@ pennair_vision:
     description: "IoU above which NMS post-processing suppresses a lower-scoring box of the same class."
     validation:
       bounds<>: [0.0, 1.0]
-
-  num_threads:
-    type: int
-    default_value: 4
-    read_only: true
-    description: "NCNN CPU threads used for one inference. The Raspberry Pi 4 has 4 cores."
-    validation:
-      gt<>: [0]
