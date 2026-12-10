@@ -18,7 +18,7 @@ impl<'a> SshTarget<'a> {
     }
 }
 
-/// Keeps one authenticated SSH connection open for a push.
+/// Keeps one authenticated SSH connection open for the duration of a CLI command.
 pub struct SshSession<'a> {
     host: &'a str,
     socket: PathBuf,
@@ -27,7 +27,7 @@ pub struct SshSession<'a> {
 
 impl<'a> SshSession<'a> {
     pub fn connect(host: &'a str) -> Result<Self, Box<dyn Error>> {
-        // Open one SSH connection for this push and share it through a temporary Unix socket.
+        // Share the connection with later SSH calls through a temporary Unix socket.
         let socket_dir = tempfile::Builder::new()
             .prefix("pennair-ssh.")
             .tempdir_in("/tmp")?;

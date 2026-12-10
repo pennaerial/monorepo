@@ -15,17 +15,20 @@ const MAX_CLOCK_OFFSET_SECS: i64 = 120;
 
 pub fn run_deps(args: DepsArgs, manifest: Option<&Path>) -> Result<(), Box<dyn Error>> {
     let (_, config) = load_config(manifest)?;
+    let (dev, host) = match &args.command {
+        DepsCommand::Check { dev, host, .. } | DepsCommand::Sync { dev, host, .. } => {
+            (*dev, host.as_deref())
+        }
+    };
+    let env_name = if dev { "dev" } else { "prod" };
+    let session = match host {
+        Some(host) => Some(sh::SshSession::connect(host)?),
+        None => None,
+    };
+    let target = session.as_ref().map(sh::SshSession::target);
     match args.command {
-        DepsCommand::Check { dev, host, .. } => check(
-            &config,
-            if dev { "dev" } else { "prod" },
-            host.as_deref().map(sh::SshTarget::direct),
-        ),
-        DepsCommand::Sync { dev, host, .. } => sync(
-            &config,
-            if dev { "dev" } else { "prod" },
-            host.as_deref().map(sh::SshTarget::direct),
-        ),
+        DepsCommand::Check { .. } => check(&config, env_name, target),
+        DepsCommand::Sync { .. } => sync(&config, env_name, target),
     }
 }
 
