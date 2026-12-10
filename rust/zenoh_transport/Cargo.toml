@@ -1,0 +1,9 @@
+[package]
+name = "zenoh_transport"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ros_interfaces = { workspace = true }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+zenoh = "1.9.0"

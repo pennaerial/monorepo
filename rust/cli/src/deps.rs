@@ -7,6 +7,11 @@ use pep508_rs::{PackageName, Requirement};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// How far a host's clock can be from this machine's before sync sets it.
+/// Further off and HTTPS downloads and apt fail.
+const MAX_CLOCK_OFFSET_SECS: i64 = 120;
 
 pub fn run_deps(args: DepsArgs, manifest: Option<&Path>) -> Result<(), Box<dyn Error>> {
     let (_, config) = load_config(manifest)?;
@@ -26,12 +31,49 @@ pub fn check(
     env_name: &str,
     host: Option<&str>,
 ) -> Result<(), Box<dyn Error>> {
+    if let Some(offset) = clock_offset(host)? {
+        println!(
+            "clock is {}; deps sync sets it from this machine",
+            describe_offset(offset)
+        );
+    }
     let missing = find_missing(config, env_name, host)?;
     if missing.count() > 0 {
         return Err(format!("{} missing dependencies", missing.count()).into());
     }
     println!("all dependencies installed");
     Ok(())
+}
+
+/// How many seconds `host`'s clock is ahead of this machine's, if it's off by too much.
+/// Always `None` without a host: this machine is the reference.
+fn clock_offset(host: Option<&str>) -> Result<Option<i64>, Box<dyn Error>> {
+    let Some(host) = host else { return Ok(None) };
+    let remote: i64 = sh::output(Some(host), "date -u +%s")?.trim().parse()?;
+    let local = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+    let offset = remote - local;
+    Ok((offset.abs() > MAX_CLOCK_OFFSET_SECS).then_some(offset))
+}
+
+/// "13 days behind", "5 minutes ahead"
+fn describe_offset(offset: i64) -> String {
+    let secs = offset.abs();
+    let (amount, unit) = match secs {
+        86400.. => (secs / 86400, "day"),
+        3600.. => (secs / 3600, "hour"),
+        _ => (secs / 60, "minute"),
+    };
+    let plural = if amount == 1 { "" } else { "s" };
+    let direction = if offset < 0 { "behind" } else { "ahead" };
+    format!("{amount} {unit}{plural} {direction}")
+}
+
+/// Sets a host's clock from this machine's. Pis have no hardware clock.
+pub fn set_clock(host: &str) -> Result<(), Box<dyn Error>> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let cmd =
+        format!("sudo date -u -s @{now} > /dev/null && sudo systemctl restart systemd-timesyncd");
+    sh::run(Some(host), &cmd)
 }
 
 /// Installs missing apt and python packages, then checks again.
@@ -46,6 +88,14 @@ pub fn sync(
     if missing.count() == 0 {
         println!("all dependencies installed");
         return Ok(());
+    }
+
+    if let (Some(host), Some(offset)) = (host, clock_offset(host)?) {
+        set_clock(host)?;
+        println!(
+            "clock was {}; set it from this machine",
+            describe_offset(offset)
+        );
     }
 
     // apt-get update refuses a repository whose key file is missing, so keys go first
