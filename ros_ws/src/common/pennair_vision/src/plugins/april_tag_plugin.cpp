@@ -16,7 +16,7 @@
 namespace pennair_vision
 {
 
-AprilTagPlugin::AprilTagPlugin()
+AprilTagPlugin::AprilTagPlugin() : LazyCameraPublisher("apriltag")
 {
   // TODO: make detector configurable
   tf_ = tag36h11_create();

@@ -1,5 +1,7 @@
+import re
 import shutil
 import signal
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 
@@ -8,6 +10,7 @@ from launch import Action, LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
     ExecuteProcess,
+    GroupAction,
     OpaqueFunction,
     RegisterEventHandler,
     SetEnvironmentVariable,
@@ -16,19 +19,22 @@ from launch.actions import (
 from launch.event_handlers import OnProcessExit
 from launch.events import matches_action
 from launch.events.process import SignalProcess
-from launch_ros.actions import Node
+from launch_ros.actions import Node, PushROSNamespace
+from pennair_vision.camera_config import load_camera_config
 from pydantic import ValidationError
+from rclpy.expand_topic_name import expand_topic_name
 from uav.vehicles.AirframeClass import PX4Airframe
 from vehicle_common.launch_utils import (
     LaunchError,
     check_unknown_launch_args,
     get_logger,
+    include_launch,
     is_truthy,
 )
 from vehicle_common.mission_loader import RuntimeMission, get_mission_path
 from vehicle_common.utils import get_available_missions, pi_id
 
-logger = get_logger("uav_hardware")
+logger = get_logger("uav_hardware.launch")
 
 
 class Args(StrEnum):
@@ -38,6 +44,8 @@ class Args(StrEnum):
     MISSION_PACKAGE = "mission_package"
     NS_ID = "ns_id"
     AIRFRAME = "airframe"
+    CAMERA_CONFIG = "camera_config"
+    FLIGHT_BAG = "flight_bag"
     ENABLE_ULOG = "ulog"
     MAVPROXY = "mavproxy"
     PEERS = "peers"
@@ -83,6 +91,7 @@ def launch_setup(context) -> list[Action]:
     # uav_6 on air-06 unless ns_id is given
     ns_id = int(config[Args.NS_ID]) if config[Args.NS_ID] else (pi if pi is not None else 0)
     vehicle_ns = f"uav_{ns_id}"
+    camera_config = config[Args.CAMERA_CONFIG]
 
     enable_ulog = is_truthy(config[Args.ENABLE_ULOG])
     enable_mavproxy = is_truthy(config[Args.MAVPROXY])
@@ -121,7 +130,7 @@ def launch_setup(context) -> list[Action]:
         output="screen",
         name="MicroXRCEAgent",
     )
-    actions = []
+    actions: list[Action] = []
     if pi is not None:
         # The Pi's hostname gives the ROS domain: 6 on air-06.
         # Each drone gets its own domain, so DDS never crosses the mesh.
@@ -143,6 +152,57 @@ def launch_setup(context) -> list[Action]:
         mode_manager,
         middleware,
     ]
+
+    # launch vision if camera config is provided
+    if camera_config:
+        actions.append(
+            # allows vision launch to inherit uav namespace
+            GroupAction(
+                [
+                    PushROSNamespace(vehicle_ns),
+                    include_launch(
+                        "pennair_vision",
+                        "vision.launch.py",
+                        launch_arguments={
+                            "camera_config": camera_config,
+                            "record_topics": "[]",  # let hardware launch handle rosbag
+                        },
+                    ),
+                ]
+            )
+        )
+
+    # rosbag fmu topics and vision topics
+    if is_truthy(config[Args.FLIGHT_BAG]):
+        topic_names = [f"/{vehicle_ns}/fmu/.+"]  # all topics starting with /uav_{id}/fmu/
+        if camera_config:
+            config_directory = Path(get_package_share_directory("pennair_vision")) / "config"
+            run = load_camera_config(camera_config, config_directory)
+            recording = run.get("recording", {})
+            if recording.get("enabled") is True:
+                for topic in recording.get("topics") or []:
+                    full_topic = expand_topic_name(topic, "vision_recorder", f"/{vehicle_ns}")
+                    topic_names.append(re.escape(full_topic))
+
+        topic_regex = f"^({'|'.join(topic_names)})$"  # OR operation
+        bag_output = Path.home() / "bags" / f"flight_{vehicle_ns}_{datetime.now():%Y%m%d_%H%M%S_%f}"
+        logger.info(f"Flight bag: {bag_output} | Topic filter: {topic_regex}")
+        actions.append(
+            Node(
+                package="rosbag2_transport",
+                executable="recorder",
+                name="flight_recorder",
+                output="screen",
+                parameters=[
+                    {
+                        "record.regex": topic_regex,
+                        "record.disable_keyboard_controls": True,
+                        "storage.uri": str(bag_output),
+                        "storage.storage_id": "mcap",
+                    }
+                ],
+            )
+        )
 
     mavlink_uart = pi_mavlink_uart()
     # one process owns the MAVLink UART and the flags select its UDP destinations
@@ -262,6 +322,16 @@ def generate_launch_description():
                 Args.AIRFRAME,
                 default_value="quadcopter",
                 description="UAV airframe to load. Run 'ros2 run pennair_cli pennair airframe ls' to see all available airframes.",
+            ),
+            DeclareLaunchArgument(
+                Args.CAMERA_CONFIG,
+                default_value="",
+                description="Vision configuration name or YAML path to enable the camera.",
+            ),
+            DeclareLaunchArgument(
+                Args.FLIGHT_BAG,
+                default_value="false",
+                description="Record this vehicle's PX4 topics and the selected vision preset's recording topics.",
             ),
             DeclareLaunchArgument(
                 Args.ENABLE_ULOG,

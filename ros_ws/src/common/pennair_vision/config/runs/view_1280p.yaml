@@ -1,0 +1,4 @@
+camera:
+  output_width: 1280
+  parameters:
+    format: YUYV
