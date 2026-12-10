@@ -28,17 +28,24 @@ pub fn push(
 
     for h in hosts {
         println!("== {h}");
-        deps::check(&config, "prod", Some(h))?;
+        let session = sh::SshSession::connect(h)?;
+        let target = Some(session.target());
+        deps::check(&config, "prod", target)?;
 
         // make compares file times to decide what to rebuild, so the clocks must agree.
         // sudo asks for the Pi's password here unless the Pi has passwordless sudo.
-        deps::set_clock(h)?;
+        deps::set_clock(session.target())?;
 
-        sh::run(None, &format!("{RSYNC} {paths} {h}:{REMOTE_ROOT}/"))?;
+        let rsync_shell = sh::shell_quote(&session.rsync_shell());
+        let destination = sh::shell_quote(&format!("{h}:{REMOTE_ROOT}/"));
+        sh::run(
+            None,
+            &format!("{RSYNC} -e {rsync_shell} {paths} {destination}"),
+        )?;
 
         // save the push record and file hashes, so `status` can find files edited on the Pi
         sh::run(
-            Some(h),
+            target,
             &format!(
                 "cd {REMOTE_ROOT} && mkdir -p .pennair && echo '{record}' > .pennair/push && \
                  find {paths} -type f -not -path '*/__pycache__/*' -print0 \
@@ -47,7 +54,7 @@ pub fn push(
         )?;
 
         sh::run(
-            Some(h),
+            target,
             &format!(
                 "cd {REMOTE_ROOT}/ros_ws && . /opt/ros/jazzy/setup.sh && \
                  colcon build --base-paths {} --cmake-args -DBUILD_TESTING=OFF",
@@ -56,7 +63,7 @@ pub fn push(
         )?;
 
         if restart {
-            sh::run(Some(h), &format!("sudo systemctl restart {SERVICE}"))?;
+            sh::run(target, &format!("sudo systemctl restart {SERVICE}"))?;
         }
         println!("pushed to {h}");
     }
@@ -93,7 +100,7 @@ pub fn status(hosts: &[String]) -> Result<(), Box<dyn Error>> {
         println!("== {h}");
         // sha256sum lists pushed files that were edited or deleted on the Pi
         sh::run(
-            Some(h),
+            Some(sh::SshTarget::direct(h)),
             &format!(
                 "cd {REMOTE_ROOT} && cat .pennair/push && \
                  (sha256sum --check --quiet .pennair/push.sha256 2>&1 && echo 'no edits since push' || true)"
