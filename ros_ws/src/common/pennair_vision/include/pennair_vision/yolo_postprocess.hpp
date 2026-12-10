@@ -89,6 +89,34 @@ inline std::vector<Detection> decode_one_to_many(const float* data, int num_anch
   return out;
 }
 
+/// Appends detections from one single-class YOLO26 scale. Each score has four packed box distances in grid units.
+inline void decode_raw_one_to_one(
+    std::span<const float> boxes,
+    std::span<const float> logits,
+    int grid_width,
+    int stride,
+    float conf_threshold,
+    std::vector<Detection>& detections
+)
+{
+  for (std::size_t cell = 0; cell < logits.size(); ++cell) {
+    const float score = 1.f / (1.f + std::exp(-logits[cell]));
+    if (!(score >= conf_threshold)) {
+      continue;
+    }
+
+    const float x = static_cast<float>(cell % grid_width) + 0.5f;
+    const float y = static_cast<float>(cell / grid_width) + 0.5f;
+    const auto distances = boxes.subspan(4 * cell, 4);
+    detections.push_back({
+        0,
+        score,
+        {(x - distances[0]) * stride, (y - distances[1]) * stride, (x + distances[2]) * stride,
+         (y + distances[3]) * stride},
+    });
+  }
+}
+
 /// Greedy per-class non-maximum suppression (Ultralytics default: boxes of different classes never suppress each
 /// other). Returns at most max_detections boxes, highest score first. Used for one-to-many output only.
 inline std::vector<Detection> nms(std::vector<Detection> dets, float iou_threshold, std::size_t max_detections)

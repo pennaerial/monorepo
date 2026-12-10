@@ -3,8 +3,8 @@ camera:
   parameters:
     format: BGR888
 
-vision:
-  plugins:
+plugins:
+  active:
     - pennair_vision::YoloMineDetector
   parameters:
-    debug_image_rate: 15.0
+    debug_image_rate: 10.0

@@ -1,7 +1,7 @@
 yolo_mine_detector:
   backend: hailo
   model:
-    path: yolo_hailo_1280/best.hef
+    path: yolo_hailo_1280p/best.hef
     input_size: 1280
     decoder: yolo26_raw_one_to_one
     class_labels: ["YOLO-Mine-Detection"]

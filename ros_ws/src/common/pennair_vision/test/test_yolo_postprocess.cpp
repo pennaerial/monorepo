@@ -7,34 +7,6 @@
 namespace pennair_vision
 {
 
-namespace
-{
-
-/// Builds a channels-first [4 + num_classes][num_anchors] output tensor from per-anchor rows.
-struct AnchorRow {
-  float cx, cy, w, h;
-  std::vector<float> scores;
-};
-
-std::vector<float> channels_first(const std::vector<AnchorRow>& anchors, int num_classes)
-{
-  const int n = static_cast<int>(anchors.size());
-  std::vector<float> data(static_cast<std::size_t>((4 + num_classes) * n), 0.f);
-  for (int a = 0; a < n; ++a) {
-    const AnchorRow& r = anchors[static_cast<std::size_t>(a)];
-    data[static_cast<std::size_t>(0 * n + a)] = r.cx;
-    data[static_cast<std::size_t>(1 * n + a)] = r.cy;
-    data[static_cast<std::size_t>(2 * n + a)] = r.w;
-    data[static_cast<std::size_t>(3 * n + a)] = r.h;
-    for (int k = 0; k < num_classes; ++k) {
-      data[static_cast<std::size_t>((4 + k) * n + a)] = r.scores[static_cast<std::size_t>(k)];
-    }
-  }
-  return data;
-}
-
-}  // namespace
-
 TEST(Buffer, AcceptsTightlyPackedRgb)
 {
   EXPECT_TRUE(buffer_holds_image(640u * 3u * 640u, 640, 640, 640 * 3, 3));
@@ -89,40 +61,53 @@ TEST(SourcePixels, ClampsBoxesToImage)
   EXPECT_FLOAT_EQ(src.y_max, 480.f);
 }
 
-TEST(Shape, OneToManyClassCount)
+TEST(OneToMany, KeepsClassZeroAtOrAboveThreshold)
 {
-  EXPECT_EQ(one_to_many_classes(6, 8400, 2), 2);
-  EXPECT_EQ(one_to_many_classes(84, 8400, std::nullopt), 80);
-  EXPECT_FALSE(one_to_many_classes(84, 8400, 2).has_value());           // model has 80 classes, labels say 2
-  EXPECT_FALSE(one_to_many_classes(300, 6, 2).has_value());             // end-to-end output with the wrong format
-  EXPECT_FALSE(one_to_many_classes(300, 6, std::nullopt).has_value());  // same, without labels
-  EXPECT_FALSE(one_to_many_classes(4, 8400, std::nullopt).has_value());
-}
-
-TEST(OneToMany, KeepsBestClassAboveThreshold)
-{
-  const std::vector<AnchorRow> anchors{
-      {100.f, 100.f, 20.f, 40.f, {0.1f, 0.9f}},  // class 1
-      {300.f, 50.f, 10.f, 10.f, {0.2f, 0.1f}},   // below threshold
-      {200.f, 200.f, 50.f, 50.f, {0.6f, 0.3f}},  // class 0
+  const std::vector<float> data{
+      100.f, 300.f, 200.f,  // center x
+      100.f, 50.f,  200.f,  // center y
+      20.f,  10.f,  50.f,   // width
+      40.f,  10.f,  50.f,   // height
+      0.9f,  0.2f,  0.25f,  // score
   };
-  const std::vector<float> data = channels_first(anchors, 2);
-  const std::vector<Detection> dets = decode_one_to_many(data.data(), 6, 3, 0.25f);
+  const std::vector<Detection> dets = decode_one_to_many(data.data(), 3, 0.25f);
   ASSERT_EQ(dets.size(), 2u);
-  EXPECT_EQ(dets[0].class_id, 1);
+  EXPECT_EQ(dets[0].class_id, 0);
   EXPECT_FLOAT_EQ(dets[0].score, 0.9f);
   EXPECT_FLOAT_EQ(dets[0].box.x_min, 90.f);
   EXPECT_FLOAT_EQ(dets[0].box.y_min, 80.f);
   EXPECT_FLOAT_EQ(dets[0].box.x_max, 110.f);
   EXPECT_FLOAT_EQ(dets[0].box.y_max, 120.f);
   EXPECT_EQ(dets[1].class_id, 0);
-  EXPECT_FLOAT_EQ(dets[1].score, 0.6f);
+  EXPECT_FLOAT_EQ(dets[1].score, 0.25f);
 }
 
 TEST(OneToMany, NoDetectionsGivesEmptyResult)
 {
-  const std::vector<float> data = channels_first({{10.f, 10.f, 5.f, 5.f, {0.01f, 0.02f}}}, 2);
-  EXPECT_TRUE(decode_one_to_many(data.data(), 6, 1, 0.25f).empty());
+  const float data[]{10.f, 10.f, 5.f, 5.f, 0.01f};
+  EXPECT_TRUE(decode_one_to_many(data, 1, 0.25f).empty());
+}
+
+TEST(RawOneToOne, DecodesGridDistancesAndFiltersLogits)
+{
+  const float boxes[]{
+      1.f,   1.f,   1.f, 1.f,
+      1.f,   1.f,   1.f, 1.f,
+      1.f,   1.f,   1.f, 1.f,
+      0.5f,  0.25f, 1.f, 1.25f,
+  };
+  const float logits[]{-2.f, 0.f, -2.f, 2.f};
+  std::vector<Detection> detections;
+  decode_raw_one_to_one(boxes, logits, 2, 8, 0.5f, detections);
+
+  ASSERT_EQ(detections.size(), 2u);
+  EXPECT_FLOAT_EQ(detections[0].score, 0.5f);
+  EXPECT_EQ(detections[1].class_id, 0);
+  EXPECT_NEAR(detections[1].score, 0.880797f, 1e-6);
+  EXPECT_FLOAT_EQ(detections[1].box.x_min, 8.f);
+  EXPECT_FLOAT_EQ(detections[1].box.y_min, 10.f);
+  EXPECT_FLOAT_EQ(detections[1].box.x_max, 20.f);
+  EXPECT_FLOAT_EQ(detections[1].box.y_max, 22.f);
 }
 
 TEST(Nms, SuppressesOverlappingBoxesOfSameClassOnly)

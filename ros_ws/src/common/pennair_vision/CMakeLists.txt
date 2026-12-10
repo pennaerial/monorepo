@@ -26,6 +26,7 @@ find_package(vision_msgs REQUIRED)
 # NCNN has no Ubuntu 24.04 apt package or rosdep key; it comes from the pennaerial/Dependencies .deb.
 # Optional so the rest of the package still builds where it is not installed.
 find_package(ncnn QUIET) # for YoloMineDetector
+find_package(HailoRT QUIET) # optional Hailo-8L backend
 find_package(apriltag REQUIRED) 
 find_package(geometry_msgs REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
@@ -169,10 +170,9 @@ install(TARGETS vision_plugins
     RUNTIME DESTINATION bin
 )
 
-# YOLO plugins live in their own library so they can be skipped when NCNN is missing
-if(ncnn_FOUND)
+# Build the YOLO plugin when at least one inference runtime is available.
+if(ncnn_FOUND OR TARGET HailoRT::libhailort)
     add_library(yolo_vision_plugins SHARED
-        src/backends/ncnn_backend.cpp
         src/plugins/yolo_mine_detector.cpp
     )
     target_include_directories(yolo_vision_plugins
@@ -181,10 +181,17 @@ if(ncnn_FOUND)
             $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
             $<INSTALL_INTERFACE:include>
     )
-    target_link_libraries(yolo_vision_plugins
-        yolo_mine_detector_parameters
-        ncnn
-    )
+    target_link_libraries(yolo_vision_plugins yolo_mine_detector_parameters)
+    if(ncnn_FOUND)
+        target_sources(yolo_vision_plugins PRIVATE src/backends/ncnn_backend.cpp)
+        target_link_libraries(yolo_vision_plugins ncnn)
+        target_compile_definitions(yolo_vision_plugins PRIVATE PENNAIR_VISION_HAS_NCNN)
+    endif()
+    if(TARGET HailoRT::libhailort)
+        target_sources(yolo_vision_plugins PRIVATE src/backends/hailo_backend.cpp)
+        target_link_libraries(yolo_vision_plugins HailoRT::libhailort)
+        target_compile_definitions(yolo_vision_plugins PRIVATE PENNAIR_VISION_HAS_HAILORT)
+    endif()
     ament_target_dependencies(yolo_vision_plugins
         ament_index_cpp
         rclcpp
@@ -202,7 +209,7 @@ if(ncnn_FOUND)
         RUNTIME DESTINATION bin
     )
 else()
-    message(WARNING "ncnn not found: YoloMineDetector will not be built. Install the pennair ncnn package.")
+    message(WARNING "NCNN and HailoRT are unavailable: YoloMineDetector will not be built.")
 endif()
 
 install(DIRECTORY

@@ -49,19 +49,27 @@ void YoloMineDetector::initialize(
   }
 
   if (params_.backend == "hailo") {
-    RCLCPP_ERROR(logger, "YoloMineDetector: the selected profile requires a Hailo backend; this build supports NCNN");
-    return;
+    /// gate based on dependencies
+#ifdef PENNAIR_VISION_HAS_HAILORT
+    backend_ = make_hailo_backend(node, params_);
+#else
+    RCLCPP_ERROR(logger, "YoloMineDetector: this build has no HailoRT support");
+#endif
+  } else {
+#ifdef PENNAIR_VISION_HAS_NCNN
+    backend_ = make_ncnn_backend(node, params_);
+#else
+    RCLCPP_ERROR(logger, "YoloMineDetector: this build has no NCNN support");
+#endif
   }
-
-  backend_ = make_ncnn_backend(node, params_);
   if (!backend_) {
     return;
   }
 
   LazyCameraPublisher::initialize(node, camera_topic, debug_image_rate);
   RCLCPP_INFO(
-      logger, "YoloMineDetector: loaded %s (input %ld px, %ld threads)", params_.model.path.c_str(),
-      static_cast<long>(params_.model.input_size), static_cast<long>(params_.num_threads)
+      logger, "YoloMineDetector: loaded %s (%s, input %ld px)", params_.model.path.c_str(), params_.backend.c_str(),
+      static_cast<long>(params_.model.input_size)
   );
 }
 

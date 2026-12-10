@@ -44,9 +44,9 @@ def launch_setup(context) -> list[Action]:
     model_config = config[Args.MODEL_CONFIG].strip()
     run = load_yaml(camera_config, config_directory / "camera") if camera_config else {}
 
-    vision = run.get("vision", {})
+    plugin_config = run.get("plugins", {})
     plugins_arg = config[Args.PLUGINS].strip()
-    plugins = ast.literal_eval(plugins_arg) if plugins_arg else vision.get("plugins", [])
+    plugins = ast.literal_eval(plugins_arg) if plugins_arg else plugin_config.get("active", [])
     camera_topic = config[Args.CAMERA_TOPIC]
 
     recording = run.get("recording", {})
@@ -60,7 +60,7 @@ def launch_setup(context) -> list[Action]:
     composable_nodes = []
     debug_rate_label = "n/a"
     if plugins:
-        vision_params = dict(vision.get("parameters", {}))
+        vision_params = dict(plugin_config.get("parameters", {}))
         vision_params["camera_topic"] = camera_topic
         vision_params["plugins"] = plugins
         if config[Args.DEBUG_IMAGE_RATE]:
@@ -202,7 +202,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 Args.DEBUG_IMAGE_RATE,
                 default_value="",
-                description="Per-plugin debug image rate in Hz (0 for unlimited).",
+                description="Shared debug image rate limit in Hz (0 for unlimited).",
             ),
             DeclareLaunchArgument(
                 Args.CAMERA_TOPIC,
