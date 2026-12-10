@@ -38,7 +38,10 @@ pub fn push(
 
         let rsync_shell = sh::shell_quote(&session.rsync_shell());
         let destination = sh::shell_quote(&format!("{h}:{REMOTE_ROOT}/"));
-        sh::run(None, &format!("{RSYNC} -e {rsync_shell} {paths} {destination}"))?;
+        sh::run(
+            None,
+            &format!("{RSYNC} -e {rsync_shell} {paths} {destination}"),
+        )?;
 
         // save the push record and file hashes, so `status` can find files edited on the Pi
         sh::run(

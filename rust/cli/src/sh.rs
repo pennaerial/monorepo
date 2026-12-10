@@ -32,7 +32,7 @@ impl<'a> SshSession<'a> {
             .prefix("pennair-ssh.")
             .tempdir_in("/tmp")?;
         let socket = socket_dir.path().join("s");
-        /// Make this ssh the master 
+        /// Make this ssh the master
         let status = Command::new("ssh")
             .args(["-M", "-fN", "-o", "ControlPersist=60s", "-S"])
             .arg(&socket)
