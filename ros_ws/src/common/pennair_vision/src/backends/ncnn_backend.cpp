@@ -169,7 +169,8 @@ NcnnBackend::infer(const ncnn::Mat& input, float conf_threshold, float iou_thres
   }
 
   return nms(
-      decode_one_to_many(static_cast<const float*>(output.data), output.w, conf_threshold), iou_threshold, kMaxDetections
+      decode_one_to_many(static_cast<const float*>(output.data), output.w, conf_threshold), iou_threshold,
+      kMaxDetections
   );
 }
 

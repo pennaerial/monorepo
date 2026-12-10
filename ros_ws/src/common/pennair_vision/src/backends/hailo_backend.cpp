@@ -171,8 +171,8 @@ std::optional<int> HailoBackend::preprocess(const sensor_msgs::msg::Image& image
       !buffer_holds_image(image.data.size(), image.width, image.height, image.step, kRgbChannels)) {
     RCLCPP_ERROR_THROTTLE(
         node_.get_logger(), *node_.get_clock(), 5000,
-        "YoloMineDetector: Hailo expected valid rgb8 with width %d and height 1 to %d, got %s %ux%u",
-        input_size_, input_size_, image.encoding.c_str(), image.width, image.height
+        "YoloMineDetector: Hailo expected valid rgb8 with width %d and height 1 to %d, got %s %ux%u", input_size_,
+        input_size_, image.encoding.c_str(), image.width, image.height
     );
     return std::nullopt;
   }

@@ -93,10 +93,7 @@ TEST(OneToMany, NoDetectionsGivesEmptyResult)
 TEST(RawOneToOne, DecodesGridDistancesAndFiltersLogits)
 {
   const float boxes[]{
-      1.f,   1.f,   1.f, 1.f,
-      1.f,   1.f,   1.f, 1.f,
-      1.f,   1.f,   1.f, 1.f,
-      0.5f,  0.25f, 1.f, 1.25f,
+      1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 0.5f, 0.25f, 1.f, 1.25f,
   };
   const float logits[]{-2.f, 0.f, -2.f, 2.f};
   std::vector<Detection> detections;
