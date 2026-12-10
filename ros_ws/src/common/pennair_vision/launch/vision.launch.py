@@ -8,7 +8,7 @@ from launch import Action, LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch_ros.actions import ComposableNodeContainer, Node
 from launch_ros.descriptions import ComposableNode
-from pennair_vision.camera_config import load_camera_config, resolve_camera_parameters
+from pennair_vision.camera_config import load_yaml, resolve_camera_parameters
 from vehicle_common.launch_utils import check_unknown_launch_args, get_logger, is_truthy
 
 logger = get_logger("vision.launch")
@@ -28,7 +28,7 @@ class Args(StrEnum):
     CAMERA_HEIGHT = "camera_height"
     CAMERA_ORIENTATION = "camera_orientation"
     RECORD_TOPICS = "record_topics"
-    CAMERA_CONFIG = "camera_config"
+    VISION_CONFIG = "vision_config"
 
 
 def launch_setup(context) -> list[Action]:
@@ -39,15 +39,15 @@ def launch_setup(context) -> list[Action]:
     sim: bool = is_truthy(config[Args.SIM])
     debug_logs: bool = is_truthy(config[Args.DEBUG_LOGS])
     config_directory = Path(get_package_share_directory("pennair_vision")) / "config"
-    camera_config = config[Args.CAMERA_CONFIG]
-    run = load_camera_config(camera_config, config_directory) if camera_config else {}
+    vision_config = config[Args.VISION_CONFIG]
+    vision = load_yaml(vision_config, config_directory / "vision") if vision_config else {}
 
-    vision = run.get("vision", {})
+    plugin_config = vision.get("plugins", {})
     plugins_arg = config[Args.PLUGINS].strip()
-    plugins = ast.literal_eval(plugins_arg) if plugins_arg else vision.get("plugins", [])
+    plugins = ast.literal_eval(plugins_arg) if plugins_arg else plugin_config.get("active", [])
     camera_topic = config[Args.CAMERA_TOPIC]
 
-    recording = run.get("recording", {})
+    recording = vision.get("recording", {})
     record_topics = []
     record_topics_arg = config[Args.RECORD_TOPICS].strip()
     if record_topics_arg:
@@ -58,7 +58,7 @@ def launch_setup(context) -> list[Action]:
     composable_nodes = []
     debug_rate_label = "n/a"
     if plugins:
-        vision_params = dict(vision.get("parameters", {}))
+        vision_params = dict(plugin_config.get("parameters", {}))
         vision_params["camera_topic"] = camera_topic
         vision_params["plugins"] = plugins
         if config[Args.DEBUG_IMAGE_RATE]:
@@ -79,7 +79,7 @@ def launch_setup(context) -> list[Action]:
         )
 
     logger.info(
-        f"Camera configuration: {camera_config or 'launch arguments'} | "
+        f"Vision configuration: {vision_config or 'launch arguments'} | "
         f"Camera topic: {camera_topic} | Plugins: {plugins} | "
         f"Debug image rate: {debug_rate_label} | Recording: {record_topics}"
     )
@@ -88,7 +88,7 @@ def launch_setup(context) -> list[Action]:
         # CameraSubscriber expects camera_info alongside the image topic.
         camera_prefix, separator, _ = camera_topic.rpartition("/")
         camera_info_topic = f"{camera_prefix}{separator}camera_info"
-        camera = run["camera"] if camera_config else None
+        camera = vision["camera"] if vision_config else None
         camera_params = camera_parameters(config, camera, config_directory)
         logger.info(f"Camera parameters: {camera_params}")
         composable_nodes.append(
@@ -179,9 +179,9 @@ def generate_launch_description():
     return LaunchDescription(
         [
             DeclareLaunchArgument(
-                Args.CAMERA_CONFIG,
+                Args.VISION_CONFIG,
                 default_value="",
-                description="Installed camera configuration name or YAML path.",
+                description="Vision configuration name or YAML path, e.g. yolo_ncnn_640p.",
             ),
             DeclareLaunchArgument(
                 Args.NODE_NAME,
@@ -197,7 +197,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 Args.DEBUG_IMAGE_RATE,
                 default_value="",
-                description="Per-plugin debug image rate in Hz (0 for unlimited).",
+                description="Shared debug image rate limit in Hz (0 for unlimited).",
             ),
             DeclareLaunchArgument(
                 Args.CAMERA_TOPIC,

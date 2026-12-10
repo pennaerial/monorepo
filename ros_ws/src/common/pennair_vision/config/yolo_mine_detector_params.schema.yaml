@@ -1,0 +1,49 @@
+pennair_vision:
+  backend:
+    type: string
+    default_value: "ncnn"
+    read_only: true
+    description: "Backend selected at startup. Hailo profiles require the Hailo runtime backend."
+    validation:
+      one_of<>: [["ncnn", "hailo"]]
+
+  model:
+    path:
+      type: string
+      default_value: ""
+      read_only: true
+      description: "NCNN .param or Hailo .hef file. Relative paths use the models directory in pennair_vision package share."
+
+    weights_path:
+      type: string
+      default_value: ""
+      read_only: true
+      description: "Weights file required by NCNN. Relative paths use the models directory in pennair_vision package share."
+
+    input_size:
+      type: int
+      default_value: 640
+      read_only: true
+      description: "Square model input size in pixels. Must match the exported model."
+      validation:
+        gt<>: [0]
+
+  debug_label:
+    type: string
+    default_value: "mine"
+    read_only: true
+    description: "Label drawn on debug images. An empty string displays the numeric class ID."
+
+  conf_threshold:
+    type: double
+    default_value: 0.25
+    description: "Minimum class score for a detection to be kept."
+    validation:
+      bounds<>: [0.0, 1.0]
+
+  iou_threshold:
+    type: double
+    default_value: 0.45
+    description: "IoU above which NMS post-processing suppresses a lower-scoring box of the same class."
+    validation:
+      bounds<>: [0.0, 1.0]

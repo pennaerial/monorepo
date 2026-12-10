@@ -12,6 +12,7 @@ packages = [
     "ros-jazzy-rmw-cyclonedds-cpp", # for zenoh bridge
     "ros-jazzy-cv-bridge",
     "ros-jazzy-image-transport",
+    "ros-jazzy-vision-msgs",
     "ros-jazzy-camera-info-manager",
     "ros-jazzy-generate-parameter-library",
     "ros-jazzy-generate-parameter-library-py",

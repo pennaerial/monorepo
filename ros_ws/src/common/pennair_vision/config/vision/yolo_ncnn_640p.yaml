@@ -1,0 +1,18 @@
+camera:
+  output_width: 640
+  parameters:
+    format: BGR888  # camera_ros publishes this as rgb8.
+
+plugins:
+  active:
+    - pennair_vision::YoloMineDetector
+  parameters:
+    debug_image_rate: 10.0
+    yolo_mine_detector:
+      backend: ncnn
+      model:
+        path: yolo_ncnn_640p/model.ncnn.param
+        weights_path: yolo_ncnn_640p/model.ncnn.bin
+        input_size: 640
+      conf_threshold: 0.25
+      iou_threshold: 0.3

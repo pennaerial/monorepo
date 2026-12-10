@@ -1,4 +1,4 @@
-"""Load vision run YAML and resolve camera settings."""
+"""Load vision configuration YAML and resolve camera settings."""
 
 from pathlib import Path
 from typing import Any
@@ -6,18 +6,21 @@ from typing import Any
 import yaml
 
 
-def _load_yaml(path: Path) -> dict[str, Any]:
+def load_yaml(name_or_path: str | Path, preset_directory: Path | None = None) -> dict[str, Any]:
+    """Read a YAML file, checking the preset directory first when provided."""
+    path = Path(name_or_path)
+    if preset_directory is not None:
+        name = str(name_or_path)
+        preset = preset_directory / f"{name}.yaml"
+        if preset.stem == name and preset.is_file():
+            path = preset
+        else:
+            path = path.expanduser().resolve()
+            if not path.is_file() or path.suffix != ".yaml":
+                raise ValueError(f"Expected a preset name or an existing .yaml path: {name!r}")
+
     with path.open(encoding="utf-8") as file:
         return yaml.safe_load(file)
-
-
-def load_camera_config(name_or_path: str, config_directory: Path) -> dict[str, Any]:
-    """Load an installed run name or a path."""
-    path = Path(name_or_path).expanduser()
-    if not path.is_file() and path.parent == Path("."):
-        filename = path.name if path.suffix else f"{path.name}.yaml"
-        path = config_directory / "runs" / filename
-    return _load_yaml(path)
 
 
 def _detect_camera(selector: int | str) -> tuple[str, str]:
@@ -42,7 +45,7 @@ def _detect_camera(selector: int | str) -> tuple[str, str]:
 
 
 def resolve_camera_parameters(camera: dict[str, Any], profiles_path: Path) -> dict[str, Any]:
-    profiles = _load_yaml(profiles_path)["profiles"]
+    profiles = load_yaml(profiles_path)["profiles"]
     profile = camera.get("profile", "auto")
     camera_id = camera.get("camera", 0)
     if profile == "auto":
