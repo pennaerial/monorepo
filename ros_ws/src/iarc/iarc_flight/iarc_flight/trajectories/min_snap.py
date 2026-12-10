@@ -5,8 +5,7 @@ Position is one 7-deg polynomial per leg minimizing the integral of snap^2
 yaw is cubic per leg minimizing (d^2/dt^2 yaw)^2
 Leg times T come from the mission or min_snap_time.optimize_times
 
-This QP has no inequality constraints and has an exact cost Hessian, so it can be solved
-in one np.linalg.solve.
+With fixed leg times, the optimality conditions give a banded linear system.
 
 Adapted from:
 D. Mellinger, V. Kumar, "Minimum Snap Trajectory Generation and Control for
@@ -16,12 +15,13 @@ Quadrotors", ICRA 2011.
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 from typing import Literal
 
 import numpy as np
 from numpy.polynomial import polynomial as P
 from pydantic import BaseModel, Field, PositiveFloat, model_validator
-from scipy.linalg import block_diag
+from scipy.linalg.lapack import dgbtrf, dgbtrs
 
 from iarc_flight.trajectories.base import Trajectory, TrajectoryPoint
 
@@ -67,46 +67,83 @@ class MinSnapConfig(BaseModel):
         return MinSnap(self, start, yaw)
 
 
-def min_derivative_kkt(w: np.ndarray, T: np.ndarray, r: int):
-    """KKT system for the min-derivative QP: minimize c^T H c subject to A c = b.
+@lru_cache(maxsize=16)
+def _derivative_system(M: int, r: int):
+    """Build the fixed equation layout and normalized-time basis entries."""
+    n = 2 * r
+    leg = np.arange(M)
+    base = leg * n
+    low = np.arange(1, r)
+    high = np.arange(r, n - 1)
 
-    c: polynomial coefficients of every leg
-    H: integral of the squared r-th derivative
-    A c = b: pass through keyframes, start/end at rest, smooth (continuous derivatives) at joins.
-    Setting the gradient of the Lagrangian c^T H c + l^T (A c - b) to zero gives one
-    linear system:
-        [2H  A^T; A  0] [c; l] = [0; b]
-    see https://www.stat.cmu.edu/~ryantibs/convexopt-F16/scribes/kkt-scribed.pdf
-    https://en.wikipedia.org/wiki/Karush%E2%80%93Kuhn%E2%80%93Tucker_conditions
+    # Each leg owns start conditions, two position equations, then end conditions.
+    # At interior knots the preceding leg owns continuity orders 1..r-1, and the
+    # following leg owns orders r..2r-2. At the boundaries, orders 1..r-1 are zero.
+    start = np.full((M, n - 1), -1)
+    end = np.full_like(start, -1)
+    start[:, 0], end[:, 0] = base + r - 1, base + r
+    start[0, low], end[-1, low] = low - 1, base[-1] + r + low
+    end[:-1, low] = start[1:, low] = base[:-1, None] + r + low
+    end[:-1, high] = start[1:, high] = base[1:, None] + high - r
+
+    start_leg, start_order = np.nonzero(start >= 0)
+    start_sign = np.where((start_leg > 0) & (start_order > 0), -1, 1)
+    start_basis = np.array([math.factorial(m) for m in range(n - 1)])
+    start_values = start_sign * start_basis[start_order]
+    end_order, end_coeff = np.triu_indices(n - 1, m=n)
+    end_leg, entry = np.nonzero(end[:, end_order] >= 0)
+    end_values = np.array([math.perm(j, m) for m, j in zip(end_order, end_coeff)])
+    end_order, end_coeff = end_order[entry], end_coeff[entry]
+
+    rows = np.concatenate((start[start_leg, start_order], end[end_leg, end_order]))
+    cols = np.concatenate((base[start_leg] + start_order, base[end_leg] + end_coeff))
+    legs = np.concatenate((start_leg, end_leg))
+    orders = np.concatenate((start_order, end_order))
+    values = np.concatenate((start_values, end_values[entry]))
+    bandwidth = int(np.abs(rows - cols).max())
+    return rows, cols, legs, orders, values, bandwidth
+
+
+def _solve_min_derivative(
+    w: np.ndarray, T: np.ndarray, r: int, *, gradient: bool = False
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """Solve the minimum-derivative problem, optionally differentiating over leg times.
+
+    Integration by parts gives continuity of derivatives r through 2r-2 at each
+    interior knot: the position there is fixed and variations of derivatives 1
+    through r-1 are free. Together with the waypoint and rest conditions this
+    determines the minimizing degree-(2r-1) polynomials directly.
     """
     M, D, n = len(T), w.shape[1], 2 * r
-    i = np.arange(r, n)  # exact Hessian on s in [0, 1], scaled by T^(1-2r) per leg
-    f = np.array([math.perm(k, r) for k in i])
-    Q = np.zeros((n, n))
-    Q[r:, r:] = np.outer(f, f) / (i[:, None] + i - 2 * r + 1)
-    H = block_diag(*(Q * Tk ** (1 - 2 * r) for Tk in T))
+    rows, cols, legs, orders, values, bw = _derivative_system(M, r)
+    T = np.asarray(T, dtype=float)
+    entries = values * T[legs] ** -orders
+    # LAPACK stores A[i, j] at [2*bw + i - j, j], including space for LU fill.
+    band = np.zeros((3 * bw + 1, M * n), order="F")
+    band[2 * bw + rows - cols, cols] = entries
+    rhs = np.zeros((M * n, D), order="F")
+    rhs[r - 1 :: n] = w[:-1]
+    rhs[r :: n] = w[1:]
+    lu, pivots, info = dgbtrf(band, bw, bw, overwrite_ab=True)
+    if info != 0:
+        raise np.linalg.LinAlgError(f"Minimum-derivative factorization failed (LAPACK {info})")
 
-    def d(k: int, m: int, s: float) -> np.ndarray:  # row giving the m-th time derivative of leg k
-        row = np.zeros(M * n)
-        row[k * n + m : k * n + n] = [
-            math.perm(j, m) * s ** (j - m) / T[k] ** m for j in range(m, n)
-        ]
-        return row
+    c, _ = dgbtrs(lu, bw, bw, rhs, pivots, overwrite_b=True)
+    if not gradient:
+        return c.reshape(M, n, D), None
 
-    z, ends = np.zeros(D), ((0, 0), (M - 1, 1))
-    rows = [(d(k, 0, e), w[k + e], 0) for k in range(M) for e in (0, 1)]  # through keyframes
-    rows += [(d(k, m, e), z, m) for m in range(1, r) for k, e in ends]  # at rest at both ends
-    rows += [(d(k, m, 1) - d(k + 1, m, 0), z, m) for k in range(M - 1) for m in range(1, r + 1)]
-    A, b, order = (np.array(x) for x in zip(*rows))
-    K = np.block([[2 * H, A.T], [A, np.zeros((len(A), len(A)))]])
-    return K, np.vstack([np.zeros((M * n, D)), b]), order
+    # A(T)c = rhs, so A dc/dT_j = -(dA/dT_j)c. Each entry depends on one leg.
+    d_rhs = np.zeros((M * n, M, D))
+    factors = orders * entries / T[legs]
+    np.add.at(d_rhs, (rows, legs), factors[:, None] * c[cols])
+    dc, _ = dgbtrs(lu, bw, bw, d_rhs.reshape(M * n, M * D), pivots)
+    return c.reshape(M, n, D), dc.reshape(M, n, M, D).transpose(0, 1, 3, 2)
 
 
 def solve_min_derivative(w: np.ndarray, T: np.ndarray, r: int) -> np.ndarray:
     """Coeffs (M, 2r, D); leg k is sum_i c[k, i] s^i with s = (t - t_k) / T_k. r=4: snap."""
-    K, rhs, _ = min_derivative_kkt(w, T, r)
-    # Exact: equality constraints only. K is symmetric indefinite (saddle point), so plain solve
-    return np.linalg.solve(K, rhs)[: len(T) * 2 * r].reshape(len(T), 2 * r, -1)
+    c, _ = _solve_min_derivative(w, T, r)
+    return c
 
 
 def unwrap_yaws(yaws: list[float]) -> np.ndarray:
@@ -120,24 +157,26 @@ def unwrap_yaws(yaws: list[float]) -> np.ndarray:
 class PiecewisePolynomial:
     def __init__(self, coeffs: np.ndarray, T: np.ndarray) -> None:
         self.c, self.T, self.knots = coeffs, T, np.r_[0.0, np.cumsum(T)]
-        self._d: dict[int, list[np.ndarray]] = {}  # derivative cache
+        self._d: dict[int, np.ndarray] = {}
+
+    def _derivative(self, m: int) -> np.ndarray:
+        if m not in self._d:
+            self._d[m] = P.polyder(self.c, m, axis=1)
+        return self._d[m]
 
     def __call__(self, t: float, m: int = 0) -> np.ndarray:
         """m-th time derivative at t (clamped to the trajectory)."""
-        if m not in self._d:
-            self._d[m] = [P.polyder(ck, m, axis=0) for ck in self.c]
         t = min(max(t, 0.0), self.knots[-1])
         k = min(np.searchsorted(self.knots, t, side="right") - 1, len(self.T) - 1)
         s = (t - self.knots[k]) / self.T[k]
-        return P.polyval(s, self._d[m][k]) / self.T[k] ** m
+        return P.polyval(s, self._derivative(m)[k]) / self.T[k] ** m
 
     def peak(self, m: int, per_segment: int = 50) -> float:
         """Largest norm of the m-th time derivative, sampled per_segment times on every leg."""
         s = np.linspace(0.0, 1.0, per_segment)
-        return max(
-            float(np.linalg.norm(P.polyval(s, P.polyder(ck, m, axis=0)), axis=0).max()) / Tk**m
-            for ck, Tk in zip(self.c, self.T)
-        )
+        values = P.polyval(s, self._derivative(m).swapaxes(0, 1))  # (leg, dimension, sample)
+        peaks = np.linalg.norm(values, axis=1).max(axis=1) / self.T**m
+        return float(peaks.max())
 
 
 class MinSnap(Trajectory):
