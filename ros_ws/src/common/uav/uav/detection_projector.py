@@ -15,21 +15,30 @@ class DetectionProjector(Node):
     def __init__(self) -> None:
         super().__init__("detection_projector")
 
-        self.camera_offset_frd = np.asarray(
-            self.declare_parameter("camera_offset_frd", [0.0, 0.0, 0.0]).value
-        ).reshape(3)
-        # Optical-to-body rotation for a downward camera with image top toward the nose.
-        self.R_body_from_camera = np.asarray(
-            self.declare_parameter(
-                "camera_rotation_body_from_optical",
-                [0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
-            ).value
-        ).reshape(3, 3)
-        # The drone's PX4 origin in the output NED frame, with axes aligned.
-        self.local_origin_in_field_ned = np.asarray(
-            self.declare_parameter("local_origin_in_field_ned", [0.0, 0.0, 0.0]).value
-        ).reshape(3)
-        self.ground_z_ned = self.declare_parameter("ground_z_ned", 0.0).value
+        # Offset from the PX4 body origin to the camera center in meters
+        # along the drone's forward, right, and down (FRD) axes
+        # With zero IMU offset, the body origin is the flight controller's IMU
+        # PX4 accounts for the IMU and GPS offsets in the reported body pose via params
+        self.camera_offset_frd = np.array([0.0, 0.0, 0.0])
+
+        # camera-to-body rotation for a downward camera with image top toward the nose
+        # camera axes: +x image right, +y image down, +z out of the lens
+        # intuitively, the drone's forward direction is the -y direction of the camera
+        #
+        # [forward]   [ 0 -1  0] [x_camera]   [-y_camera]
+        # [right  ] = [ 1  0  0] [y_camera] = [ x_camera]
+        # [down   ]   [ 0  0  1] [z_camera]   [ z_camera]
+        self.R_body_from_camera = np.array([
+            [0.0, -1.0, 0.0],
+            [1.0,  0.0, 0.0],
+            [0.0,  0.0, 1.0],
+        ])
+
+        # Global NED is the shared field frame in meters
+        # Each drone's local PX4 origin is expressed WRT global NED here
+        # Set this per drone before the mission. The NED axes are aligned
+        self.local_origin_in_field_ned = np.array([0.0, 0.0, 0.0])
+        self.ground_z_ned = 0.0 # assumes ground is at height 0.0
 
         self.camera_K: np.ndarray | None = None
         self.pose_buffer: deque[tuple[int, VehicleOdometry]] = deque(maxlen=200)
@@ -73,19 +82,25 @@ class DetectionProjector(Node):
         if not (np.isfinite(body_ned).all() and np.isfinite(quat_xyzw).all() and np.any(quat_xyzw)):
             return
 
-        ### Find pose in ned frame from ned <- body(drone) <- camera
-
-        # Rotation matrix
+        # Camera optical frame -> drone body frame (FRD) -> global NED
+        
+        # General rotation matrix
         #     [ r11  r12  r13 ]
         # R = [ r21  r22  r23 ]
         #     [ r31  r32  r33 ]
+
+        # Drone (FRD) -> NED rotation matrix
         R_ned_from_body = Rotation.from_quat(quat_xyzw).as_matrix()
 
-        # Homogeneous transform from camera to world frame in NED
+        # Homogeneous transformation of camera pose in global NED frame
         #     [ r11  r12  r13  tx ]
         # T = [ r21  r22  r23  ty ]  # R: rotation of camera WRT NED
-        #     [ r31  r32  r33  tz ]  # (tx, ty, tz): translation of camera WRT local origin
+        #     [ r31  r32  r33  tz ]  # (tx, ty, tz): translation of camera WRT global origin
         #     [  0    0    0    1 ]
+        #
+        # The 3x3 left block rotates camera rays. The last column is the camera
+        # center position in global NED. Rotate the camera offset from body FRD into NED
+        # before adding it to the body position.
         camera_ned = (
             self.local_origin_in_field_ned + body_ned + R_ned_from_body @ self.camera_offset_frd
         )
@@ -100,14 +115,21 @@ class DetectionProjector(Node):
         #     [  0   0   1 ]
         fx, fy, cx, cy = (float(K[0, 0]), float(K[1, 1]), float(K[0, 2]), float(K[1, 2]))
 
+        # (X, Y, 1) is the ray from camera to object center in camera frame
+        # Pinhole projection from a camera ray [X, Y, 1] to pixel (u, v).
+        # [u]   [fx  0 cx] [X]   [fx*X + cx]
+        # [v] = [ 0 fy cy] [Y] = [fy*Y + cy]
+        # [1]   [ 0  0  1] [1]   [    1    ]
+        #
+        # Solve the first two rows for X and Y below. This omits lens distortion.
+
         points_ned = []
         for detection in msg.detections:
             center = detection.bbox.center.position
-            # (X, Y, 1) is the ray from camera to object center in camera frame
             X = (center.x - cx) / fx
             Y = (center.y - cy) / fy
 
-            # Rotate the camera ray into NED:
+            # Rotate the camera ray into global NED:
             # [qx]   [r11 r12 r13] [X]
             # [qy] = [r21 r22 r23] [Y]
             # [qz]   [r31 r32 r33] [1]
@@ -117,14 +139,22 @@ class DetectionProjector(Node):
             if abs(ray_z) < 1e-6:
                 continue
 
-            # distance along ray
+            # let (x_w, y_w, z_w) be position of object in global NED frame
+            # it's equal to position of camera in global NED frame plus the ray from camera to mine scaled by s
+            # Start at the camera center and scale the ray by s.
+            # [x_w]   [tx]       [ray_x]
+            # [y_w] = [ty] + s * [ray_y]
+            # [z_w]   [tz]       [ray_z]
+            #
+            # since object is on the ground, set z_w = 0.0 and solve the last row for s
+            # A positive s means the object is in front of the camera (which it should be)
             s = height_above_ground / ray_z
             if s > 0.0:
                 x_w = tx + s * ray_x
                 y_w = ty + s * ray_y
                 points_ned.append([x_w, y_w, self.ground_z_ned])
 
-        # TODO: Publish the points with the image timestamp and output frame ID.
+        # TODO: Publish the points with the image timestamp and global NED frame ID.
         self.get_logger().debug(f"Projected points in NED: {points_ned}")
 
     def odometry_callback(self, msg: VehicleOdometry) -> None:
@@ -146,7 +176,6 @@ class DetectionProjector(Node):
             return  # Keep listening until a valid calibration arrives
 
         self.camera_K = K
-
         self.destroy_subscription(self.camera_info_subscription)
         self.camera_info_subscription = None
 
