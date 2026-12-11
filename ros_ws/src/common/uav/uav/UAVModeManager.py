@@ -31,7 +31,6 @@ class UAVModeManager(ModeManager):
 
         camera_offsets = list(self.params.camera_mount_offsets)
         vehicle_name = self.params.vehicle_name.strip()
-        self.servo_only = self.params.servo_only
         vehicle_class = AirframeClass.parse(self.params.vehicle_class)
 
         self.failsafe_trigger_service = self.create_service(
@@ -95,10 +94,6 @@ class UAVModeManager(ModeManager):
             ):
                 self.vehicle.land()
                 self.get_logger().warn("FAILSAFE: Initiating landing.")
-            return
-
-        if self.servo_only:
-            self.run_active_mode(current_time)
             return
 
         if not self.vehicle.origin_set:
