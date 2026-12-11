@@ -34,21 +34,20 @@ class RuntimeMission(BaseModel):
 
     def model_post_init(self, context: Any, /) -> None:
         if "start" not in self.modes:
-            raise ValueError("Mission must define a 'start' mode.")
+            raise ValueError("Mission must define a 'start' mode label.")
 
         target_sets = []
 
-        # Validate the mission's transition labels and destinations
-        for mode_name, runtime_mode in self.modes.items():
+        # Validate the mission's configured outcomes and transition targets.
+        for mode_label, runtime_mode in self.modes.items():
             registered_mode = runtime_mode._registered
-            for outcome, target in runtime_mode.transitions.items():
+            for outcome, transition_target in runtime_mode.transitions.items():
                 if outcome not in registered_mode.transition_labels:
+                    raise ValueError(f"Mode label {mode_label!r} has unknown outcome {outcome!r}.")
+                if transition_target != "terminate" and transition_target not in self.modes:
                     raise ValueError(
-                        f"Mode {mode_name!r} has unknown transition label {outcome!r}."
-                    )
-                if target != "terminate" and target not in self.modes:
-                    raise ValueError(
-                        f"Mode {mode_name!r} transition {outcome!r} targets unknown mode {target!r}."
+                        f"Mode label {mode_label!r} outcome {outcome!r} "
+                        f"has unknown transition target {transition_target!r}."
                     )
             target_sets.append(set(registered_mode.targets))
 

@@ -133,15 +133,15 @@ def test_missing_params_fails_with_required_model():
 @pytest.mark.parametrize(
     ("modes", "message"),
     [
-        ({}, "Mission must define a 'start' mode"),
-        ({"typo": {"mode": "mock"}}, "Mission must define a 'start' mode"),
+        ({}, "Mission must define a 'start' mode label."),
+        ({"typo": {"mode": "mock"}}, "Mission must define a 'start' mode label."),
         (
             {"start": {"mode": "mock.VerticalTakeoffMode", "transitions": {"complete": "missing"}}},
-            "targets unknown mode 'missing'",
+            "Mode label 'start' outcome 'complete' has unknown transition target 'missing'.",
         ),
         (
             {"start": {"mode": "mock.VerticalTakeoffMode", "transitions": {"completed": "start"}}},
-            "has unknown transition label 'completed'",
+            "Mode label 'start' has unknown outcome 'completed'.",
         ),
     ],
 )

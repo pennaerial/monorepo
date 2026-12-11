@@ -42,7 +42,7 @@ class ModeManager(Node, ABC):
         self.vehicle: Vehicle | None = None
         self.modes: dict[str, Mode] = {}
         self.transitions: dict[str, dict[str, str]] = {}
-        self.active_mode: str | None = None
+        self.active_mode_label: str | None = None
         self.last_update_time = time()
         self.timer = None
         self.auto_launch = bool(self.params.auto_launch)
@@ -67,7 +67,7 @@ class ModeManager(Node, ABC):
         """Execute one iteration of the mode manager's control loop."""
 
     def get_active_mode(self) -> Mode:
-        return self.modes[cast(str, self.active_mode)]
+        return self.modes[cast(str, self.active_mode_label)]
 
     def _mission_started_marker_path(self) -> Path:
         explicit_path = os.environ.get(MISSION_STARTED_MARKER_ENV, "").strip()
@@ -109,37 +109,43 @@ class ModeManager(Node, ABC):
 
     def setup_modes(self, runtime_mission: RuntimeMission) -> None:
         # runtime_mission is the parsed mission yaml
-        for mode_name, runtime_mode in runtime_mission.modes.items():
+        for mode_label, runtime_mode in runtime_mission.modes.items():
             mode_instance = self.initialize_mode(runtime_mode.mode, runtime_mode._validated_params)
-            self.modes[mode_name] = mode_instance
-            self.get_logger().info(f"Mode {mode_name} registered.")
-            self.transitions[mode_name] = runtime_mode.transitions
+            self.modes[mode_label] = mode_instance
+            self.get_logger().info(f"Mission mode label {mode_label!r} initialized.")
+            self.transitions[mode_label] = runtime_mode.transitions
 
-    def transition(self, state: str) -> str | None:
+    def transition(self, outcome: str) -> str | None:
         # Look up the active mode's next step, leaving missing mappings for the caller to handle.
-        next_state = self.transitions.get(self.active_mode or "", {}).get(state)
-        if next_state is None:
-            self.get_logger().error(f"Failed to find transition from {self.active_mode} based on state {state}")
+        mode_label = self.active_mode_label
+        transition_target = self.transitions.get(mode_label or "", {}).get(outcome)
+        if transition_target is None:
+            self.get_logger().error(
+                f"No transition from mode label {mode_label!r} for outcome {outcome!r}."
+            )
             return
         else:
-            self.get_logger().info(f"Found transition from {self.active_mode} based on state {state} to state {next_state}")
-            return next_state
+            self.get_logger().info(
+                f"Mode label {mode_label!r} mapped outcome {outcome!r} "
+                f"to transition target {transition_target!r}."
+            )
+            return transition_target
 
-    def switch_mode(self, mode_name: str) -> None:
-        if mode_name not in self.modes:
-            self.get_logger().error(f"Mode {mode_name!r} not found.")
+    def switch_mode(self, mode_label: str) -> None:
+        if mode_label not in self.modes:
+            self.get_logger().error(f"Mode label {mode_label!r} not found.")
             self.handle_mode_state("error")
             return
 
-        if self.active_mode:
+        if self.active_mode_label:
             previous_mode = self.get_active_mode()
             previous_mode.deactivate()
 
-        self.active_mode = mode_name
+        self.active_mode_label = mode_label
         self.get_active_mode().activate()
 
     def run_active_mode(self, current_time: float) -> None:
-        if not self.active_mode:
+        if not self.active_mode_label:
             return
 
         time_delta = current_time - self.last_update_time
@@ -148,27 +154,27 @@ class ModeManager(Node, ABC):
         try:
             mode.update(time_delta)
         except Exception as exc:
-            self.get_logger().error(f"Error in mode {self.active_mode}: {exc}")
+            self.get_logger().error(f"Error in mode {self.active_mode_label}: {exc}")
             self.handle_mode_state("error")
             return
 
-        state = mode.check_status()
-        self.handle_mode_state(state)
+        outcome = mode.check_status()
+        self.handle_mode_state(outcome)
 
     def _deactivate_active_mode(self) -> None:
-        if not self.active_mode:
+        if not self.active_mode_label:
             return
 
-        mode_name = self.active_mode
-        mode = self.modes.get(mode_name)
-        self.active_mode = None
+        mode_label = self.active_mode_label
+        mode = self.modes.get(mode_label)
+        self.active_mode_label = None
         if mode is None or not getattr(mode, "active", False):
             return
 
         try:
             mode.deactivate()
         except Exception as exc:
-            self.get_logger().warn(f"Failed to deactivate mode {mode_name} during shutdown: {exc}")
+            self.get_logger().warn(f"Failed to deactivate mode {mode_label} during shutdown: {exc}")
 
     def _stop_vehicle(self) -> None:
         if self.vehicle is None:
@@ -216,25 +222,25 @@ class ModeManager(Node, ABC):
         self.get_logger().info("MODE MANAGER | Auto-launch conditions satisfied.")
         self.start_mission()
 
-    def handle_mode_state(self, state: str) -> None:
-        if state == "error":
+    def handle_mode_state(self, outcome: str) -> None:
+        if outcome == "error":
             self.get_logger().error(
-                f"Error in mode {self.active_mode}. Switching to safe stop behavior."
+                f"Error in mode {self.active_mode_label}. Switching to safe stop behavior."
             )
             self._clear_mission_started_marker()
             self._deactivate_active_mode()
             self._stop_vehicle()
-        elif state == "terminate":
+        elif outcome == "terminate":
             self.get_logger().info("Mission has completed.")
             self._clear_mission_started_marker()
             self._deactivate_active_mode()
             self._stop_vehicle()
             # self.destroy_node()
-        elif state != "continue":
-            next_mode = self.transition(state)
-            if next_mode is None:
+        elif outcome != "continue":
+            transition_target = self.transition(outcome)
+            if transition_target is None:
                 self.handle_mode_state("error")
-            elif next_mode == "terminate":
+            elif transition_target == "terminate":
                 self.handle_mode_state("terminate")
             else:
-                self.switch_mode(next_mode)
+                self.switch_mode(transition_target)

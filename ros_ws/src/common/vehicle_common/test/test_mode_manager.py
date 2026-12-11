@@ -12,7 +12,7 @@ class ModeManagerHarness(ModeManager):
     def __init__(self):
         self.modes = {}
         self.transitions = {}
-        self.active_mode = None
+        self.active_mode_label = None
         self.last_update_time = 0.0
         self.vehicle = Mock()
         self.logger = Mock()
@@ -34,13 +34,13 @@ def test_unresolved_transition_stops_mission(transitions):
     manager = ModeManagerHarness()
     mode = Mock(active=True)
     mode.check_status.return_value = "complete"
-    manager.active_mode = "start"
+    manager.active_mode_label = "start"
     manager.modes["start"] = mode
     manager.transitions["start"] = transitions
 
     manager.run_active_mode(1.0)
 
-    assert manager.active_mode is None
+    assert manager.active_mode_label is None
     manager.vehicle.stop.assert_called_once()
     mode.deactivate.assert_called_once()
 
@@ -58,10 +58,10 @@ def test_mission_follows_valid_transitions_and_terminates():
     manager.switch_mode("start")
 
     manager.handle_mode_state("complete")
-    assert manager.active_mode == "land"
+    assert manager.active_mode_label == "land"
     manager.modes["start"].deactivate.assert_called_once()
     manager.modes["land"].activate.assert_called_once()
 
     manager.handle_mode_state("complete")
-    assert manager.active_mode is None
+    assert manager.active_mode_label is None
     manager.vehicle.stop.assert_called_once()
