@@ -30,7 +30,7 @@ def test_mode_validate():
 
 mock_mission_yaml = """
 modes:
-  takeoff:
+  start:
     mode: mock.VerticalTakeoffMode
     params:
       takeoff_height: 10.0
@@ -47,8 +47,8 @@ modes:
 def test_runtime_mission_parses_modes():
     mission = RuntimeMission.model_validate(yaml.safe_load(mock_mission_yaml))
 
-    assert set(mission.modes) == {"takeoff", "loiter"}
-    takeoff = mission.modes["takeoff"]
+    assert set(mission.modes) == {"start", "loiter"}
+    takeoff = mission.modes["start"]
     assert takeoff.mode == "mock.VerticalTakeoffMode"
     assert takeoff.transitions == {"complete": "loiter"}
     assert takeoff._registered == mode_registry.get_registered_mode("mock.VerticalTakeoffMode")
@@ -65,14 +65,14 @@ def test_runtime_mission_parses_modes():
 
 mission_no_params_field = """
 modes:
-  no_params_mode:
+  start:
     mode: no_params
 """
 
 
 def test_missing_params_defaults_to_empty():
     mission = RuntimeMission.model_validate(yaml.safe_load(mission_no_params_field))
-    runtime_mode = mission.modes["no_params_mode"]
+    runtime_mode = mission.modes["start"]
 
     assert runtime_mode.params == {}
     assert runtime_mode._validated_params == ParamsBase()
@@ -81,7 +81,7 @@ def test_missing_params_defaults_to_empty():
 
 def test_runtime_mission_forbids_extra_fields():
     with pytest.raises(ValidationError):
-        RuntimeMission.model_validate({"modes": {}, "unexpected": "field"})
+        RuntimeMission.model_validate({"modes": {"start": {"mode": "mock"}}, "unexpected": "field"})
 
 
 def test_runtime_mode_forbids_extra_fields():
@@ -91,7 +91,7 @@ def test_runtime_mode_forbids_extra_fields():
 
 bad_mission = """
 modes:
-  bad:
+  start:
     mode: does.not.exist
     params: {}
     transitions: {}
@@ -105,7 +105,7 @@ def test_runtime_mission_unknown_mode_id_raises():
 
 bad_params = """
 modes:
-  takeoff:
+  start:
     mode: mock.VerticalTakeoffMode
     params:
       takeoff_height: not-a-number
@@ -120,7 +120,7 @@ def test_runtime_mission_invalid_params_raises():
 
 missing_required_params = """
 modes:
-  required:
+  start:
     mode: mock.required_params
 """
 
@@ -130,6 +130,29 @@ def test_missing_params_fails_with_required_model():
         RuntimeMission.model_validate(yaml.safe_load(missing_required_params))
 
 
-def test_runtime_mission_requires_at_least_one_mode():
-    with pytest.raises(TypeError):
-        RuntimeMission.model_validate({"modes": {}})
+@pytest.mark.parametrize(
+    ("modes", "message"),
+    [
+        ({}, "Mission must define a 'start' mode"),
+        ({"typo": {"mode": "mock"}}, "Mission must define a 'start' mode"),
+        (
+            {"start": {"mode": "mock.VerticalTakeoffMode", "transitions": {"complete": "missing"}}},
+            "targets unknown mode 'missing'",
+        ),
+        (
+            {"start": {"mode": "mock.VerticalTakeoffMode", "transitions": {"completed": "start"}}},
+            "has unknown transition label 'completed'",
+        ),
+    ],
+)
+def test_runtime_mission_rejects_invalid_transition_graph(modes, message):
+    with pytest.raises(ValidationError, match=message):
+        RuntimeMission.model_validate({"modes": modes})
+
+
+def test_runtime_mission_allows_unmapped_declared_transition():
+    mission = RuntimeMission.model_validate(
+        {"modes": {"start": {"mode": "mock.VerticalTakeoffMode"}}}
+    )
+
+    assert mission.modes["start"].transitions == {}

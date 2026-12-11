@@ -33,10 +33,24 @@ class RuntimeMission(BaseModel):
     _targets: set[type[Vehicle]] = PrivateAttr()
 
     def model_post_init(self, context: Any, /) -> None:
+        if "start" not in self.modes:
+            raise ValueError("Mission must define a 'start' mode.")
+
         target_sets = []
 
-        for m in self.modes.values():
-            target_sets.append(set(m._registered.targets))
+        # Validate the mission's transition labels and destinations
+        for mode_name, runtime_mode in self.modes.items():
+            registered_mode = runtime_mode._registered
+            for outcome, target in runtime_mode.transitions.items():
+                if outcome not in registered_mode.transition_labels:
+                    raise ValueError(
+                        f"Mode {mode_name!r} has unknown transition label {outcome!r}."
+                    )
+                if target != "terminate" and target not in self.modes:
+                    raise ValueError(
+                        f"Mode {mode_name!r} transition {outcome!r} targets unknown mode {target!r}."
+                    )
+            target_sets.append(set(registered_mode.targets))
 
         self._targets = set.intersection(*target_sets)
 
