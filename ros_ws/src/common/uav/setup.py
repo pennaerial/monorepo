@@ -84,6 +84,7 @@ setup(
     entry_points={
         "console_scripts": [
             "uav_mission = uav.uav_mission:main",
+            "detection_projector = uav.detection_projector:main",
         ],
     },
 )
