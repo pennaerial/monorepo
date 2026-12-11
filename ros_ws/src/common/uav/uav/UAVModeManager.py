@@ -141,7 +141,6 @@ class UAVModeManager(ModeManager):
                 f"Error in mode {self.active_mode_label}. Switching to failsafe."
             )
             if self.vehicle is not None:
-                self.vehicle.failsafe_trigger = True
                 self.vehicle.failsafe = True
             return
         if outcome == "terminate":
