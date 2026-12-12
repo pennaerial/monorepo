@@ -1,0 +1,57 @@
+# 20 random points in the disk r < 15 m, 5 m < height < 10 m (numpy seed 1212, sampled with margin: r < 14.6, height 5.2-9.8 m),
+# connected by a time-optimal min snap path, random yaw per point (-pi to pi), quick MPC, MPC stop on the service.
+modes:
+  start:
+    mode: uav.VerticalTakeoffMode
+    params:
+      takeoff_height: 6.0
+    transitions:
+      complete: random_disk
+
+  random_disk:
+    mode: iarc_flight.TrackMode
+    params:
+      trajectory:
+        type: min_snap
+        time_optimal: true
+        v_max:
+          move: 7
+        a_max:
+          move: 6
+        keyframes:
+          - {x: 0.26, y: -7.81, z: -6.32, yaw: -0.809, mode: move}
+          - {x: 4.53, y: -6.48, z: -6.36, yaw: -1.771, mode: move}
+          - {x: -7.79, y: 8.21, z: -5.26, yaw: -2.371, mode: move}
+          - {x: 2.07, y: 9.70, z: -8.37, yaw: 2.700, mode: move}
+          - {x: -1.84, y: -13.86, z: -5.44, yaw: -0.661, mode: move}
+          - {x: 6.57, y: -6.72, z: -6.87, yaw: 0.858, mode: move}
+          - {x: -13.43, y: -1.00, z: -8.64, yaw: -2.961, mode: move}
+          - {x: -7.21, y: 6.03, z: -7.57, yaw: -0.812, mode: move}
+          - {x: 6.71, y: 6.70, z: -7.58, yaw: 1.224, mode: move}
+          - {x: 0.16, y: -12.07, z: -7.36, yaw: 2.307, mode: move}
+          - {x: 4.91, y: 8.59, z: -7.16, yaw: -0.150, mode: move}
+          - {x: -4.24, y: -5.49, z: -7.41, yaw: -2.058, mode: move}
+          - {x: 11.97, y: -4.36, z: -7.45, yaw: 2.274, mode: move}
+          - {x: 7.76, y: 9.01, z: -7.34, yaw: -0.331, mode: move}
+          - {x: 9.63, y: -6.52, z: -8.37, yaw: -0.243, mode: move}
+          - {x: -7.50, y: -2.94, z: -7.67, yaw: 1.380, mode: move}
+          - {x: 2.92, y: -1.27, z: -9.31, yaw: -1.990, mode: move}
+          - {x: -2.45, y: -4.97, z: -6.45, yaw: 2.939, mode: move}
+          - {x: -4.56, y: 0.12, z: -6.91, yaw: -0.528, mode: move}
+          - {x: 3.03, y: -10.09, z: -8.36, yaw: -2.237, mode: move}
+      controller:
+        type: quick_mpc
+        max_speed: 10
+        max_vertical_accel: 10
+      stop_on: [service, rtk_loss]  # ros2 service call /uav_0/mpc_stop std_srvs/srv/Trigger
+    transitions:
+      complete: land
+      stop: stop
+
+  stop:
+    mode: iarc_flight.StopMode
+    transitions:
+      complete: land
+
+  land:
+    mode: uav.LandingMode
