@@ -25,19 +25,15 @@ packages = [
     "python3-yaml",
     "zenoh-bridge-ros2dds=1.9.0",
 
-    # ROS 2 tracing and analysis
+    # ROS 2 trace recording
     "ros-jazzy-ros2trace",
     "ros-jazzy-tracetools",
     "ros-jazzy-tracetools-trace",
-    "ros-jazzy-tracetools-analysis",
-    "ros-jazzy-tracetools-read",
     "ros-jazzy-tracetools-launch",
     "ros-jazzy-lttngpy",
     "lttng-tools",
     "lttng-modules-dkms",
     "liblttng-ust-dev",
-    "babeltrace2",
-    "python3-bt2",
 ]
 
 python_packages = [
@@ -47,6 +43,12 @@ python_packages = [
 
 [groups.dev]
 packages = [
+    # ROS 2 trace analysis
+    "ros-jazzy-tracetools-analysis",
+    "ros-jazzy-tracetools-read",
+    "babeltrace2",
+    "python3-bt2",
+
     # gz vendored packages
     "ros-jazzy-ros-gz",
     "ros-jazzy-gz-tools-vendor",
