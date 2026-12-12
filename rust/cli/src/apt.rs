@@ -79,7 +79,9 @@ impl AptIndexTarget {
     }
 }
 
-pub fn query_apt_index_targets(host: Option<&str>) -> Result<Vec<AptIndexTarget>, Box<dyn Error>> {
+pub fn query_apt_index_targets(
+    host: Option<sh::SshTarget<'_>>,
+) -> Result<Vec<AptIndexTarget>, Box<dyn Error>> {
     let out = sh::output(host, CMD_LIST_APT_INDEXTARGETS)?;
     let mut indextargets = Vec::new();
 
@@ -193,7 +195,10 @@ pub fn plan_sources_file(
 }
 
 /// Downloads a repository's signing key to its `signed_by` path on the host.
-pub fn install_key(host: Option<&str>, repository: &AptRepository) -> Result<(), Box<dyn Error>> {
+pub fn install_key(
+    host: Option<sh::SshTarget<'_>>,
+    repository: &AptRepository,
+) -> Result<(), Box<dyn Error>> {
     let path = &repository.signed_by;
     let url = repository
         .key_url
@@ -211,7 +216,9 @@ pub fn install_key(host: Option<&str>, repository: &AptRepository) -> Result<(),
 }
 
 /// Fully installed APT packages and their versions.
-pub fn installed_packages(host: Option<&str>) -> Result<BTreeMap<String, String>, Box<dyn Error>> {
+pub fn installed_packages(
+    host: Option<sh::SshTarget<'_>>,
+) -> Result<BTreeMap<String, String>, Box<dyn Error>> {
     let out = sh::output(host, CMD_LIST_INSTALLED_PACKAGES)?;
     // "ii" means installed. Skip removed packages with leftover config files.
     Ok(out

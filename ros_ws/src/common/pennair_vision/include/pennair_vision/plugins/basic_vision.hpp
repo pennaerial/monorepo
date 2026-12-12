@@ -12,6 +12,8 @@ namespace pennair_vision
 class BasicVision : public LazyCameraPublisher<std_msgs::msg::Int32>
 {
 public:
+  BasicVision() : LazyCameraPublisher("basic_vision") {}
+
   /// See LazyCameraPublisher
   ProcessResult<std_msgs::msg::Int32> process(const CameraImage& image, const CameraInfo& info, bool generate_debug)
       override;

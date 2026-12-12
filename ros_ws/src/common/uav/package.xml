@@ -17,6 +17,9 @@
   <depend>vehicle_common</depend>
   <depend>std_msgs</depend>
   <depend>std_srvs</depend>
+  <exec_depend>pennair_vision</exec_depend>
+  <exec_depend>rosbag2_transport</exec_depend>
+  <exec_depend>rosbag2_storage_mcap</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>python3-pytest</test_depend>
