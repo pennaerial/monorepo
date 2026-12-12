@@ -19,6 +19,8 @@ from vehicle_common.launch_utils import (
     get_logger,
     include_launch,
     is_truthy,
+    mission_trace,
+    trace_argument,
 )
 from vehicle_common.mission_loader import RuntimeMission, get_mission_path
 from vehicle_common.utils import get_available_missions
@@ -43,6 +45,7 @@ class Args(StrEnum):
     STANDALONE = "standalone"
     HEADLESS = "headless"
     DEBUG = "debug"
+    TRACE = "trace"
 
 
 def px4_sitl_action(
@@ -130,7 +133,7 @@ def launch_setup(context) -> list[Action]:
     logger.debug(f"Vehicle Camera Map:  {vehicle_camera_map}")
 
     ## create actions
-    actions = []
+    actions = mission_trace(config[Args.TRACE])
 
     mode_manager = Node(
         executable="uav_mission",
@@ -306,6 +309,7 @@ def generate_launch_description():
                 description="If true, sets the launch logger's log level to DEBUG.",
                 choices=["true", "false", "t", "f", "0", "1"],
             ),
+            trace_argument(Args.TRACE),
             OpaqueFunction(function=launch_setup),
         ]
     )
