@@ -156,7 +156,6 @@ def launch_setup(context) -> list[Action]:
         middleware,
     ]
 
-    
     vision_config = config[Args.VISION_CONFIG]
     vision_record_topics: list[str] = []
     if vision_config:
