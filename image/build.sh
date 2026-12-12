@@ -57,7 +57,11 @@ apt-get clean
 locale-gen en_US.UTF-8
 EOF
 
-cp -a "$HERE/rootfs/." "$root/"
+# Local sync targets the image's / and verifies the installed files.
+mkdir -p "$root/tmp/image"
+cp -a "$HERE/rootfs" "$root/tmp/image/"
+chroot "$root" /usr/local/bin/pennair --manifest /tmp/monorepo.toml rootfs sync
+test -x "$root/usr/local/bin/pennair-mesh"
 
 # cloud-init copies /etc/skel into penn's home on first boot.
 cat >>"$root/etc/skel/.bashrc" <<'EOF'
@@ -74,29 +78,6 @@ source /opt/ros/jazzy/setup.bash
 if [ -f "$PENNAIR_ROS_WS_PATH/install/setup.bash" ]; then
 	source "$PENNAIR_ROS_WS_PATH/install/setup.bash"
 fi
-EOF
-
-# TODO: keep the config.txt and cmdlin.txt file committed
-# Free the serial ports for PX4, and turn on the camera.
-# GPIO14/15 carry DDS (/dev/ttyAMA0) and GPIO12/13 carry MAVLink. The same pins are
-# different UARTs on a Pi 4 and a Pi 5: UART5 (/dev/ttyAMA5) or UART4 (/dev/ttyAMA4).
-sed -i 's/console=serial0,115200 //' "$root/boot/firmware/cmdline.txt"
-cat >>"$root/boot/firmware/config.txt" <<'EOF'
-
-# pennair
-camera_auto_detect=0
-dtoverlay=imx219
-
-[pi4]
-enable_uart=1
-dtoverlay=disable-bt
-dtoverlay=uart5
-
-[pi5]
-dtoverlay=uart0-pi5
-dtoverlay=uart4-pi5
-
-[all]
 EOF
 
 rm -rf "$root/usr/sbin/policy-rc.d" "$root/run/systemd" "$root/root/.cache" \
