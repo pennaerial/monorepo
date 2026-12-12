@@ -3,5 +3,5 @@ camera:
   width: 1280
 
 record_topics:
-  - camera/image_raw
+  - camera/image_raw/compressed
   - camera/camera_info
