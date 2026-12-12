@@ -11,12 +11,6 @@ uav_mission:
     description: "Start the mission automatically once the vehicle reports ready"
     read_only: true
 
-  servo_only:
-    type: bool
-    default_value: false
-    description: "Run modes without arming, takeoff, or offboard control"
-    read_only: true
-
   vehicle_name:
     type: string
     default_value: "uav_0"
