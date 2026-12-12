@@ -1,0 +1,273 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<sdf version="1.9">
+  <world name="payload_apriltags">
+    <!-- Same step as sae.sdf: payload_pwm's force-driven wheels were tuned at 1 ms (#631). -->
+    <physics type="ode">
+      <max_step_size>0.001</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+      <real_time_update_rate>1000</real_time_update_rate>
+    </physics>
+    <gravity>0 0 -9.8</gravity>
+    <magnetic_field>6e-06 2.3e-05 -4.2e-05</magnetic_field>
+    <atmosphere type="adiabatic"/>
+    <scene>
+      <grid>false</grid>
+      <!-- Brighter than default.sdf: the sun barely lights upright tags facing +/-X or +Y. -->
+      <ambient>0.6 0.6 0.6 1</ambient>
+      <background>0.7 0.7 0.7 1</background>
+      <shadows>true</shadows>
+    </scene>
+    <model name="ground_plane">
+      <static>true</static>
+      <link name="link">
+        <collision name="collision">
+          <geometry>
+            <plane>
+              <normal>0 0 1</normal>
+              <size>1 1</size>
+            </plane>
+          </geometry>
+          <surface>
+            <friction>
+              <ode/>
+            </friction>
+            <bounce/>
+            <contact/>
+          </surface>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <plane>
+              <normal>0 0 1</normal>
+              <size>500 500</size>
+            </plane>
+          </geometry>
+          <material>
+            <ambient>0.8 0.8 0.8 1</ambient>
+            <diffuse>0.8 0.8 0.8 1</diffuse>
+            <specular>0.8 0.8 0.8 1</specular>
+          </material>
+        </visual>
+        <pose>0 0 0 0 -0 0</pose>
+        <inertial>
+          <pose>0 0 0 0 -0 0</pose>
+          <mass>1</mass>
+          <inertia>
+            <ixx>1</ixx>
+            <ixy>0</ixy>
+            <ixz>0</ixz>
+            <iyy>1</iyy>
+            <iyz>0</iyz>
+            <izz>1</izz>
+          </inertia>
+        </inertial>
+        <enable_wind>false</enable_wind>
+      </link>
+      <pose>0 0 0 0 -0 0</pose>
+      <self_collide>false</self_collide>
+    </model>
+    <!--
+      Ring of upright tag36h11 AprilTags for the payload camera to localize against.
+      Positions must match ros_ws/src/sae/payload/config/apriltag_map.yaml.
+      Radius 1.5 m around the origin, centres 0.125 m up, all facing the centre.
+      Each plane is 10 cells wide: a 0.165 m tag (8 cells) plus a 1-cell white quiet zone.
+      Pose roll -pi/2 stands the plane up and yaw = facing direction - pi/2. Gazebo draws a plane's
+      texture rotated 180 degrees from the plain roll pi/2 guess (measured in sim: tags came out
+      upside down), and this orientation is what renders each tag upright like a mounted tag.
+    -->
+    <model name="apriltag_10">
+      <static>true</static>
+      <pose>1.5 0 0.125 -1.5708 0 1.5708</pose>
+      <link name="link">
+        <visual name="visual">
+          <geometry>
+            <plane><normal>0 0 1</normal><size>0.20625 0.20625</size></plane>
+          </geometry>
+          <material>
+            <ambient>1 1 1 1</ambient>
+            <diffuse>1 1 1 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+            <pbr><metal>
+              <albedo_map>model://AprilTag36h11/tag36h11_00010.png</albedo_map>
+              <metalness>0</metalness>
+              <roughness>0.9</roughness>
+            </metal></pbr>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="apriltag_11">
+      <static>true</static>
+      <pose>1.0607 1.0607 0.125 -1.5708 0 -3.927</pose>
+      <link name="link">
+        <visual name="visual">
+          <geometry>
+            <plane><normal>0 0 1</normal><size>0.20625 0.20625</size></plane>
+          </geometry>
+          <material>
+            <ambient>1 1 1 1</ambient>
+            <diffuse>1 1 1 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+            <pbr><metal>
+              <albedo_map>model://AprilTag36h11/tag36h11_00011.png</albedo_map>
+              <metalness>0</metalness>
+              <roughness>0.9</roughness>
+            </metal></pbr>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="apriltag_12">
+      <static>true</static>
+      <pose>0 1.5 0.125 -1.5708 0 -3.1416</pose>
+      <link name="link">
+        <visual name="visual">
+          <geometry>
+            <plane><normal>0 0 1</normal><size>0.20625 0.20625</size></plane>
+          </geometry>
+          <material>
+            <ambient>1 1 1 1</ambient>
+            <diffuse>1 1 1 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+            <pbr><metal>
+              <albedo_map>model://AprilTag36h11/tag36h11_00012.png</albedo_map>
+              <metalness>0</metalness>
+              <roughness>0.9</roughness>
+            </metal></pbr>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="apriltag_13">
+      <static>true</static>
+      <pose>-1.0607 1.0607 0.125 -1.5708 0 -2.3562</pose>
+      <link name="link">
+        <visual name="visual">
+          <geometry>
+            <plane><normal>0 0 1</normal><size>0.20625 0.20625</size></plane>
+          </geometry>
+          <material>
+            <ambient>1 1 1 1</ambient>
+            <diffuse>1 1 1 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+            <pbr><metal>
+              <albedo_map>model://AprilTag36h11/tag36h11_00013.png</albedo_map>
+              <metalness>0</metalness>
+              <roughness>0.9</roughness>
+            </metal></pbr>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="apriltag_14">
+      <static>true</static>
+      <pose>-1.5 0 0.125 -1.5708 0 -1.5708</pose>
+      <link name="link">
+        <visual name="visual">
+          <geometry>
+            <plane><normal>0 0 1</normal><size>0.20625 0.20625</size></plane>
+          </geometry>
+          <material>
+            <ambient>1 1 1 1</ambient>
+            <diffuse>1 1 1 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+            <pbr><metal>
+              <albedo_map>model://AprilTag36h11/tag36h11_00014.png</albedo_map>
+              <metalness>0</metalness>
+              <roughness>0.9</roughness>
+            </metal></pbr>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="apriltag_15">
+      <static>true</static>
+      <pose>-1.0607 -1.0607 0.125 -1.5708 0 -0.7854</pose>
+      <link name="link">
+        <visual name="visual">
+          <geometry>
+            <plane><normal>0 0 1</normal><size>0.20625 0.20625</size></plane>
+          </geometry>
+          <material>
+            <ambient>1 1 1 1</ambient>
+            <diffuse>1 1 1 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+            <pbr><metal>
+              <albedo_map>model://AprilTag36h11/tag36h11_00015.png</albedo_map>
+              <metalness>0</metalness>
+              <roughness>0.9</roughness>
+            </metal></pbr>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="apriltag_16">
+      <static>true</static>
+      <pose>0 -1.5 0.125 -1.5708 0 0</pose>
+      <link name="link">
+        <visual name="visual">
+          <geometry>
+            <plane><normal>0 0 1</normal><size>0.20625 0.20625</size></plane>
+          </geometry>
+          <material>
+            <ambient>1 1 1 1</ambient>
+            <diffuse>1 1 1 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+            <pbr><metal>
+              <albedo_map>model://AprilTag36h11/tag36h11_00016.png</albedo_map>
+              <metalness>0</metalness>
+              <roughness>0.9</roughness>
+            </metal></pbr>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="apriltag_17">
+      <static>true</static>
+      <pose>1.0607 -1.0607 0.125 -1.5708 0 0.7854</pose>
+      <link name="link">
+        <visual name="visual">
+          <geometry>
+            <plane><normal>0 0 1</normal><size>0.20625 0.20625</size></plane>
+          </geometry>
+          <material>
+            <ambient>1 1 1 1</ambient>
+            <diffuse>1 1 1 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+            <pbr><metal>
+              <albedo_map>model://AprilTag36h11/tag36h11_00017.png</albedo_map>
+              <metalness>0</metalness>
+              <roughness>0.9</roughness>
+            </metal></pbr>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <light name="sunUTC" type="directional">
+      <pose>0 0 500 0 -0 0</pose>
+      <cast_shadows>true</cast_shadows>
+      <intensity>1</intensity>
+      <direction>0.001 0.625 -0.78</direction>
+      <diffuse>0.904 0.904 0.904 1</diffuse>
+      <specular>0.271 0.271 0.271 1</specular>
+      <attenuation>
+        <range>2000</range>
+        <linear>0</linear>
+        <constant>1</constant>
+        <quadratic>0</quadratic>
+      </attenuation>
+      <spot>
+        <inner_angle>0</inner_angle>
+        <outer_angle>0</outer_angle>
+        <falloff>0</falloff>
+      </spot>
+    </light>
+    <spherical_coordinates>
+      <surface_model>EARTH_WGS84</surface_model>
+      <world_frame_orientation>ENU</world_frame_orientation>
+      <latitude_deg>47.397971057728974</latitude_deg>
+      <longitude_deg> 8.546163739800146</longitude_deg>
+      <elevation>0</elevation>
+    </spherical_coordinates>
+  </world>
+</sdf>
