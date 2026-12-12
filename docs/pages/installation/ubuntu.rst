@@ -148,6 +148,12 @@ From monorepo root:
     Unlike traditional uv/pip usage that uses a virtual environment, ROS setups use system wide packages
     which doesn't work too well with venvs.
 
+NumPy must stay on the 1.x ABI used by Ubuntu 24.04's OpenCV and Matplotlib
+packages. ``pyproject.toml`` constrains NumPy accordingly. If imports fail with
+``numpy.core.multiarray failed to import`` or ``_ARRAY_API not found``, rerun the
+installation command above to downgrade an incompatible NumPy 2 installation,
+then restart any running Python processes.
+
 APT Packages
 '''''''''''''
 
