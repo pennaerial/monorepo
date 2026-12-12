@@ -11,6 +11,7 @@ mod push;
 mod python;
 mod sh;
 use cli::PennairCli;
+mod rootfs;
 
 fn main() -> ExitCode {
     let cli = PennairCli::parse();
