@@ -61,10 +61,17 @@ dtoverlay=dwc2,dr_mode=host
 
 # pennair
 enable_uart=1
-dtoverlay=disable-bt
 camera_auto_detect=0
 dtoverlay=imx219,cam0
-
-# enable uart5 for uart connection to fc for mavproxy
-dtoverlay=uart5
 gpu_mem=128
+
+# GPIO12/13 use UART5 on Pi 4 and UART4 on Pi 5.
+[pi4]
+dtoverlay=disable-bt
+dtoverlay=uart5
+
+[pi5]
+dtoverlay=uart0-pi5
+dtoverlay=uart4-pi5
+
+[all]
