@@ -7,6 +7,7 @@ dependencies = [ # these should be packages that AREN'T already installed system
     "junitparser",
     "MAVProxy==1.8.74",
     "cvxpy>=1.6,<1.7",  # iarc_flight MPC controller; 1.6 works with Ubuntu 24.04's numpy 1.26
+    "daqp>=0.12,<0.13",  # iarc_flight quick_mpc QP solver (needs Model.update)
     "drake==1.58.0",  # iarc_flight SNOPT solver
     "threadpoolctl",  # iarc_flight for BLAS (~3x faster this way)
 ]

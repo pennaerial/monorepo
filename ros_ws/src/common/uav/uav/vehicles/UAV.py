@@ -672,9 +672,17 @@ class UAV(Vehicle):
             qos_profile,
         )
 
+        # Depth 1 so a busy executor reads the newest position, not a backlog of old ones
+        # (a 10 deep queue at 50 Hz left the controllers' state up to 200 ms stale)
+        local_position_qos = QoSProfile(
+            reliability=QoSReliabilityPolicy.BEST_EFFORT,
+            durability=QoSDurabilityPolicy.VOLATILE,
+            history=QoSHistoryPolicy.KEEP_LAST,
+            depth=1,
+        )
         self.vehicle_local_position_subscriber = self.node.create_subscription(
             VehicleLocalPosition,
             self.px4_transport_path("out/vehicle_local_position_v1"),
             self._vehicle_local_position_callback,
-            qos_profile,
+            local_position_qos,
         )

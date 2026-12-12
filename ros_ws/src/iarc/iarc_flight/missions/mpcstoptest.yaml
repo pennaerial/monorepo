@@ -1,0 +1,32 @@
+modes:
+  start:
+    mode: uav.VerticalTakeoffMode
+    params:
+      takeoff_height: 3.0
+    transitions:
+      complete: run
+
+  run:
+    mode: iarc_flight.TrackMode
+    params:
+      trajectory:
+        type: min_snap
+        time_optimal: true
+        v_max: {run: 1.0}  # m/s
+        a_max: {run: 2.0}  # m/s^2
+        keyframes:  # from where takeoff ends
+          - {x: 10, y: 0, z: -3, yaw: 0.0, mode: run}
+      controller:
+        type: quick_mpc
+      stop_on: [service, rtk_loss]
+    transitions:
+      complete: land
+      stop: stop
+
+  stop:
+    mode: iarc_flight.StopMode
+    transitions:
+      complete: land
+
+  land:
+    mode: uav.LandingMode

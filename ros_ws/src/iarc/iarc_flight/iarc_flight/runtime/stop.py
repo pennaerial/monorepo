@@ -13,13 +13,19 @@ from iarc_flight.trajectories.hold import Hold
 
 
 class StopMPCConfig(MPCConfig):
-    """MPCConfig with defaults for stopping: track zero velocity and hold only the altitude, so each
-    0.5 s plan brakes as hard as the limits allow."""
+    """MPCConfig with defaults for stopping: track zero velocity and hold the altitude, so each
+    0.5 s plan brakes as hard as the limits allow. Once braked, it also holds x, y at the point
+    where it slowed down, so a constant push (wind, drag) can't keep it drifting."""
 
     horizon: int = 5  # steps of 0.1 s; longer stops carry through over several plans
     max_speed: float = 20.0  # m/s per axis, above any entry speed or the first step is infeasible
-    position_weights: tuple[float, float, float] | None = (0.0, 0.0, 5.0)
+    # x, y only act once the hold point is set: before that the target follows the drone
+    position_weights: tuple[float, float, float] | None = (2.0, 2.0, 5.0)
     accel_weight: float = 0.05
+    hold_speed: float = 0.3  # m/s, the x, y hold point is set once horizontal speed is below this
+    # s past the time a full-limit brake from the entry speed takes, after which the hold point is
+    # set anyway (a push can keep the speed above hold_speed)
+    hold_after: float = 0.5
 
 
 class StopPlanner:
@@ -43,6 +49,9 @@ class StopPlanner:
         self.controller = config.build()  # at mission load, so the slow first solve isn't in flight
         self.latest: TrajectoryPoint | None = None
         self.hold: tuple[float, float] | None = None  # (z, yaw) once engaged
+        self.hold_xy: np.ndarray | None = None  # x, y hold point, set once braked
+        self.braking = 0.0  # s since engaged
+        self.hold_by = 0.0  # s after engaging when the hold point is set at the latest
 
     @property
     def engaged(self) -> bool:
@@ -54,7 +63,14 @@ class StopPlanner:
 
     def step(self, state: np.ndarray) -> TrajectoryPoint:
         z, yaw = self.hold if self.hold is not None else (state[2], self.yaw())
-        self.latest = self.controller.step(state, Hold(np.array([state[0], state[1], z]), yaw), 0.0)
+        if self.engaged:
+            if self.hold_xy is None and (
+                np.linalg.norm(state[3:5]) < self.config.hold_speed or self.braking >= self.hold_by
+            ):
+                self.hold_xy = state[:2].copy()
+            self.braking += self.config.dt  # one step per 0.1 s update
+        xy = state[:2] if self.hold_xy is None else self.hold_xy
+        self.latest = self.controller.step(state, Hold(np.array([xy[0], xy[1], z]), yaw), 0.0)
         return self.latest
 
     def publish(self, sp: TrajectoryPoint) -> None:
@@ -69,10 +85,13 @@ class StopPlanner:
         if self.latest is None:
             self.step(state)
         self.hold = (float(pos.z), self.yaw())
+        a_max = 9.81 * np.tan(np.deg2rad(self.config.max_tilt_deg))  # per axis, as in the MPC
+        self.hold_by = np.max(np.abs(state[3:5])) / a_max + self.config.hold_after
         self.publish(self.latest)
 
     def reset(self) -> None:
-        self.latest, self.hold = None, None
+        self.latest, self.hold, self.hold_xy = None, None, None
+        self.braking, self.hold_by = 0.0, 0.0
 
 
 class StopTrigger:
