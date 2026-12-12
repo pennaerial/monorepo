@@ -1,4 +1,4 @@
-use server::AgentServer;
+use agent::server::AgentServer;
 use std::env;
 use std::{
     error::Error,
@@ -12,10 +12,6 @@ use tracing_subscriber::{
     fmt::{FmtContext, FormatEvent, FormatFields, format::Writer},
     registry::LookupSpan,
 };
-
-mod heartbeat;
-mod server;
-mod timer;
 
 struct AgentLogFormat;
 
@@ -69,6 +65,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .parse()?;
 
     let mut agent = AgentServer::start(namespace_id, "0.0.0.0", port).await?;
+    if let Some(config) = agent::server::ArchiveDeploymentConfig::from_env()? {
+        agent.enable_archive_deployment(config)?;
+    }
     let shutdown = tokio::select! {
         _ = agent.spin() => Ok(()),
         result = tokio::signal::ctrl_c() => result,

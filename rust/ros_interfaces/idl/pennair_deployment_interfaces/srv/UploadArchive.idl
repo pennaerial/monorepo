@@ -1,0 +1,24 @@
+module pennair_deployment_interfaces {
+  module srv {
+    module UploadArchive_Request_Constants {
+      const string SERVICE_NAME = "/pennair/deployment/upload_archive";
+      const string HMAC_CONTEXT = "pennair:upload-archive:v1";
+      const uint64 MAX_ARCHIVE_SIZE = 268435456;
+      const uint32 MAX_CHUNK_SIZE = 262144;
+      const uint32 MIN_TOKEN_SIZE = 32;
+    };
+    struct UploadArchive_Request {
+      string<128> filename;
+      uint64 archive_size_bytes;
+      // Byte position of this chunk in the complete archive.
+      uint64 chunk_offset;
+      sequence<uint8, 262144> chunk_bytes;
+      // HMAC-SHA-256 tag computed using the deployment token and upload ID.
+      uint8 authentication_tag[32];
+    };
+    struct UploadArchive_Response {
+      // Total bytes the Pi has written for this upload.
+      uint64 bytes_received;
+    };
+  };
+};

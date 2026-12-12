@@ -5,12 +5,11 @@ use futures_util::{
     stream::{SplitSink, SplitStream},
     SinkExt, StreamExt,
 };
-use std::fmt;
-
 use serde_json::json;
-use tokio::{net::TcpStream, sync::broadcast};
+use std::fmt;
+use tokio::{net::TcpStream, sync::broadcast, task::JoinHandle};
 use tokio_tungstenite::{
-    connect_async,
+    connect_async, tungstenite,
     tungstenite::{client::IntoClientRequest, http::HeaderValue, Message},
     MaybeTlsStream, WebSocketStream,
 };
@@ -29,7 +28,7 @@ pub enum FoxgloveClientError {
     NotConnected,
     JsonError(serde_json::Error),
     BinError(ParseError),
-    WsError(tokio_tungstenite::tungstenite::Error),
+    WsError(tungstenite::Error),
 }
 
 // These 'impl From's let '?' automatically convert errors to the FoxgloveClientError enum
@@ -39,8 +38,8 @@ impl From<serde_json::Error> for FoxgloveClientError {
     }
 }
 
-impl From<tokio_tungstenite::tungstenite::Error> for FoxgloveClientError {
-    fn from(error: tokio_tungstenite::tungstenite::Error) -> Self {
+impl From<tungstenite::Error> for FoxgloveClientError {
+    fn from(error: tungstenite::Error) -> Self {
         FoxgloveClientError::WsError(error)
     }
 }
@@ -67,6 +66,7 @@ impl fmt::Display for FoxgloveClientError {
 pub struct FoxgloveClient {
     connected: bool,
     socket_writer: Option<SocketWriter>,
+    reader_task: Option<JoinHandle<()>>,
     broadcaster: ServerMessageBroadcaster,
     next_subscription_id: SubscriptionId,
     next_call_id: CallId,
@@ -84,6 +84,7 @@ impl FoxgloveClient {
         FoxgloveClient {
             connected: false,
             socket_writer: None,
+            reader_task: None,
             broadcaster,
             next_subscription_id: 0,
             next_call_id: 0,
@@ -92,32 +93,30 @@ impl FoxgloveClient {
 
     pub async fn connect(&mut self, url: &str) -> Result<(), FoxgloveClientError> {
         let mut request = url.into_client_request()?;
-
         request.headers_mut().insert(
             "Sec-WebSocket-Protocol",
             HeaderValue::from_static(FOXGLOVE_SUBPROTOCOL),
         );
-
         let (socket, response) = connect_async(request).await?;
         let protocol = response
             .headers()
             .get("Sec-WebSocket-Protocol")
             .and_then(|value| value.to_str().ok())
             .unwrap_or("None");
-
         println!("Connection Success with subprotocol: {}", protocol);
         let (socket_writer, socket_reader) = socket.split();
         self.socket_writer = Some(socket_writer);
 
         // start the message handling loop
         let broadcaster_clone = self.broadcaster.clone();
-        tokio::spawn(async move {
-            if let Err(err) =
-                FoxgloveClient::on_message_loop(broadcaster_clone, socket_reader).await
-            {
+        if let Some(task) = self.reader_task.take() {
+            task.abort();
+        }
+        self.reader_task = Some(tokio::spawn(async move {
+            if let Err(err) = Self::on_message_loop(broadcaster_clone, socket_reader).await {
                 println!("Error occurred during on_message_loop: {err}");
             }
-        });
+        }));
         self.connected = true;
         Ok(())
     }
@@ -128,41 +127,22 @@ impl FoxgloveClient {
         mut socket_reader: SocketReader,
     ) -> Result<(), FoxgloveClientError> {
         while let Some(msg) = socket_reader.next().await {
-            let msg = msg?; // errors out of loop if socket message fails
-            match msg {
+            let msg = msg?;
+            let parsed = match msg {
                 Message::Text(text) => {
-                    let server_message: ServerMessage =
-                        match serde_json::from_str::<ServerMessage>(&text) {
-                            Ok(message) => message,
-                            Err(error) => {
-                                eprintln!("Failed to parse text server message: {error}");
-                                continue;
-                            }
-                        };
-
-                    if let Err(error) = broadcaster.send(server_message) {
-                        eprintln!("No active listeners for message: {:?}", error.0);
-                    }
+                    serde_json::from_str::<ServerMessage>(&text).map_err(FoxgloveClientError::from)
                 }
                 Message::Binary(bytes) => {
-                    let parse_result = parse_binary_message(&bytes);
-                    if parse_result.is_err() {
-                        println!("Failed to parse message: {:?}", bytes);
-                        continue;
-                    }
-                    let server_message = parse_result.unwrap();
-                    // cloning a Bytes object is cheap here bc of reference counting
-                    let res = broadcaster.send(server_message.clone());
-                    if res.is_err() {
-                        println!(
-                            "Warning: no active listeners to message {:?}",
-                            server_message
-                        );
-                    }
+                    parse_binary_message(&bytes).map_err(FoxgloveClientError::from)
                 }
-                _ => (),
+                _ => continue,
+            };
+            match parsed {
+                Ok(message) => {
+                    let _ = broadcaster.send(message);
+                }
+                Err(error) => dioxus::logger::tracing::debug!("Ignoring Foxglove message: {error}"),
             }
-            // TODO: use broadcaster for the correct ops/events
         }
         Ok(())
     }
@@ -185,13 +165,8 @@ impl FoxgloveClient {
                 }
             ]
         });
-        let msg_str: String = serde_json::to_string(&subscriptions)?; // return JsonError error if fails
-        let msg = Message::Text(msg_str.into());
-        self.socket_writer
-            .as_mut()
-            .expect("Must be connected() before subscribe()")
-            .send(msg)
-            .await?; // return WsError if fails
+        self.send(Message::Text(serde_json::to_string(&subscriptions)?.into()))
+            .await?;
         Ok(id)
     }
 
@@ -208,12 +183,17 @@ impl FoxgloveClient {
         let call_id = self.next_call_id;
         self.next_call_id = self.next_call_id.wrapping_add(1);
         let frame = encode_service_call_request(service_id, call_id, encoding, payload);
+        self.send(Message::Binary(frame.into())).await?;
+        Ok(call_id)
+    }
+
+    async fn send(&mut self, message: Message) -> Result<(), FoxgloveClientError> {
         self.socket_writer
             .as_mut()
-            .expect("Must be connected() before call_service()")
-            .send(Message::Binary(frame.into()))
-            .await?; // return WsError if fails
-        Ok(call_id)
+            .ok_or(FoxgloveClientError::NotConnected)?
+            .send(message)
+            .await
+            .map_err(FoxgloveClientError::from)
     }
 
     pub fn get_receiver(&mut self) -> ServerMessageReceiver {
@@ -222,5 +202,13 @@ impl FoxgloveClient {
 
     pub fn is_connected(&self) -> bool {
         self.connected
+    }
+}
+
+impl Drop for FoxgloveClient {
+    fn drop(&mut self) {
+        if let Some(task) = self.reader_task.take() {
+            task.abort();
+        }
     }
 }

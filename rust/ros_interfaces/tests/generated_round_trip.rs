@@ -108,37 +108,67 @@ round_trip!(
     [x, y, z, w]
 );
 round_trip!(
-    test_0007_rcl_interfaces_msg_log,
+    test_0007_pennair_deployment_interfaces_srv_getuploadid_request,
+    ros_interfaces::pennair_deployment_interfaces::srv::GetUploadId_Request,
+    "pennair_deployment_interfaces/srv/GetUploadId_Request",
+    [structure_needs_at_least_one_member]
+);
+round_trip!(
+    test_0008_pennair_deployment_interfaces_srv_getuploadid_response,
+    ros_interfaces::pennair_deployment_interfaces::srv::GetUploadId_Response,
+    "pennair_deployment_interfaces/srv/GetUploadId_Response",
+    [upload_id]
+);
+round_trip!(
+    test_0009_pennair_deployment_interfaces_srv_uploadarchive_request,
+    ros_interfaces::pennair_deployment_interfaces::srv::UploadArchive_Request,
+    "pennair_deployment_interfaces/srv/UploadArchive_Request",
+    [
+        filename,
+        archive_size_bytes,
+        chunk_offset,
+        chunk_bytes,
+        authentication_tag
+    ]
+);
+round_trip!(
+    test_0010_pennair_deployment_interfaces_srv_uploadarchive_response,
+    ros_interfaces::pennair_deployment_interfaces::srv::UploadArchive_Response,
+    "pennair_deployment_interfaces/srv/UploadArchive_Response",
+    [bytes_received]
+);
+round_trip!(
+    test_0011_rcl_interfaces_msg_log,
     ros_interfaces::rcl_interfaces::msg::Log,
     "rcl_interfaces/msg/Log",
     [stamp, level, name, msg, file, function, line]
 );
 round_trip!(
-    test_0008_std_msgs_msg_float64,
+    test_0012_std_msgs_msg_float64,
     ros_interfaces::std_msgs::msg::Float64,
     "std_msgs/msg/Float64",
     [data]
 );
 round_trip!(
-    test_0009_std_msgs_msg_int32,
+    test_0013_std_msgs_msg_int32,
     ros_interfaces::std_msgs::msg::Int32,
     "std_msgs/msg/Int32",
     [data]
 );
 round_trip!(
-    test_0010_std_msgs_msg_string,
+    test_0014_std_msgs_msg_string,
     ros_interfaces::std_msgs::msg::String,
     "std_msgs/msg/String",
     [data]
 );
 round_trip!(
-    test_0011_std_srvs_srv_trigger_request,
+    test_0015_std_srvs_srv_trigger_request,
     ros_interfaces::std_srvs::srv::Trigger_Request,
     "std_srvs/srv/Trigger_Request",
     [structure_needs_at_least_one_member]
 );
 round_trip!(
-    test_0012_std_srvs_srv_trigger_response,
+    test_0016_std_srvs_srv_trigger_response,
     ros_interfaces::std_srvs::srv::Trigger_Response,
     "std_srvs/srv/Trigger_Response",
     [success, message]

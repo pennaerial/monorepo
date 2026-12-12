@@ -39,6 +39,7 @@ Deploy a build artifact into the local deploy root.
 Options:
   --list, -l     List available builds
   --status, -s   Show deploy-root release state
+  --archive PATH Install a local .tar.gz bundle and select it as current
   --help, -h     Show this help
 
 Examples:
@@ -96,6 +97,49 @@ get_release_json_by_sha() {
     release_name="$(deploy_release_name_for_sha "${1:-}")"
     deploy_fetch_release_by_tag "$repo" "$release_name"
 }
+
+# Stage the archive before changing the release that autonomy will load.
+install_local_archive() (
+    local archive="$1" name stage_dir release_dir
+    local DEPLOY_ROOT="${DEPLOY_ROOT:-$(deploy_root_default)}"
+    deploy_require_cmds python3 gzip flock
+    mkdir -p -- "$DEPLOY_ROOT"
+    DEPLOY_ROOT="$(cd "$DEPLOY_ROOT" && pwd -P)"
+    deploy_init_paths
+    deploy_prepare_root
+    exec 9>"$DEPLOY_ROOT/.install.lock"
+    flock 9
+    stage_dir="$(mktemp -d "$RELEASES_DIR/.staging.XXXXXX")"
+    trap 'rm -rf -- "$stage_dir"' EXIT
+
+    deploy_info "Validating and extracting $archive"
+    gzip -t < "$archive"
+    python3 - "$archive" "$stage_dir" <<'PY'
+import sys
+import tarfile
+from pathlib import Path
+
+archive, destination = sys.argv[1:]
+try:
+    with tarfile.open(archive, "r:gz") as bundle:
+        bundle.extractall(destination, filter="data")
+except (OSError, tarfile.TarError) as error:
+    sys.exit(f"Invalid deployment archive: {error}")
+
+if not (Path(destination) / "install" / "setup.bash").is_file():
+    sys.exit("Deployment archive is missing install/setup.bash")
+PY
+
+    name="${archive##*/}"
+    name="${name%.tar.gz}"
+    release_dir="$(deploy_release_dir_for_name "local-${name//[^a-zA-Z0-9._-]/-}")"
+    if [[ -e "$release_dir" || -L "$release_dir" ]]; then
+        release_dir="$release_dir.${stage_dir##*.}"
+    fi
+    mv -- "$stage_dir" "$release_dir"
+    deploy_update_release_links "$release_dir"
+    deploy_info "Selected release $release_dir"
+)
 
 install_release_from_json() {
     local release_json="$1"
@@ -167,6 +211,15 @@ main() {
         --list|-l)
             check_deps
             list_builds
+            ;;
+        --archive)
+            if [[ $# -ne 2 || "$2" != *.tar.gz ]]; then
+                deploy_error "Usage: $0 --archive PATH.tar.gz"
+            fi
+            if [[ ! -f "$2" || ! -r "$2" ]]; then
+                deploy_error "Archive is not a readable file: $2"
+            fi
+            install_local_archive "$2"
             ;;
         "")
             check_deps

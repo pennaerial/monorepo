@@ -5,13 +5,13 @@ use crate::ros::{
     foxglove_client::FoxgloveClientError, node_command::NodeCommand, FoxgloveClient,
     SubscriptionHandle, SubscriptionId, SubscriptionSinkBase,
 };
+use bytes::Bytes;
 use dioxus::logger::tracing::{debug, error, info, warn};
 use ros_interfaces::{RosMessage, RosService};
 use std::collections::HashMap;
 use std::fmt;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-use tungstenite::Bytes;
 
 pub type NodeCommandReceiver = mpsc::Receiver<NodeCommand>;
 pub type NodeCommandSender = mpsc::Sender<NodeCommand>;
@@ -398,7 +398,7 @@ pub struct NodeHandle {
 }
 
 impl NodeHandle {
-    /// Creates a subscription whose callback runs on a Tokio task.
+    /// Creates a subscription whose callback runs on a background task.
     /// Keep the returned handle alive to continue receiving messages.
     pub async fn create_subscription<T>(
         &self,

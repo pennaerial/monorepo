@@ -1,8 +1,10 @@
 use foxglove::{
     ChannelBuilder, Context, FoxgloveError, RawChannel, Schema, WebSocketServerHandle,
-    websocket::service::{Request, Service, ServiceSchema},
+    websocket::service::{ClientId, Service, ServiceSchema},
 };
 
+pub use crate::deployment::ArchiveDeploymentConfig;
+use crate::deployment::ArchiveUploads;
 use crate::heartbeat::AgentHeartbeat;
 use crate::timer::Timer;
 use cdr;
@@ -49,6 +51,7 @@ pub struct AgentServer {
     state_timer: Timer,
     discovery_heartbeat_timer: Timer,
     heartbeat_socket: UdpSocket,
+    archive_uploads: ArchiveUploads,
 }
 
 impl AgentServer {
@@ -67,6 +70,7 @@ impl AgentServer {
             .supported_encodings(["cdr"])
             .start()
             .await?;
+        let port = server.port();
         tracing::info!("Pi agent listening on {host}:{port}");
         tracing::info!("Namespace ID: {namespace_id}");
         let system = sysinfo::System::new()?;
@@ -93,6 +97,7 @@ impl AgentServer {
             state_timer,
             discovery_heartbeat_timer,
             heartbeat_socket,
+            archive_uploads: ArchiveUploads::default(),
         })
     }
 
@@ -102,19 +107,22 @@ impl AgentServer {
         service_name: &str,
         callback: impl Fn(S::Request) -> S::Response + Send + Sync + 'static,
     ) -> Result<(), FoxgloveError> {
-        // derive schema name from associated TYPE_NAME
-        let schema = ServiceSchema::new(S::TYPE_NAME);
-        let service = Service::builder(service_name, schema).handler_fn(
-            // Under the hook, Ok() sends a ServiceCallResponse
-            // Err() sends a ServiceCallFailure
-            move |request: Request| -> Result<Vec<u8>, Box<dyn Error + Send + Sync>> {
-                let request = S::Request::deserialize(request.payload())?;
-                let response = callback(request);
-                Ok(response.serialize()?)
-            },
-        );
-        server.add_services([service])?;
-        Ok(())
+        server.add_services(vec![ros_service::<S>(service_name, move |_, request| {
+            Ok(callback(request))
+        })])
+    }
+
+    /// Adds archive upload services to the Pi agent's existing Foxglove server.
+    pub fn enable_archive_deployment(
+        &self,
+        config: ArchiveDeploymentConfig,
+    ) -> Result<(), FoxgloveError> {
+        self.server
+            .add_services(self.archive_uploads.services(config))
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
     }
 
     // run timers and on message callbacks
@@ -127,6 +135,7 @@ impl AgentServer {
                     }
                 },
                 _ = self.discovery_heartbeat_timer.tick() => {
+                    self.archive_uploads.discard_idle_upload();
                     if let Err(e) = self.send_discovery_heartbeat().await {
                         tracing::error!(error = %e, "Failed to send heartbeat packet");
                     }
@@ -178,6 +187,21 @@ impl AgentServer {
     pub async fn stop(self) {
         self.server.stop().wait().await;
     }
+}
+
+/// Decodes each Foxglove request, passes it and the caller's connection ID to the handler,
+/// and encodes the reply. The handler runs on a separate thread so it can do file I/O.
+pub(crate) fn ros_service<S: RosService>(
+    name: &str,
+    handler: impl Fn(ClientId, S::Request) -> Result<S::Response, String> + Send + Sync + 'static,
+) -> Service {
+    Service::builder(name, ServiceSchema::new(S::TYPE_NAME)).blocking_handler_fn(move |request| {
+        let decoded =
+            S::Request::deserialize(request.payload()).map_err(|error| error.to_string())?;
+        handler(request.client_id(), decoded)?
+            .serialize()
+            .map_err(|error| error.to_string())
+    })
 }
 
 async fn read_soc_temperature() -> Option<f32> {
