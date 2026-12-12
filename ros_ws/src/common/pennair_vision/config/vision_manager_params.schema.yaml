@@ -2,6 +2,7 @@ vision_manager:
   camera_topic:
     type: string
     default_value: "/camera/image_raw"
+    read_only: true
     description: "Image topic used by the vision plugins."
 
   debug_image_rate:
@@ -13,4 +14,5 @@ vision_manager:
   plugins:
     type: string_array
     default_value: []
+    read_only: true
     description: "Vision plugin class names to load at startup."

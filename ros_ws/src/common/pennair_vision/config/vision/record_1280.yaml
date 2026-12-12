@@ -1,0 +1,7 @@
+camera:
+  format: RGB888
+  width: 1280
+
+record_topics:
+  - camera/image_raw
+  - camera/camera_info

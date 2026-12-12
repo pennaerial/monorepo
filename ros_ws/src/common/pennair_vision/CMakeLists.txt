@@ -161,6 +161,7 @@ install(TARGETS vision_plugins
 
 install(DIRECTORY
     launch
+    config
     DESTINATION share/${PROJECT_NAME}
 )
 

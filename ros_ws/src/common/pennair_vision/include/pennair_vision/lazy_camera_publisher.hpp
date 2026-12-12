@@ -40,7 +40,8 @@ template <RosMessage MessageT>
 class LazyCameraPublisher : public VisionPlugin
 {
 public:
-  LazyCameraPublisher() = default;
+  /// plugin_name is a unique ROS topic segment, such as "apriltag"
+  explicit LazyCameraPublisher(const std::string& plugin_name) : topic_prefix_("cv/" + plugin_name) {}
   virtual ~LazyCameraPublisher() = default;
 
   /// Check VisionPlugin
@@ -60,6 +61,7 @@ protected:
   rclcpp::Node* node_{nullptr};
 
 private:
+  const std::string topic_prefix_;
   /// Wall-clock limit, independent of camera timestamps or simulation time jumps.
   std::optional<std::chrono::duration<double>> debug_period_;
   std::optional<std::chrono::steady_clock::time_point> last_debug_time_;
@@ -87,8 +89,9 @@ void LazyCameraPublisher<MessageT>::initialize(
   last_debug_time_.reset();
   camera_topic_ = camera_topic;
   node_ = &node;
-  cv_debug_pub_ = image_transport::create_publisher(node_, "/cv/debug", rclcpp::QoS(1).get_rmw_qos_profile());
-  cv_result_pub_ = node_->create_publisher<MessageT>("/cv/result", 10);
+  cv_debug_pub_ =
+      image_transport::create_publisher(node_, topic_prefix_ + "/debug", rclcpp::QoS(1).get_rmw_qos_profile());
+  cv_result_pub_ = node_->create_publisher<MessageT>(topic_prefix_ + "/result", 10);
 
   start();
 }

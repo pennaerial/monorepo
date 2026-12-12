@@ -1,0 +1,11 @@
+camera:
+  format: RGB888
+  width: 1280
+
+manager:
+  plugins:
+    - pennair_vision::VisionRepublisher
+  debug_image_rate: 15.0
+
+record_topics:
+  - cv/republisher/debug
