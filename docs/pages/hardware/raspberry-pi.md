@@ -63,40 +63,6 @@ pennair push penn@air-09.local --no-restart
 The first push to a new card takes 15 to 20 minutes, because the Pi builds
 `px4_msgs`. Later pushes take under a minute.
 
-### Install a prebuilt bundle already on the Pi
-
-Run this on the Pi with an ARM64 bundle from the ARM Fallback workflow:
-
-```bash
-ros_ws/scripts/deploy.sh --archive /path/to/ros2-build-abc123f.tar.gz
-```
-
-This is the installer entry point the Pi agent uses after a GCS upload.
-It selects the unpacked workspace under `~/pennair-deploy/current`.
-It leaves the archive on disk and the running service alone. Bootstrap using
-the current `ros_ws/scripts/hardware/bootstrap-pi.sh` so the service loads
-that workspace when it starts. Once the unit is configured, restart it to use
-the selected release:
-
-```bash
-sudo systemctl restart pennair-autonomy.service
-```
-
-### Upload a prebuilt bundle from Mission Control
-
-Download the ARM Fallback artifact and extract the `.tar.gz` from the GitHub
-Actions download. Run the updated Pi agent as the account that owns the deploy
-root. Set `PENNAIR_AGENT_TOKEN` in the agent's environment to a randomly
-generated secret of at least 32 characters. The agent looks for
-`~/monorepo/ros_ws/scripts/deploy.sh` and uses `~/pennair-deploy` by default.
-Set `PENNAIR_AGENT_INSTALLER` and `PENNAIR_AGENT_ROOT` for custom paths. Use the
-same deploy root in the agent and the autonomy unit.
-
-In the desktop GCS, open Mission Control, enter the Pi agent WebSocket URL and
-token, and select the `.tar.gz` file (up to 256 MiB). **Upload and install** sends
-it to the agent, which runs the same installer as `deploy.sh --archive`. Restart
-autonomy when ready to load the selected release.
-
 ## 4. Check the mesh
 
 Plug in the USB Wi-Fi adapter. On the Pi, run:
