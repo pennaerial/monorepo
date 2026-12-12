@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from uav.vehicles.AirframeClass import PX4Airframe
 from vehicle_common.launch_utils import (
     LaunchError,
+    TraceMode,
     check_unknown_launch_args,
     get_logger,
     is_truthy,
@@ -286,7 +287,7 @@ def generate_launch_description():
                 default_value="false",
                 description="Check and update PX4's DDS settings before starting on a Pi.",
             ),
-            trace_argument(Args.TRACE),
+            trace_argument(Args.TRACE, default=TraceMode.ROS),
             OpaqueFunction(function=launch_setup),
         ]
     )
