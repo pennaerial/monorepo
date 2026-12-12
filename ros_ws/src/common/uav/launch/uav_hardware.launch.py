@@ -39,6 +39,9 @@ from vehicle_common.utils import get_available_missions, pi_id
 
 logger = get_logger("uav_hardware.launch")
 
+DDS_UART = "/dev/pennair-dds"
+MAVLINK_UART = "/dev/pennair-mavlink"
+
 
 class Args(StrEnum):
     """Maps constants to launch argument keywords"""
@@ -54,17 +57,6 @@ class Args(StrEnum):
     PEERS = "peers"
     CHECK_DDS = "check_dds"
     TRACE = "trace"
-
-
-def pi_mavlink_uart() -> str:
-    """The Pi UART wired to the flight controller's MAVLink port, on GPIO12/13.
-
-    Those pins are UART5 on a Pi 4 and UART4 on a Pi 5. image/build.sh enables both.
-    """
-    model_file = Path("/proc/device-tree/model")
-    model = model_file.read_text() if model_file.exists() else ""
-    is_pi5 = "Raspberry Pi 5" in model or "Compute Module 5" in model
-    return "/dev/ttyAMA4" if is_pi5 else "/dev/ttyAMA5"
 
 
 def launch_setup(context) -> list[Action]:
@@ -127,9 +119,8 @@ def launch_setup(context) -> list[Action]:
     )
 
     # -b 921600 = baud rate of UART connection
-    # --dev /dev/ttyAMA0 is the Pi UART used for the XRCE-DDS connection.
     middleware = ExecuteProcess(
-        cmd=["MicroXRCEAgent", "serial", "--dev", "/dev/ttyAMA0", "-b", "921600"],
+        cmd=["MicroXRCEAgent", "serial", "--dev", DDS_UART, "-b", "921600"],
         output="screen",
         name="MicroXRCEAgent",
     )
@@ -208,12 +199,11 @@ def launch_setup(context) -> list[Action]:
             )
         )
 
-    mavlink_uart = pi_mavlink_uart()
     # one process owns the MAVLink UART and the flags select its UDP destinations
     if enable_mavproxy or enable_ulog:
         mavproxy_cmd = [
             "mavproxy.py",
-            f"--master={mavlink_uart}",
+            f"--master={MAVLINK_UART}",
             "--baudrate=921600",
             "--non-interactive",
             "--default-modules=output",
@@ -278,7 +268,7 @@ def launch_setup(context) -> list[Action]:
             "/usr/bin/python3",
             "-u",
             str(Path(get_package_share_directory("uav")) / "scripts" / "px4_dds_params.py"),
-            mavlink_uart,
+            MAVLINK_UART,
             "--ns-idx",
             str(ns_id),
             "--domain",
