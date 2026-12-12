@@ -363,9 +363,9 @@ After=network-online.target pigpiod.service
 Type=simple
 User=${DEPLOY_USER}
 Group=${DEPLOY_USER}
-WorkingDirectory=${DEPLOY_ROOT}
+WorkingDirectory=${ROS_WORKSPACE}
 Environment=DEPLOY_ROOT=${DEPLOY_ROOT}
-Environment=PENNAIR_FALLBACK_WORKSPACE=${ROS_WORKSPACE}
+Environment=CURRENT_RELEASE=${ROS_WORKSPACE}
 Environment=RUNTIME_FLEET_CONFIG=${DEPLOY_ROOT}/config/runtime_fleet.yaml
 Environment=PENNAIR_MISSION_STARTED_MARKER_PATH=${MISSION_STARTED_MARKER}
 ExecStart=${DEPLOY_ROOT}/bin/runtime_fleet

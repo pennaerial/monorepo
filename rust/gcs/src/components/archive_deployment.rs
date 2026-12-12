@@ -52,7 +52,7 @@ pub fn ArchiveDeployment() -> Element {
                         spawn(async move {
                             let upload_result = upload_selected_archive(&target_url, &token, archive_file, |message| deployment_status.set(message)).await;
                             deployment_status.set(match upload_result {
-                                Ok(()) => "Bundle installed. It will load on the next autonomy restart.".into(),
+                                Ok(()) => "Bundle installed. The default autonomy service still uses the local ROS workspace.".into(),
                                 Err(error) => format!("Deployment failed: {error}"),
                             });
                             deployment_in_progress.set(false);
