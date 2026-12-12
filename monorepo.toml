@@ -3,7 +3,7 @@ ubuntu = "24.04"
 architectures = ["amd64", "arm64"]
 
 [groups.base]
-repositories = ["ubuntu", "ros2", "zenoh"]
+repositories = ["ubuntu", "ros2", "zenoh", "lttng"]
 packages = [
     "ca-certificates",
     "curl",
@@ -24,6 +24,20 @@ packages = [
     "python3-scipy",
     "python3-yaml",
     "zenoh-bridge-ros2dds=1.9.0",
+
+    # ROS 2 tracing and analysis
+    "ros-jazzy-ros2trace",
+    "ros-jazzy-tracetools",
+    "ros-jazzy-tracetools-trace",
+    "ros-jazzy-tracetools-analysis",
+    "ros-jazzy-tracetools-read",
+    "ros-jazzy-tracetools-launch",
+    "ros-jazzy-lttngpy",
+    "lttng-tools",
+    "lttng-modules-dkms",
+    "liblttng-ust-dev",
+    "babeltrace2",
+    "python3-bt2",
 ]
 
 python_packages = [
@@ -203,3 +217,22 @@ key_url = "https://download.eclipse.org/zenoh/debian-repo/zenoh-public-key"
 architectures = ["amd64", "arm64"]
 uri = "https://download.eclipse.org/zenoh/debian-repo/"
 suites = ["/"]
+
+
+###################################
+#   LTTng APT CONFIGURATION
+###################################
+
+# LTTng 2.15.3 fixes the hrtimer_start build failure on Ubuntu 6.8.0-136 and later.
+[apt.repositories.lttng]
+managed_source_file = "pennair-lttng.sources"
+prod_snapshot = ""  # Launchpad PPA has no snapshots
+os = "ubuntu"
+components = ["main"]
+signed_by = "/usr/share/keyrings/pennair-lttng.gpg"
+key_url = "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x07F0ADDFF2FC5E89A85C98F1CCF9226BD9768720"
+
+[[apt.repositories.lttng.sources]]
+architectures = ["amd64", "arm64"]
+uri = "https://ppa.launchpadcontent.net/lttng/stable-2.15/ubuntu"
+suites = ["noble"]

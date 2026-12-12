@@ -24,6 +24,8 @@ from vehicle_common.launch_utils import (
     check_unknown_launch_args,
     get_logger,
     is_truthy,
+    mission_trace,
+    trace_argument,
 )
 from vehicle_common.mission_loader import RuntimeMission, get_mission_path
 from vehicle_common.utils import get_available_missions, pi_id
@@ -42,6 +44,7 @@ class Args(StrEnum):
     MAVPROXY = "mavproxy"
     PEERS = "peers"
     CHECK_DDS = "check_dds"
+    TRACE = "trace"
 
 
 def pi_mavlink_uart() -> str:
@@ -121,7 +124,7 @@ def launch_setup(context) -> list[Action]:
         output="screen",
         name="MicroXRCEAgent",
     )
-    actions = []
+    actions = mission_trace(config[Args.TRACE])
     if pi is not None:
         # The Pi's hostname gives the ROS domain: 6 on air-06.
         # Each drone gets its own domain, so DDS never crosses the mesh.
@@ -283,6 +286,7 @@ def generate_launch_description():
                 default_value="false",
                 description="Check and update PX4's DDS settings before starting on a Pi.",
             ),
+            trace_argument(Args.TRACE),
             OpaqueFunction(function=launch_setup),
         ]
     )
