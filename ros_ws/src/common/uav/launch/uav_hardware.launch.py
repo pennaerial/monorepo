@@ -20,7 +20,7 @@ from launch.event_handlers import OnProcessExit
 from launch.events import matches_action
 from launch.events.process import SignalProcess
 from launch_ros.actions import Node, PushROSNamespace
-from pennair_vision.camera_config import load_camera_config
+from pennair_vision.vision_loader import VisionConfig, get_vision_config_path
 from pydantic import ValidationError
 from rclpy.expand_topic_name import expand_topic_name
 from uav.vehicles.AirframeClass import PX4Airframe
@@ -41,13 +41,13 @@ logger = get_logger("uav_hardware.launch")
 
 
 class Args(StrEnum):
-    """Maps constants to launch argument keyords"""
+    """Maps constants to launch argument keywords"""
 
     MISSION = "mission"
     MISSION_PACKAGE = "mission_package"
     NS_ID = "ns_id"
     AIRFRAME = "airframe"
-    CAMERA_CONFIG = "camera_config"
+    VISION_CONFIG = "vision_config"
     FLIGHT_BAG = "flight_bag"
     ENABLE_ULOG = "ulog"
     MAVPROXY = "mavproxy"
@@ -95,7 +95,15 @@ def launch_setup(context) -> list[Action]:
     # uav_6 on air-06 unless ns_id is given
     ns_id = int(config[Args.NS_ID]) if config[Args.NS_ID] else (pi if pi is not None else 0)
     vehicle_ns = f"uav_{ns_id}"
-    camera_config = config[Args.CAMERA_CONFIG]
+    vision_config = config[Args.VISION_CONFIG]
+    vision_path = None
+    record_vision_topics = []
+    if vision_config:
+        # validate vision config yaml and pass the same file to vision launch
+        config_directory = Path(get_package_share_directory("pennair_vision")) / "config"
+        vision_path = get_vision_config_path(vision_config, config_directory)
+        vision = VisionConfig.load_from_path(vision_path)
+        record_vision_topics = vision.recording.enabled_topics
 
     enable_ulog = is_truthy(config[Args.ENABLE_ULOG])
     enable_mavproxy = is_truthy(config[Args.MAVPROXY])
@@ -158,7 +166,7 @@ def launch_setup(context) -> list[Action]:
     ]
 
     # launch vision if camera config is provided
-    if camera_config:
+    if vision_config:
         actions.append(
             # allows vision launch to inherit uav namespace
             GroupAction(
@@ -168,8 +176,8 @@ def launch_setup(context) -> list[Action]:
                         "pennair_vision",
                         "vision.launch.py",
                         launch_arguments={
-                            "camera_config": camera_config,
-                            "record_topics": "[]",  # let hardware launch handle rosbag
+                            "vision_config": str(vision_path),
+                            "record_topics": "[]",  # override to let hardware launch handle rosbag
                         },
                     ),
                 ]
@@ -179,14 +187,9 @@ def launch_setup(context) -> list[Action]:
     # rosbag fmu topics and vision topics
     if is_truthy(config[Args.FLIGHT_BAG]):
         topic_names = [f"/{vehicle_ns}/fmu/.+"]  # all topics starting with /uav_{id}/fmu/
-        if camera_config:
-            config_directory = Path(get_package_share_directory("pennair_vision")) / "config"
-            run = load_camera_config(camera_config, config_directory)
-            recording = run.get("recording", {})
-            if recording.get("enabled") is True:
-                for topic in recording.get("topics") or []:
-                    full_topic = expand_topic_name(topic, "vision_recorder", f"/{vehicle_ns}")
-                    topic_names.append(re.escape(full_topic))
+        for topic in record_vision_topics:
+            full_topic = expand_topic_name(topic, "vision_recorder", f"/{vehicle_ns}")
+            topic_names.append(re.escape(full_topic))
 
         topic_regex = f"^({'|'.join(topic_names)})$"  # OR operation
         bag_output = Path.home() / "bags" / f"flight_{vehicle_ns}_{datetime.now():%Y%m%d_%H%M%S_%f}"
@@ -328,9 +331,9 @@ def generate_launch_description():
                 description="UAV airframe to load. Run 'ros2 run pennair_cli pennair airframe ls' to see all available airframes.",
             ),
             DeclareLaunchArgument(
-                Args.CAMERA_CONFIG,
+                Args.VISION_CONFIG,
                 default_value="",
-                description="Vision configuration name or YAML path to enable the camera.",
+                description="Vision preset name (e.g. view_640) or YAML path. Omit to skip vision.",
             ),
             DeclareLaunchArgument(
                 Args.FLIGHT_BAG,

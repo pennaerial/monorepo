@@ -3,8 +3,7 @@ camera:
   parameters:
     format: RGB888
 
-vision:
+manager:
   plugins:
     - pennair_vision::AprilTagPlugin
-  parameters:
-    debug_image_rate: 5.0
+  debug_image_rate: 5.0
