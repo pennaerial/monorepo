@@ -1,7 +1,7 @@
 """Load vision presets and resolve camera parameters when launching hardware."""
 
 from pathlib import Path
-from typing import Annotated, Any, Self
+from typing import Annotated, Self
 
 import yaml
 from pydantic import (
@@ -9,7 +9,6 @@ from pydantic import (
     ConfigDict,
     Field,
     NonNegativeFloat,
-    NonNegativeInt,
     PositiveInt,
     StringConstraints,
     field_validator,
@@ -29,26 +28,10 @@ SENSOR_MODES: dict[str, tuple[int, int]] = {
 class CameraConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    profile: Name = "auto"
-    camera: NonNegativeInt | Name = 0
-    output_width: PositiveInt = 1280
-    output_height: PositiveInt | None = None
-    target_fps: float = Field(default=30.0, gt=0, le=1_000_000)
+    format: str
+    width: PositiveInt
+    height: PositiveInt | None = None
     orientation: int = Field(default=0, ge=0, le=270, multiple_of=90)
-    parameters: dict[str, Any] = Field(default_factory=dict)
-
-    @field_validator("parameters")
-    @classmethod
-    def check_driver_parameters(cls, parameters: dict[str, Any]) -> dict[str, Any]:
-        # Pass driver-specific controls through, but never silently overwrite one.
-        derived = {"camera", "sensor_mode", "width", "height", "orientation", "FrameDurationLimits"}
-        if conflicts := derived.intersection(parameters):
-            raise ValueError(f"Camera parameters are already derived for {sorted(conflicts)}")
-        if "format" in parameters:
-            pixel_format = parameters["format"]
-            if not isinstance(pixel_format, str) or not pixel_format.strip():
-                raise ValueError("Camera format must be a nonempty string")
-        return parameters
 
 
 class VisionManagerConfig(BaseModel):
@@ -108,55 +91,39 @@ def get_vision_config_path(name_or_path: str | Path, config_directory: Path) -> 
     return path
 
 
-def _detect_camera(selector: int | str) -> tuple[str, str]:
-    """Return the ID and sensor model without starting capture."""
+def _detect_camera_model() -> str:
+    """Read the first detected camera's sensor model, matching camera_ros's default selection."""
     try:
         import libcamera
     except ImportError as error:
-        raise RuntimeError(
-            "Automatic camera profiles require the libcamera Python bindings"
-        ) from error
+        raise RuntimeError("Camera detection requires the libcamera Python bindings") from error
 
-    manager = libcamera.CameraManager.singleton()
-    try:
-        camera = manager.cameras[selector] if isinstance(selector, int) else manager.get(selector)
-    except IndexError:
-        camera = None
-    if camera is None:
-        raise ValueError(f"Camera {selector!r} is unavailable")
-
-    model = str(camera.properties.get(libcamera.properties.Model, "unknown")).lower()
-    return camera.id, model
+    camera_manager = libcamera.CameraManager.singleton()
+    cameras = camera_manager.cameras
+    if not cameras:
+        raise RuntimeError("No cameras available")
+    model = cameras[0].properties.get(libcamera.properties.Model, "unknown")
+    return str(model).lower().split("_", 1)[0]  # e.g. imx219
 
 
-def resolve_camera_params(camera: CameraConfig) -> dict[str, Any]:
+def resolve_camera_params(camera: CameraConfig) -> dict[str, str | int]:
     """Resolve a hardware preset to the flat parameter mapping expected by camera_ros."""
-    profile = camera.profile
-    camera_id = camera.camera
-    if profile == "auto":
-        camera_id, model = _detect_camera(camera_id)
-        profile = model.split("_", 1)[0]
-
-    if profile not in SENSOR_MODES:
-        raise ValueError(
-            f"Unknown camera profile {profile!r}. Available: {', '.join(SENSOR_MODES)}"
-        )
-    sensor_width, sensor_height = SENSOR_MODES[profile]
+    model = _detect_camera_model()
+    if model not in SENSOR_MODES:
+        raise ValueError(f"Unsupported camera model {model!r}")
+    sensor_width, sensor_height = SENSOR_MODES[model]
     sensor_mode = f"{sensor_width}:{sensor_height}"
-    height = camera.output_height
+    height = camera.height
     if height is None:
         if camera.orientation in (90, 270):
             sensor_width, sensor_height = sensor_height, sensor_width
         # Round the proportional height to an even number for formats like YUV420.
-        height = max(2, 2 * round(camera.output_width * sensor_height / sensor_width / 2))
+        height = max(2, 2 * round(camera.width * sensor_height / sensor_width / 2))
 
-    frame_duration = round(1_000_000 / camera.target_fps)
     return {
-        **camera.parameters,
-        "camera": camera_id,
-        "sensor_mode": sensor_mode,
-        "width": camera.output_width,
+        "format": camera.format,
+        "width": camera.width,
         "height": height,
+        "sensor_mode": sensor_mode,
         "orientation": camera.orientation,
-        "FrameDurationLimits": [frame_duration, frame_duration],
     }

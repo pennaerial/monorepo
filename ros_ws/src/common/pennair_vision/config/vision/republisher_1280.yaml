@@ -1,7 +1,6 @@
 camera:
-  output_width: 1280
-  parameters:
-    format: RGB888
+  format: RGB888
+  width: 1280
 
 manager:
   plugins:
