@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use foxglove::{
     self,
     websocket::service::{Request, Service, ServiceSchema},
@@ -5,6 +7,7 @@ use foxglove::{
 };
 use ros_interfaces::{RosMessage, RosService};
 use std::error::Error;
+use std::future::{ready, Future};
 use std::sync::Arc;
 
 /// Utility type for running integration tests with a websocket
@@ -57,17 +60,29 @@ impl RosInterfaceServer {
         service_name: &str,
         callback: impl Fn(S::Request) -> S::Response + Send + Sync + 'static,
     ) -> Result<(), FoxgloveError> {
-        // derive schema name from associated TYPE_NAME
+        self.add_ros_service_async::<S, _>(service_name, move |request| ready(callback(request)))
+    }
+
+    /// Registers a service whose callback can wait before responding.
+    pub fn add_ros_service_async<S, Fut>(
+        &self,
+        service_name: &str,
+        callback: impl Fn(S::Request) -> Fut + Send + Sync + 'static,
+    ) -> Result<(), FoxgloveError>
+    where
+        S: RosService,
+        Fut: Future<Output = S::Response> + Send + 'static,
+    {
         let schema = ServiceSchema::new(S::TYPE_NAME);
-        let service = Service::builder(service_name, schema).handler_fn(
-            // Under the hook, Ok() sends a ServiceCallResponse
-            // Err() sends a ServiceCallFailure
-            move |request: Request| -> Result<Vec<u8>, Box<dyn Error + Send + Sync>> {
+        let callback = Arc::new(callback);
+        let service = Service::builder(service_name, schema).async_handler_fn(move |request: Request| {
+            let callback = Arc::clone(&callback);
+            async move {
                 let request = S::Request::deserialize(request.payload())?;
-                let response = callback(request);
-                Ok(response.serialize()?)
-            },
-        );
+                let response = callback(request).await;
+                Ok::<_, Box<dyn Error + Send + Sync>>(response.serialize()?)
+            }
+        });
         self.server.add_services([service])?;
         Ok(())
     }
