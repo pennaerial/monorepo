@@ -95,15 +95,6 @@ def launch_setup(context) -> list[Action]:
     # uav_6 on air-06 unless ns_id is given
     ns_id = int(config[Args.NS_ID]) if config[Args.NS_ID] else (pi if pi is not None else 0)
     vehicle_ns = f"uav_{ns_id}"
-    vision_config = config[Args.VISION_CONFIG]
-    vision_path = None
-    record_vision_topics = []
-    if vision_config:
-        # validate vision config yaml and pass the same file to vision launch
-        config_directory = Path(get_package_share_directory("pennair_vision")) / "config"
-        vision_path = get_vision_config_path(vision_config, config_directory)
-        vision = VisionConfig.load_from_path(vision_path)
-        record_vision_topics = vision.recording.enabled_topics
 
     enable_ulog = is_truthy(config[Args.ENABLE_ULOG])
     enable_mavproxy = is_truthy(config[Args.MAVPROXY])
@@ -165,8 +156,13 @@ def launch_setup(context) -> list[Action]:
         middleware,
     ]
 
-    # launch vision if camera config is provided
+    
+    vision_config = config[Args.VISION_CONFIG]
+    vision_record_topics: list[str] = []
     if vision_config:
+        config_directory = Path(get_package_share_directory("pennair_vision")) / "config"
+        vision_path = get_vision_config_path(vision_config, config_directory)
+        vision_record_topics = VisionConfig.load_from_path(vision_path).record_topics
         actions.append(
             # allows vision launch to inherit uav namespace
             GroupAction(
@@ -177,7 +173,7 @@ def launch_setup(context) -> list[Action]:
                         "vision.launch.py",
                         launch_arguments={
                             "vision_config": str(vision_path),
-                            "record_topics": "[]",  # override to let hardware launch handle rosbag
+                            "record": "false",  # Hardware launch owns the flight bag
                         },
                     ),
                 ]
@@ -187,7 +183,7 @@ def launch_setup(context) -> list[Action]:
     # rosbag fmu topics and vision topics
     if is_truthy(config[Args.FLIGHT_BAG]):
         topic_names = [f"/{vehicle_ns}/fmu/.+"]  # all topics starting with /uav_{id}/fmu/
-        for topic in record_vision_topics:
+        for topic in vision_record_topics:
             full_topic = expand_topic_name(topic, "vision_recorder", f"/{vehicle_ns}")
             topic_names.append(re.escape(full_topic))
 

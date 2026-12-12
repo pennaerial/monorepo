@@ -25,25 +25,6 @@ SENSOR_MODES: dict[str, tuple[int, int]] = {
     "imx708": (2304, 1296),  # picam 3: originally (4608, 2592)
 }
 
-class VisionConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    camera: CameraConfig | None = None
-    manager: VisionManagerConfig = Field(default_factory=VisionManagerConfig)
-    recording: RecordingConfig = Field(default_factory=RecordingConfig)
-
-    @classmethod
-    def load_from_path(cls, path: Path | str, *, require_camera: bool = True) -> Self:
-        """Validate the preset without probing hardware. Simulation may supply its own images."""
-        try:
-            with Path(path).open(encoding="utf-8") as file:
-                vision = cls.model_validate(yaml.safe_load(file))
-        except (OSError, yaml.YAMLError, ValueError) as error:
-            raise ValueError(f"Cannot load {path}: {error}") from error
-
-        if require_camera and vision.camera is None:
-            raise ValueError(f"{path} must include a camera section for hardware launch")
-        return vision
 
 class CameraConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -87,15 +68,25 @@ class VisionManagerConfig(BaseModel):
         return plugins
 
 
-class RecordingConfig(BaseModel):
+class VisionConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    enabled: bool = False
-    topics: list[Topic] = Field(default_factory=list)
+    camera: CameraConfig | None = None
+    manager: VisionManagerConfig = Field(default_factory=VisionManagerConfig)
+    record_topics: list[Topic] = Field(default_factory=list)
 
-    @property
-    def enabled_topics(self) -> list[str]:
-        return self.topics if self.enabled else []
+    @classmethod
+    def load_from_path(cls, path: Path | str, *, require_camera: bool = True) -> Self:
+        """Validate the preset without probing hardware. Simulation may supply its own images."""
+        try:
+            with Path(path).open(encoding="utf-8") as file:
+                vision = cls.model_validate(yaml.safe_load(file))
+        except (OSError, yaml.YAMLError, ValueError) as error:
+            raise ValueError(f"Cannot load {path}: {error}") from error
+
+        if require_camera and vision.camera is None:
+            raise ValueError(f"{path} must include a camera section for hardware launch")
+        return vision
 
 
 def get_available_vision_configs(config_directory: Path) -> dict[str, Path]:

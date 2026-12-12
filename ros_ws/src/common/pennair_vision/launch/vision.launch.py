@@ -1,4 +1,3 @@
-import ast
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
@@ -8,25 +7,20 @@ from launch import Action, LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch_ros.actions import ComposableNodeContainer, Node
 from launch_ros.descriptions import ComposableNode
-from pennair_vision.vision_loader import (
-    RecordingConfig,
-    VisionConfig,
-    get_vision_config_path,
-    resolve_camera_params,
-)
+from pennair_vision.vision_loader import VisionConfig, get_vision_config_path, resolve_camera_params
 from vehicle_common.launch_utils import check_unknown_launch_args, get_logger, is_truthy
 
 logger = get_logger("vision.launch")
 
 
 class Args(StrEnum):
-    """Maps constants to launch argument keyords"""
+    """Maps constants to launch argument keywords"""
 
     NODE_NAME = "node_name"
     DEBUG_LOGS = "debug_logs"
     CAMERA_TOPIC = "camera_topic"
     SIM = "sim"
-    RECORD_TOPICS = "record_topics"
+    RECORD = "record"
     VISION_CONFIG = "vision_config"
 
 
@@ -46,12 +40,7 @@ def launch_setup(context) -> list[Action]:
     else:
         vision = VisionConfig()
 
-    recording = vision.recording
-    record_topics_arg = config[Args.RECORD_TOPICS].strip()
-    if record_topics_arg:
-        # explicit list replaces the preset topics, allowing parent launch to pass [] and record itself
-        recording = RecordingConfig(enabled=True, topics=ast.literal_eval(record_topics_arg))
-    record_topics = recording.enabled_topics
+    record_topics = vision.record_topics if is_truthy(config[Args.RECORD]) else []
 
     composable_nodes = []
     debug_rate_label = "n/a"
@@ -121,23 +110,24 @@ def launch_setup(context) -> list[Action]:
         )
 
     if record_topics:
-        bag_output = str(Path.home() / "bags" / f"vision_{datetime.now():%Y%m%d_%H%M%S_%f}")
-
-        rosbagger = Node(
-            package="rosbag2_transport",
-            executable="recorder",
-            name="vision_recorder",
-            output="screen",
-            parameters=[
-                {
-                    "record.topics": record_topics,
-                    "record.disable_keyboard_controls": True,
-                    "storage.uri": bag_output,
-                    "storage.storage_id": "mcap",
-                }
-            ],
+        bag_output = Path.home() / "bags" / f"vision_{datetime.now():%Y%m%d_%H%M%S_%f}"
+        logger.info(f"Vision bag: {bag_output}")
+        actions.append(
+            Node(
+                package="rosbag2_transport",
+                executable="recorder",
+                name="vision_recorder",
+                output="screen",
+                parameters=[
+                    {
+                        "record.topics": record_topics,
+                        "record.disable_keyboard_controls": True,
+                        "storage.uri": str(bag_output),
+                        "storage.storage_id": "mcap",
+                    }
+                ],
+            )
         )
-        actions.append(rosbagger)
 
     return actions
 
@@ -173,9 +163,10 @@ def generate_launch_description():
                 choices=["true", "false", "t", "f", "0", "1"],
             ),
             DeclareLaunchArgument(
-                Args.RECORD_TOPICS,
-                default_value="",
-                description='Override the recording topic list ("[]" disables recording).',
+                Args.RECORD,
+                default_value="true",
+                description="Start a standalone recorder if the vision config lists topics.",
+                choices=["true", "false", "t", "f", "0", "1"],
             ),
             OpaqueFunction(function=launch_setup),
         ]

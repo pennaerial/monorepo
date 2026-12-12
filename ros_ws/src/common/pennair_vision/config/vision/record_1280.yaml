@@ -3,8 +3,6 @@ camera:
   parameters:
     format: RGB888
 
-recording:
-  enabled: true
-  topics:
-    - camera/image_raw
-    - camera/camera_info
+record_topics:
+  - camera/image_raw
+  - camera/camera_info

@@ -8,7 +8,5 @@ manager:
     - pennair_vision::VisionRepublisher
   debug_image_rate: 15.0
 
-recording:
-  enabled: true
-  topics:
-    - cv/republisher/debug
+record_topics:
+  - cv/republisher/debug
