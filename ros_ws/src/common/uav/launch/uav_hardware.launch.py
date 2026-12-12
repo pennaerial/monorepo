@@ -187,7 +187,9 @@ def launch_setup(context) -> list[Action]:
             topic_names.append(re.escape(full_topic))
 
         topic_regex = f"^({'|'.join(topic_names)})$"  # OR operation
-        bag_output = Path.home() / "bags" / f"flight_{vehicle_ns}_{datetime.now():%Y%m%d_%H%M%S_%f}"
+        now = datetime.now()
+        bag_dir = Path.home() / ".pennair" / now.date().isoformat()
+        bag_output = bag_dir / f"flight_{vehicle_ns}_{now:%Y%m%d_%H%M%S_%f}"
         logger.info(f"Flight bag: {bag_output} | Topic filter: {topic_regex}")
         actions.append(
             Node(

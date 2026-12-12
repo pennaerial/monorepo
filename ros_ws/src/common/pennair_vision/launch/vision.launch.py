@@ -110,7 +110,9 @@ def launch_setup(context) -> list[Action]:
         )
 
     if record_topics:
-        bag_output = Path.home() / "bags" / f"vision_{datetime.now():%Y%m%d_%H%M%S_%f}"
+        now = datetime.now()
+        bag_dir = Path.home() / ".pennair" / now.date().isoformat()
+        bag_output = bag_dir / f"vision_{now:%Y%m%d_%H%M%S_%f}"
         logger.info(f"Vision bag: {bag_output}")
         actions.append(
             Node(
