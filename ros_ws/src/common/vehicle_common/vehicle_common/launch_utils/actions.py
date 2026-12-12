@@ -12,10 +12,10 @@ class TraceMode(IntEnum):
     ROS_CPU = 2
 
 
-def trace_argument(name: str) -> DeclareLaunchArgument:
+def trace_argument(name: str, *, default: TraceMode = TraceMode.OFF) -> DeclareLaunchArgument:
     return DeclareLaunchArgument(
         name,
-        default_value=str(TraceMode.OFF.value),
+        default_value=str(default.value),
         choices=[str(mode.value) for mode in TraceMode],
         description="0 disables tracing, 1 records ROS events, 2 adds system-wide CPU scheduling.",
     )
