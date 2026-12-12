@@ -5,6 +5,7 @@ use std::error::Error;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+/// Check the overlay beside the manifest, optionally syncing it first over the same session.
 pub fn run(args: RootfsArgs, manifest: Option<&Path>) -> Result<(), Box<dyn Error>> {
     let (path, _) = load_config(manifest)?;
     let rootfs = path.parent().unwrap().join("image/rootfs");
@@ -27,7 +28,7 @@ pub fn run(args: RootfsArgs, manifest: Option<&Path>) -> Result<(), Box<dyn Erro
 // Remote check  rsync -rcni ./ host:/
 // Local sync    sudo rsync -rci ./ /
 // Remote sync   stage over SSH, then sudo rsync -rci on the Pi
-/// Builds the correct rsync command based off of local/remote and check/sync
+/// Compare or copy the overlay to the local or remote root and return itemized changes.
 fn rsync(
     rootfs: &Path,
     session: Option<&sh::SshSession<'_>>,
@@ -98,6 +99,7 @@ fn remote_sync(rootfs: &Path, session: &sh::SshSession<'_>) -> Result<String, Bo
     Ok(changes)
 }
 
+/// Report missing or modified files and fail if any differ.
 fn check(rootfs: &Path, session: Option<&sh::SshSession<'_>>) -> Result<(), Box<dyn Error>> {
     let host = session.map_or("localhost", |s| s.target().host);
     println!("Checking rootfs on {host}...\n");
@@ -111,6 +113,7 @@ fn check(rootfs: &Path, session: Option<&sh::SshSession<'_>>) -> Result<(), Box<
     Ok(())
 }
 
+/// Install missing or changed files and print a restart reminder if any were updated.
 fn sync(rootfs: &Path, session: Option<&sh::SshSession<'_>>) -> Result<(), Box<dyn Error>> {
     let host = session.map_or("localhost", |s| s.target().host);
     println!("Syncing rootfs on {host}...\n");
@@ -121,6 +124,7 @@ fn sync(rootfs: &Path, session: Option<&sh::SshSession<'_>>) -> Result<(), Box<d
     Ok(())
 }
 
+/// Return missing and modified file paths, in that order, from itemized rsync output.
 fn parse_changes(stdout: &str) -> (Vec<&str>, Vec<&str>) {
     let mut missing = Vec::new();
     let mut modified = Vec::new();
@@ -144,6 +148,7 @@ fn parse_changes(stdout: &str) -> (Vec<&str>, Vec<&str>) {
     (missing, modified)
 }
 
+/// Print nonempty groups with the supplied labels and return the total file count.
 fn print_changes(stdout: &str, new_label: &str, changed_label: &str) -> usize {
     let (missing, modified) = parse_changes(stdout);
     for (label, paths) in [(new_label, &missing), (changed_label, &modified)] {
@@ -184,33 +189,33 @@ pub enum RootfsCommand {
 mod tests {
     use super::parse_changes;
 
+    /// Transfer direction does not affect how changes are grouped.
     #[test]
     fn groups_missing_and_modified_files() {
-        // '>' and '<' indicate transfer direction, independent of the change.
         let (missing, modified) = parse_changes(">f+++++++++ etc/new\n<fcsT...... etc/old\n");
         assert_eq!(missing, ["etc/new"]);
         assert_eq!(modified, ["etc/old"]);
     }
 
+    /// A checksum change counts even when the file size stays the same.
     #[test]
     fn detects_same_size_changes() {
-        // 'c' without 's' means only the checksum differs.
         let (missing, modified) = parse_changes(">fc........ etc/config\n");
         assert!(missing.is_empty());
         assert_eq!(modified, ["etc/config"]);
     }
 
+    /// Ignore parent directory entries and keep the full file path.
     #[test]
     fn skips_directories_and_preserves_spaces() {
-        // 'cd' describes the parent directory.
         let (missing, modified) = parse_changes("cd+++++++++ etc/\n<f+++++++++ etc/my config\n");
         assert_eq!(missing, ["etc/my config"]);
         assert!(modified.is_empty());
     }
 
+    /// Matching files produce no itemized output.
     #[test]
     fn empty_output_means_no_changes() {
-        // Matching files produce no itemized output.
         let (missing, modified) = parse_changes("");
         assert!(missing.is_empty() && modified.is_empty());
     }
