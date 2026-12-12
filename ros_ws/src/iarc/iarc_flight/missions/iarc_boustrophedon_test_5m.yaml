@@ -1,0 +1,53 @@
+# Test boustrophedon over a 15 x 15 m field at 5 m, constant yaw 0, 3.35 m/s max on every leg (time optimal), quick MPC, MPC stop on the service.
+modes:
+  start:
+    mode: uav.VerticalTakeoffMode
+    params:
+      takeoff_height: 5.0
+    transitions:
+      complete: boustrophedon
+
+  boustrophedon:
+    mode: iarc_flight.TrackMode
+    params:
+      trajectory:
+        type: min_snap
+        time_optimal: true
+        v_max:
+          move: 3.35
+          scan: 3.35
+        a_max:
+          move: 5
+          scan: 1.5
+        keyframes:
+          - {x: 5, y: 0, z: -5, yaw: 0.0, mode: scan}
+          - {x: 10, y: 0, z: -5, yaw: 0.0, mode: scan}
+          - {x: 15, y: 0, z: -5, yaw: 0.0, mode: scan}
+          - {x: 15, y: 5, z: -5, yaw: 0.0, mode: move}
+          - {x: 10, y: 5, z: -5, yaw: 0.0, mode: scan}
+          - {x: 5, y: 5, z: -5, yaw: 0.0, mode: scan}
+          - {x: 0, y: 5, z: -5, yaw: 0.0, mode: scan}
+          - {x: 0, y: 10, z: -5, yaw: 0.0, mode: move}
+          - {x: 5, y: 10, z: -5, yaw: 0.0, mode: scan}
+          - {x: 10, y: 10, z: -5, yaw: 0.0, mode: scan}
+          - {x: 15, y: 10, z: -5, yaw: 0.0, mode: scan}
+          - {x: 15, y: 15, z: -5, yaw: 0.0, mode: move}
+          - {x: 10, y: 15, z: -5, yaw: 0.0, mode: scan}
+          - {x: 5, y: 15, z: -5, yaw: 0.0, mode: scan}
+          - {x: 0, y: 15, z: -5, yaw: 0.0, mode: scan}
+      controller:
+        type: quick_mpc
+        max_speed: 5.0  # above the 3.35 m/s path so the MPC can catch up
+        max_vertical_accel: 5.0
+      stop_on: [service]  # ros2 service call /uav_0/mpc_stop std_srvs/srv/Trigger
+    transitions:
+      complete: land
+      stop: stop
+
+  stop:
+    mode: iarc_flight.StopMode
+    transitions:
+      complete: land
+
+  land:
+    mode: uav.LandingMode
