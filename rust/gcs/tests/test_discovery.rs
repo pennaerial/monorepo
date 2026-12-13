@@ -8,7 +8,6 @@ use tokio::{
     time,
 };
 
-
 /// struct for mimicking an Agent's behavior, mainly the heartbeat for discovery purposes
 struct MockAgent {
     socket: UdpSocket,
@@ -138,12 +137,7 @@ async fn check_agent_expiry(agents: Signal<DiscoveredAgents, SyncStorage>) -> io
     second.send_heartbeat(destination).await?;
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let receive = receive_heartbeats(
-        receiver,
-        shutdown_rx,
-        agents,
-        Duration::from_secs(5),
-    );
+    let receive = receive_heartbeats(receiver, shutdown_rx, agents, Duration::from_secs(5));
 
     let scenario = async {
         let result = async {
