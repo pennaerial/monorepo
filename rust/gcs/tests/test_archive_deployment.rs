@@ -2,11 +2,12 @@ use agent::server::{AgentServer, ArchiveDeploymentConfig};
 use bytes::Bytes;
 use gcs::{deployment::upload_archive, ros::RosNode};
 use ros_interfaces::agent_msgs::msg::AgentState;
-use ros_interfaces::pennair_deployment_interfaces::srv::UploadArchive_Request;
+use ros_interfaces::pennair_deployment_interfaces::srv::{
+    BeginArchiveUpload, BeginArchiveUpload_Request,
+};
+use ros_interfaces::pennair_upload_interfaces::srv::{UploadChunk, UploadChunk_Request};
 use std::{fs, path::Path, process::Command, time::Duration};
 use tokio::{sync::oneshot, time::timeout};
-
-const TOKEN: &str = "archive-deployment-test-only-secret";
 
 #[tokio::test]
 async fn sends_one_bundle_to_the_real_pi_installer() {
@@ -15,7 +16,8 @@ async fn sends_one_bundle_to_the_real_pi_installer() {
     let root = temp.path().join("pi");
     fs::create_dir_all(source.join("install")).unwrap();
     fs::write(source.join("install/setup.bash"), "# test workspace\n").unwrap();
-    let expected: Vec<u8> = (0..400_000)
+    let chunk_size = UploadChunk_Request::MAX_CHUNK_SIZE as usize;
+    let expected: Vec<u8> = (0..chunk_size + 128 * 1024)
         .scan(12345_u32, |state, _| {
             *state ^= *state << 13;
             *state ^= *state >> 17;
@@ -36,10 +38,10 @@ async fn sends_one_bundle_to_the_real_pi_installer() {
         .unwrap()
         .success());
     let bundle = Bytes::from(fs::read(&archive).unwrap());
-    assert!(bundle.len() > UploadArchive_Request::MAX_CHUNK_SIZE as usize);
+    assert!(bundle.len() > chunk_size);
 
     let installer = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ros_ws/scripts/deploy.sh");
-    let config = ArchiveDeploymentConfig::new(TOKEN.into(), root.clone(), installer).unwrap();
+    let config = ArchiveDeploymentConfig::new(root.clone(), installer).unwrap();
     let mut server = AgentServer::start(12, "127.0.0.1", 0).await.unwrap();
     server.enable_archive_deployment(config).unwrap();
     let url = format!("ws://127.0.0.1:{}", server.port());
@@ -65,26 +67,36 @@ async fn sends_one_bundle_to_the_real_pi_installer() {
     .await
     .unwrap();
 
+    let call_timeout = Duration::from_secs(2);
+    let first_chunk = UploadChunk_Request {
+        chunk_offset: 0,
+        chunk_bytes: vec![0],
+    };
+    let error = node
+        .call_service_by_type::<UploadChunk>(&first_chunk, call_timeout)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("No active upload"));
+
+    let error = node
+        .call_service_by_type::<BeginArchiveUpload>(
+            &BeginArchiveUpload_Request {
+                filename: "fixture.tar.gz".into(),
+                archive_size_bytes: BeginArchiveUpload_Request::MAX_ARCHIVE_SIZE + 1,
+            },
+            call_timeout,
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("256 MiB"));
+    assert!(!root.exists());
+
     let read_bundle = async |range: std::ops::Range<u64>| {
         Ok(bundle.slice(range.start as usize..range.end as usize))
     };
-    assert!(upload_archive(
-        &node,
-        "wrong-archive-deployment-test-secret",
-        "fixture.tar.gz",
-        bundle.len() as u64,
-        read_bundle,
-        |_| {},
-    )
-    .await
-    .unwrap_err()
-    .contains("Invalid deployment token"));
-    assert!(!root.exists());
-
     let mut progress = Vec::new();
     upload_archive(
         &node,
-        TOKEN,
         "fixture.tar.gz",
         bundle.len() as u64,
         read_bundle,
@@ -92,8 +104,7 @@ async fn sends_one_bundle_to_the_real_pi_installer() {
     )
     .await
     .unwrap();
-    assert_eq!(progress.len(), 2);
-    assert_eq!(progress[1], bundle.len() as u64);
+    assert_eq!(progress, [chunk_size as u64, bundle.len() as u64]);
     let active = fs::read_link(root.join("current")).unwrap();
     assert_eq!(
         fs::read(active.join("install/payload.bin")).unwrap(),
@@ -103,7 +114,6 @@ async fn sends_one_bundle_to_the_real_pi_installer() {
     let invalid = Bytes::from_static(b"not a deployment archive");
     assert!(upload_archive(
         &node,
-        TOKEN,
         "bad.tar.gz",
         invalid.len() as u64,
         async |_| Ok(invalid.clone()),

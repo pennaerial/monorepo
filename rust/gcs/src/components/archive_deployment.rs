@@ -7,7 +7,6 @@ use tokio::io::AsyncReadExt;
 #[component]
 pub fn ArchiveDeployment() -> Element {
     let mut agent_url = use_signal(String::new);
-    let mut deployment_token = use_signal(String::new);
     let mut selected_archive = use_signal(|| None::<FileData>);
     let mut deployment_status = use_signal(String::new);
     let mut deployment_in_progress = use_signal(|| false);
@@ -25,14 +24,6 @@ pub fn ArchiveDeployment() -> Element {
                     oninput: move |event| agent_url.set(event.value()),
                 }
                 input {
-                    r#type: "password",
-                    aria_label: "Pi deployment token",
-                    placeholder: "Deployment token",
-                    disabled: deployment_in_progress(),
-                    value: "{deployment_token}",
-                    oninput: move |event| deployment_token.set(event.value()),
-                }
-                input {
                     r#type: "file",
                     aria_label: "Deployment tarball",
                     accept: ".tar.gz",
@@ -46,11 +37,10 @@ pub fn ArchiveDeployment() -> Element {
                         let Some(archive_file) = selected_archive.read().clone() else { return };
                         if deployment_in_progress() { return; }
                         let target_url = agent_url.read().trim().to_owned();
-                        let token = deployment_token.read().clone();
                         deployment_in_progress.set(true);
                         deployment_status.set("Connecting to the Pi agent".into());
                         spawn(async move {
-                            let upload_result = upload_selected_archive(&target_url, &token, archive_file, |message| deployment_status.set(message)).await;
+                            let upload_result = upload_selected_archive(&target_url, archive_file, |message| deployment_status.set(message)).await;
                             deployment_status.set(match upload_result {
                                 Ok(()) => "Bundle installed. The default autonomy service still uses the local ROS workspace.".into(),
                                 Err(error) => format!("Deployment failed: {error}"),
@@ -69,7 +59,6 @@ pub fn ArchiveDeployment() -> Element {
 /// Reports progress and closes the upload connection when the request finishes.
 async fn upload_selected_archive(
     agent_url: &str,
-    deployment_token: &str,
     selected_archive: FileData,
     mut report_status: impl FnMut(String),
 ) -> Result<(), String> {
@@ -99,7 +88,6 @@ async fn upload_selected_archive(
             .map_err(|error| error.to_string())?;
         upload_archive(
             &agent_node,
-            deployment_token,
             &filename,
             archive_size_bytes,
             read_chunk,

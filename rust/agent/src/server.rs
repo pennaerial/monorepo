@@ -4,9 +4,10 @@ use foxglove::{
 };
 
 pub use crate::deployment::ArchiveDeploymentConfig;
-use crate::deployment::ArchiveUploads;
+use crate::deployment::begin_archive_upload_service;
 use crate::heartbeat::AgentHeartbeat;
 use crate::timer::Timer;
+use crate::upload::FileUploads;
 use cdr;
 use ros_interfaces::{RosMessage, RosService, agent_msgs::msg::AgentState};
 use std::error::Error;
@@ -51,7 +52,7 @@ pub struct AgentServer {
     state_timer: Timer,
     discovery_heartbeat_timer: Timer,
     heartbeat_socket: UdpSocket,
-    archive_uploads: ArchiveUploads,
+    file_uploads: FileUploads,
 }
 
 impl AgentServer {
@@ -97,7 +98,7 @@ impl AgentServer {
             state_timer,
             discovery_heartbeat_timer,
             heartbeat_socket,
-            archive_uploads: ArchiveUploads::default(),
+            file_uploads: FileUploads::default(),
         })
     }
 
@@ -112,13 +113,21 @@ impl AgentServer {
         })])
     }
 
-    /// Adds archive upload services to the Pi agent's existing Foxglove server.
+    /// Adds the archive upload services to the Pi agent's existing Foxglove server.
     pub fn enable_archive_deployment(
         &self,
         config: ArchiveDeploymentConfig,
     ) -> Result<(), FoxgloveError> {
-        self.server
-            .add_services(self.archive_uploads.services(config))
+        let prefix = format!("/agent_{}", self.namespace_id);
+        self.server.add_services(vec![
+            begin_archive_upload_service(
+                &format!("{prefix}/deployment/begin_archive_upload"),
+                self.file_uploads.clone(),
+                config,
+            ),
+            self.file_uploads
+                .chunk_service(&format!("{prefix}/upload_chunk")),
+        ])
     }
 
     pub fn port(&self) -> u16 {
@@ -135,7 +144,7 @@ impl AgentServer {
                     }
                 },
                 _ = self.discovery_heartbeat_timer.tick() => {
-                    self.archive_uploads.discard_idle_upload();
+                    self.file_uploads.discard_idle_upload();
                     if let Err(e) = self.send_discovery_heartbeat().await {
                         tracing::error!(error = %e, "Failed to send heartbeat packet");
                     }

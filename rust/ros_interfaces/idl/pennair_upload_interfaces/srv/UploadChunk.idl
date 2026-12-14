@@ -1,0 +1,16 @@
+module pennair_upload_interfaces {
+  module srv {
+    module UploadChunk_Request_Constants {
+      const uint32 MAX_CHUNK_SIZE = 2097152;
+    };
+    struct UploadChunk_Request {
+      // Byte position of this chunk in the complete file.
+      uint64 chunk_offset;
+      sequence<uint8, 2097152> chunk_bytes;
+    };
+    struct UploadChunk_Response {
+      // Total bytes the Pi has written for this upload.
+      uint64 bytes_received;
+    };
+  };
+};

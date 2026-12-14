@@ -18,9 +18,9 @@ pub enum NodeCommand {
     // DestroySubscription,
     /// `reply` is held until the server answers the call
     CallService {
-        service_name: String,
-        /// When set, the call fails unless the service is advertised with this type
-        expected_type: Option<&'static str>,
+        /// If omitted, select the only service advertised with the expected type.
+        service_name: Option<String>,
+        expected_type: &'static str,
         /// CDR-encoded request
         request: Vec<u8>,
         /// CDR-encoded response

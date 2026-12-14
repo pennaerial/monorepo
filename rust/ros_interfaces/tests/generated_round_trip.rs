@@ -108,33 +108,27 @@ round_trip!(
     [x, y, z, w]
 );
 round_trip!(
-    test_0007_pennair_deployment_interfaces_srv_getuploadid_request,
-    ros_interfaces::pennair_deployment_interfaces::srv::GetUploadId_Request,
-    "pennair_deployment_interfaces/srv/GetUploadId_Request",
-    [structure_needs_at_least_one_member]
+    test_0007_pennair_deployment_interfaces_srv_beginarchiveupload_request,
+    ros_interfaces::pennair_deployment_interfaces::srv::BeginArchiveUpload_Request,
+    "pennair_deployment_interfaces/srv/BeginArchiveUpload_Request",
+    [filename, archive_size_bytes]
 );
 round_trip!(
-    test_0008_pennair_deployment_interfaces_srv_getuploadid_response,
-    ros_interfaces::pennair_deployment_interfaces::srv::GetUploadId_Response,
-    "pennair_deployment_interfaces/srv/GetUploadId_Response",
-    [upload_id]
+    test_0008_pennair_deployment_interfaces_srv_beginarchiveupload_response,
+    ros_interfaces::pennair_deployment_interfaces::srv::BeginArchiveUpload_Response,
+    "pennair_deployment_interfaces/srv/BeginArchiveUpload_Response",
+    [max_chunk_bytes]
 );
 round_trip!(
-    test_0009_pennair_deployment_interfaces_srv_uploadarchive_request,
-    ros_interfaces::pennair_deployment_interfaces::srv::UploadArchive_Request,
-    "pennair_deployment_interfaces/srv/UploadArchive_Request",
-    [
-        filename,
-        archive_size_bytes,
-        chunk_offset,
-        chunk_bytes,
-        authentication_tag
-    ]
+    test_0009_pennair_upload_interfaces_srv_uploadchunk_request,
+    ros_interfaces::pennair_upload_interfaces::srv::UploadChunk_Request,
+    "pennair_upload_interfaces/srv/UploadChunk_Request",
+    [chunk_offset, chunk_bytes]
 );
 round_trip!(
-    test_0010_pennair_deployment_interfaces_srv_uploadarchive_response,
-    ros_interfaces::pennair_deployment_interfaces::srv::UploadArchive_Response,
-    "pennair_deployment_interfaces/srv/UploadArchive_Response",
+    test_0010_pennair_upload_interfaces_srv_uploadchunk_response,
+    ros_interfaces::pennair_upload_interfaces::srv::UploadChunk_Response,
+    "pennair_upload_interfaces/srv/UploadChunk_Response",
     [bytes_received]
 );
 round_trip!(
