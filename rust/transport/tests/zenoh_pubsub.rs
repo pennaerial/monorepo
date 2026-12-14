@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use ros_interfaces::std_msgs::msg::{Float64, Int32};
 use tokio::time::timeout;
-use zenoh_transport::{create_publisher, create_subscriber, open_peer};
+use transport::zenoh_transport::{create_publisher, create_subscriber, open_peer};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn publisher_and_subscriber_round_trip_ros_message() -> zenoh::Result<()> {

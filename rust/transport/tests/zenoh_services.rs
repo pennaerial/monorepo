@@ -10,7 +10,7 @@ use ros_interfaces::example_interfaces::srv::{
 };
 use ros_interfaces::std_srvs::srv::Trigger;
 use tokio::time::timeout;
-use zenoh_transport::{create_querier, create_queryable, open_peer};
+use transport::zenoh_transport::{create_querier, create_queryable, open_peer};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn typed_service_factories_reject_wildcard_keys() -> zenoh::Result<()> {

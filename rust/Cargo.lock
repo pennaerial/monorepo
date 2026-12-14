@@ -7268,6 +7268,11 @@ dependencies = [
 [[package]]
 name = "transport"
 version = "0.1.0"
+dependencies = [
+ "ros_interfaces",
+ "tokio",
+ "zenoh",
+]
 
 [[package]]
 name = "tray-icon"
@@ -9027,15 +9032,6 @@ dependencies = [
  "winapi",
  "zenoh-core",
  "zenoh-result",
-]
-
-[[package]]
-name = "zenoh_transport"
-version = "0.1.0"
-dependencies = [
- "ros_interfaces",
- "tokio",
- "zenoh",
 ]
 
 [[package]]
