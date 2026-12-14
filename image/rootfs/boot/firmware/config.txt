@@ -28,10 +28,8 @@ disable_fw_kms_setup=1
 # Enable the serial pins
 enable_uart=1
 
-# Autoload overlays for any recognized cameras or displays that are attached
-# to the CSI/DSI ports. Please note this is for libcamera support, *not* for
-# the legacy camera stack
-camera_auto_detect=1
+# Camera Module 3 is configured explicitly on Pi 4B and CM4.
+camera_auto_detect=0
 display_auto_detect=1
 
 # Config settings specific to arm64
@@ -41,29 +39,19 @@ dtoverlay=dwc2
 max_framebuffers=2
 arm_boost=1
 
-[pi3+]
-# Use a smaller contiguous memory area, specifically on the 3A+ to avoid an
-# OOM oops on boot. The 3B+ is also affected by this section, but it shouldn’t
-# cause any issues on that board
-dtoverlay=vc4-kms-v3d,cma-128
-
-[pi02]
-# The Zero 2W is another 512MB board which is occasionally affected by the same
-# OOM oops on boot.
-dtoverlay=vc4-kms-v3d,cma-128
+# Raspberry Pi 4B only (CAM1)
+[board-type=0x11]
+dtoverlay=imx708
 
 [cm4]
-# Enable the USB2 outputs on the IO board (assuming your CM4 is plugged into
-# such a board)
+# Enable USB host mode on the CM4 Carrier board (waveshare).
 dtoverlay=dwc2,dr_mode=host
+dtoverlay=imx708,cam0
 
 [all]
 
 # pennair
 enable_uart=1
-camera_auto_detect=0
-dtoverlay=imx219,cam0
-gpu_mem=128
 
 # GPIO12/13 use UART5 on Pi 4 and UART4 on Pi 5.
 [pi4]
@@ -71,6 +59,7 @@ dtoverlay=disable-bt
 dtoverlay=uart5
 
 [pi5]
+camera_auto_detect=1
 dtoverlay=uart0-pi5
 dtoverlay=uart4-pi5
 
