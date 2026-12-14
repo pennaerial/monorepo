@@ -1,9 +1,12 @@
-use std::io;
+mod common;
+
 use std::time::Duration;
 
+use common::assert_unexpected_eof;
 use ros_interfaces::std_msgs::msg::{Float64, Int32};
 use tokio::time::timeout;
 use transport::zenoh_transport::{create_publisher, create_subscriber, open_peer};
+use transport::{Publisher, Subscriber};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn publisher_and_subscriber_round_trip_ros_message() -> zenoh::Result<()> {
@@ -16,8 +19,8 @@ async fn publisher_and_subscriber_round_trip_ros_message() -> zenoh::Result<()> 
     let subscriber = create_subscriber::<Int32>(&session, key).await?;
     let publisher = create_publisher::<Int32>(&session, key).await?;
 
-    publisher.publish(Int32 { data: -42 }).await?;
-    let received = timeout(Duration::from_secs(5), subscriber.recv())
+    publisher.publish_async(Int32 { data: -42 }).await?;
+    let received = timeout(Duration::from_secs(5), subscriber.recv_async())
         .await
         .expect("timed out waiting for the published ROS message")?;
 
@@ -36,26 +39,12 @@ async fn subscriber_rejects_payload_too_short_for_its_ros_type() -> zenoh::Resul
     let subscriber = create_subscriber::<Float64>(&session, key).await?;
     let publisher = create_publisher::<Int32>(&session, key).await?;
 
-    publisher.publish(Int32 { data: -42 }).await?;
-    let error = timeout(Duration::from_secs(5), subscriber.recv())
+    publisher.publish_async(Int32 { data: -42 }).await?;
+    let error = timeout(Duration::from_secs(5), subscriber.recv_async())
         .await
         .expect("timed out waiting for the published ROS message")
         .expect_err("an Int32 payload is too short to decode as Float64");
-    let diagnostic = error.to_string();
-    assert!(
-        diagnostic.starts_with(&format!(
-            "failed to decode 8 CDR bytes on `{key}` as `std_msgs/msg/Float64`:"
-        )),
-        "{diagnostic}"
-    );
-    let io_error = error
-        .source()
-        .and_then(|source| source.source())
-        .and_then(|source| source.downcast_ref::<io::Error>());
-    assert_eq!(
-        io_error.map(io::Error::kind),
-        Some(io::ErrorKind::UnexpectedEof)
-    );
+    assert_unexpected_eof(&error);
     Ok(())
 }
 
@@ -93,21 +82,14 @@ async fn subscriber_recovers_after_a_malformed_sample() -> zenoh::Result<()> {
     let publisher = create_publisher::<Int32>(&session, key).await?;
 
     session.put(key, vec![0_u8, 1, 0, 0]).await?;
-    let error = timeout(Duration::from_secs(5), subscriber.recv())
+    let error = timeout(Duration::from_secs(5), subscriber.recv_async())
         .await
         .expect("timed out waiting for the malformed sample")
         .expect_err("a CDR header alone should not decode as Int32");
-    let io_error = error
-        .source()
-        .and_then(|source| source.source())
-        .and_then(|source| source.downcast_ref::<io::Error>());
-    assert_eq!(
-        io_error.map(io::Error::kind),
-        Some(io::ErrorKind::UnexpectedEof)
-    );
+    assert_unexpected_eof(&error);
 
-    publisher.publish(Int32 { data: 42 }).await?;
-    let received = timeout(Duration::from_secs(5), subscriber.recv())
+    publisher.publish_async(Int32 { data: 42 }).await?;
+    let received = timeout(Duration::from_secs(5), subscriber.recv_async())
         .await
         .expect("timed out waiting for the valid sample")?;
     assert_eq!(received, Int32 { data: 42 });
@@ -129,12 +111,12 @@ async fn concrete_subscriptions_receive_only_their_own_keys() -> zenoh::Result<(
 
     timeout(Duration::from_secs(5), async {
         for sequence in [1, 2] {
-            first_publisher.publish(Int32 { data: sequence }).await?;
-            second_publisher.publish(Int32 { data: -sequence }).await?;
+            first_publisher.publish_async(Int32 { data: sequence }).await?;
+            second_publisher.publish_async(Int32 { data: -sequence }).await?;
         }
         for sequence in [1, 2] {
-            assert_eq!(first_subscriber.recv().await?, Int32 { data: sequence });
-            assert_eq!(second_subscriber.recv().await?, Int32 { data: -sequence });
+            assert_eq!(first_subscriber.recv_async().await?, Int32 { data: sequence });
+            assert_eq!(second_subscriber.recv_async().await?, Int32 { data: -sequence });
         }
         Ok(())
     })

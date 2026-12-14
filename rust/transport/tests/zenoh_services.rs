@@ -1,16 +1,19 @@
-use std::io;
+mod common;
+
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
 use std::time::Duration;
 
+use common::assert_unexpected_eof;
 use ros_interfaces::example_interfaces::srv::{
     AddTwoInts, AddTwoInts_Request, AddTwoInts_Response,
 };
 use ros_interfaces::std_srvs::srv::Trigger;
 use tokio::time::timeout;
 use transport::zenoh_transport::{create_querier, create_queryable, open_peer};
+use transport::{Client, Service};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn typed_service_factories_reject_wildcard_keys() -> zenoh::Result<()> {
@@ -62,7 +65,7 @@ async fn add_two_ints_round_trips_request_and_response() -> zenoh::Result<()> {
 
     let request = AddTwoInts_Request { a: 2, b: 3 };
     let ((), response) = timeout(Duration::from_secs(5), async {
-        tokio::try_join!(queryable.handle_next(), querier.send_request(request))
+        tokio::try_join!(queryable.handle_next(), querier.send_req_async(request))
     })
     .await
     .expect("timed out waiting for the AddTwoInts round trip")?;
@@ -82,7 +85,7 @@ async fn service_request_returns_error_when_no_server_is_available() -> zenoh::R
     let querier = create_querier::<AddTwoInts>(&session, key, None).await?;
     let request = AddTwoInts_Request { a: 2, b: 3 };
 
-    timeout(Duration::from_secs(1), querier.send_request(request))
+    timeout(Duration::from_secs(1), querier.send_req_async(request))
         .await
         .expect("request with no server should finish without timing out")
         .expect_err("request with no server should return an error");
@@ -118,7 +121,7 @@ async fn queryable_recovers_after_a_malformed_request() -> zenoh::Result<()> {
     let querier = create_querier::<AddTwoInts>(&session, key, None).await?;
     let request = AddTwoInts_Request { a: 2, b: 3 };
     let ((), response) = timeout(Duration::from_secs(5), async {
-        tokio::try_join!(queryable.handle_next(), querier.send_request(request))
+        tokio::try_join!(queryable.handle_next(), querier.send_req_async(request))
     })
     .await
     .expect("timed out waiting for the valid request and reply")?;
@@ -141,7 +144,7 @@ async fn querier_rejects_a_malformed_response() -> zenoh::Result<()> {
             let query = raw_queryable.recv_async().await?;
             query.reply(key, CDR_HEADER_ONLY.to_vec()).await
         };
-        tokio::join!(reply, querier.send_request(request))
+        tokio::join!(reply, querier.send_req_async(request))
     })
     .await
     .expect("timed out waiting for the malformed response");
@@ -163,14 +166,17 @@ async fn service_request_times_out_when_server_does_not_reply() -> zenoh::Result
 
     // join! retains the received query until the client finishes waiting.
     let (received, response) = timeout(Duration::from_secs(5), async {
-        tokio::join!(raw_queryable.recv_async(), querier.send_request(request))
+        tokio::join!(raw_queryable.recv_async(), querier.send_req_async(request))
     })
     .await
     .expect("Zenoh did not finish the request within the test deadline");
     let _unanswered_query = received?;
 
     let error = response.expect_err("the unanswered request should time out");
-    let reply_error = error
+    let transport::Error::RequestFailed(source) = error else {
+        panic!("expected a failed request, got {error:?}");
+    };
+    let reply_error = source
         .downcast_ref::<zenoh::query::ReplyError>()
         .expect("Zenoh should return a timeout reply error");
     assert_eq!(reply_error.payload().to_bytes().as_ref(), b"Timeout");
@@ -184,14 +190,4 @@ async fn open_isolated_session() -> zenoh::Result<zenoh::Session> {
     config.insert_json5("scouting/multicast/enabled", "false")?;
     config.insert_json5("listen/endpoints", "[]")?;
     open_peer(Some(config)).await
-}
-
-fn assert_unexpected_eof(error: &zenoh::Error) {
-    let source = error
-        .source()
-        .and_then(|source| source.downcast_ref::<io::Error>());
-    assert_eq!(
-        source.map(io::Error::kind),
-        Some(io::ErrorKind::UnexpectedEof)
-    );
 }

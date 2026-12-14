@@ -164,20 +164,6 @@ impl<S: RosService> ZenohQueryable<S> {
             _marker: PhantomData,
         }
     }
-
-    /// waits for next query, runs service callback, and returns S::Response to original query
-    pub async fn handle_next(&self) -> zenoh::Result<()> {
-        let query = self.queryable.recv_async().await?;
-        let payload = query.payload().ok_or("Missing request payload")?;
-        let request = S::Request::deserialize(&payload.to_bytes())?;
-        let response = (self.callback)(request);
-        let response_bytes = response.serialize()?;
-
-        query
-            .reply(self.queryable.key_expr(), response_bytes)
-            .await?;
-        Ok(())
-    }
 }
 
 impl<T: RosService> crate::Service<T> for ZenohQueryable<T> {
