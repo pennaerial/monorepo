@@ -16,6 +16,7 @@ use tracing_subscriber::{
 mod heartbeat;
 mod server;
 mod timer;
+mod transport;
 
 struct AgentLogFormat;
 

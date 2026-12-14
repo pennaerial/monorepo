@@ -1,0 +1,4 @@
+pub trait AgentTransport {
+
+}
+
