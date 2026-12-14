@@ -40,13 +40,6 @@ template <RosMessage MessageT>
 class LazyCameraPublisher : public VisionPlugin
 {
 public:
-  /// plugin_name is a unique ROS topic segment, such as "apriltag"
-  explicit LazyCameraPublisher(const std::string& plugin_name) : topic_prefix_("cv/" + plugin_name) {}
-  virtual ~LazyCameraPublisher() = default;
-
-  /// Check VisionPlugin
-  void initialize(rclcpp::Node& node, const std::string& camera_topic, std::optional<double> debug_image_rate) override;
-
   /// Subscribes to camera frames and processes them when output subscribers exist. See VisionPlugin
   /// Processes at full speed for result subscribers, or at the debug rate for debug-only subscribers
   void start() override;
@@ -55,13 +48,20 @@ public:
   virtual ProcessResult<MessageT> process(const CameraImage& image, const CameraInfo& info, bool generate_debug) = 0;
 
 protected:
+  /// Start publishing after the plugin has loaded its settings. Zero Hz means unlimited
+  void initialize_publisher(
+      rclcpp::Node& node,
+      const std::string& camera_topic,
+      const std::string& name,
+      double debug_image_rate
+  );
+
   /// Camera topic to subscribe to
   std::string camera_topic_;
   // INVARIANT: vision manager node will be valid for the lifetime of the plugin
   rclcpp::Node* node_{nullptr};
 
 private:
-  const std::string topic_prefix_;
   /// Wall-clock limit, independent of camera timestamps or simulation time jumps.
   std::optional<std::chrono::duration<double>> debug_period_;
   std::optional<std::chrono::steady_clock::time_point> last_debug_time_;
@@ -74,24 +74,25 @@ private:
 };
 
 template <RosMessage MessageT>
-void LazyCameraPublisher<MessageT>::initialize(
+void LazyCameraPublisher<MessageT>::initialize_publisher(
     rclcpp::Node& node,
     const std::string& camera_topic,
-    std::optional<double> debug_image_rate
+    const std::string& name,
+    double debug_image_rate
 )
 {
-  // convert hz to seconds
-  if (debug_image_rate) {
-    debug_period_ = std::chrono::duration<double>(1.0 / *debug_image_rate);
+  if (debug_image_rate > 0.0) {
+    debug_period_ = std::chrono::duration<double>(1.0 / debug_image_rate);
   } else {
     debug_period_.reset();
   }
   last_debug_time_.reset();
   camera_topic_ = camera_topic;
   node_ = &node;
+  const auto topic_prefix = "cv/" + name;
   cv_debug_pub_ =
-      image_transport::create_publisher(node_, topic_prefix_ + "/debug", rclcpp::QoS(1).get_rmw_qos_profile());
-  cv_result_pub_ = node_->create_publisher<MessageT>(topic_prefix_ + "/result", 10);
+      image_transport::create_publisher(node_, topic_prefix + "/debug", rclcpp::QoS(1).get_rmw_qos_profile());
+  cv_result_pub_ = node_->create_publisher<MessageT>(topic_prefix + "/result", 10);
 
   start();
 }

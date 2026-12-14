@@ -2,7 +2,8 @@ camera:
   format: RGB888
   width: 1280
 
-manager:
-  plugins:
-    - pennair_vision::AprilTagPlugin
-  debug_image_rate: 5.0
+plugins:
+  apriltag:
+    type: pennair_vision::AprilTagPlugin
+    params:
+      debug_image_rate: 5.0

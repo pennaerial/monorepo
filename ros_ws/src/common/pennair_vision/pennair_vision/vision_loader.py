@@ -1,18 +1,10 @@
-"""Load vision presets and resolve camera parameters when launching hardware."""
+"""Load vision presets and resolve ROS parameters for vision_manager and camera."""
 
 from pathlib import Path
-from typing import Annotated, Self
+from typing import Annotated, Any, Self
 
 import yaml
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    NonNegativeFloat,
-    PositiveInt,
-    StringConstraints,
-    field_validator,
-)
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, StringConstraints
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 Topic = Annotated[str, StringConstraints(pattern=r"^\S+$")]
@@ -34,28 +26,20 @@ class CameraConfig(BaseModel):
     orientation: int = Field(default=0, ge=0, le=270, multiple_of=90)
 
 
-class VisionManagerConfig(BaseModel):
-    """All active plugins share the manager's debug image rate limit."""
+class PluginConfig(BaseModel):
+    """Configuration for a single vision plugin instance."""
 
     model_config = ConfigDict(extra="forbid")
 
-    plugins: list[Name] = Field(default_factory=list)
-    debug_image_rate: NonNegativeFloat = 5.0
-
-    @field_validator("plugins")
-    @classmethod
-    def unique_plugins(cls, plugins: list[str]) -> list[str]:
-        # VisionManager keys its plugin instances by class name.
-        if len(set(plugins)) != len(plugins):
-            raise ValueError("Each plugin class can only be loaded once")
-        return plugins
+    type: Name
+    params: dict[str, Any] = Field(default_factory=dict)
 
 
 class VisionConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     camera: CameraConfig | None = None
-    manager: VisionManagerConfig = Field(default_factory=VisionManagerConfig)
+    plugins: dict[str, PluginConfig] = Field(default_factory=dict)
     record_topics: list[Topic] = Field(default_factory=list)
 
     @classmethod
