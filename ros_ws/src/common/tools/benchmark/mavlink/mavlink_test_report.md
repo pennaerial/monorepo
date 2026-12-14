@@ -67,9 +67,6 @@ Router reduced median latency by 0.30 ms, but all three had occasional slow
 replies. Two short runs per configuration give little evidence about rare
 disconnects or worst-case performance.
 
-[Individual round trips](results/rtts.csv) · [Live message counts](results/messages.csv) ·
-[QGC log matches](results/qgc-check.csv) · [Pooled results](results/summary.csv)
-
 ## CPU, memory and storage
 
 | Matched live trials | MAVProxy | MAVProxy without logs | Router |
@@ -97,8 +94,6 @@ within 0.03 percentage points of one core per trial. Resident memory includes
 shared pages. Linux storage accounting includes buffering and block rounding.
 Latency percentiles pool individual requests across both trials.
 
-[Per-trial measurements](results/trials.csv) · [One-second CPU and I/O samples](results/seconds.csv)
-
 ### Direct QGC check
 
 To check whether the relay and extra probes changed the conclusion, each
@@ -111,9 +106,7 @@ probes. QGC answered three PX4-originated pings during each 30-second check.
 | MAVProxy | 2.259% | 0.565% | 67.06 MiB |
 | Router | 0.115% | 0.029% | 3.52 MiB |
 
-The CPU advantage persisted. The open QGC log ended about 1.6 seconds before
-the last direct check finished, so the [direct results](results/direct.csv)
-should not be used for a frame-loss comparison.
+The CPU advantage persisted. 
 
 ## QGC response time on the laptop
 
@@ -129,7 +122,7 @@ periodic processing on the laptop. A reply to a request 34.973 seconds into
 trial 1 arrived 48.5 ms later, just outside the measurement window. That
 explains the apparent one-reply deficit in the MAVProxy summary.
 
-The [local response times](results/qgc-replies.csv) do not establish how QGC
+The local response times do not establish how QGC
 schedules RTCM traffic. No live `GPS_RTCM_DATA` messages appeared in these
 timed windows. The next check is to timestamp live base input and outgoing
 QGC correction fragments together.
@@ -174,8 +167,6 @@ the queue, the oldest unread fragment can be overwritten. Router reduced
 forwarding delay while preserving that burst pattern. These tests cannot
 attribute the December 12 GNSS outages to the forwarder.
 
-[Pi replay results](results/replay.csv) · [Counts by direction and message ID](results/message-check.csv)
-
 ### Message compatibility
 
 - **Router filtered 12 downlink frames per pass.** All were `COMMAND_LONG`
@@ -192,8 +183,6 @@ attribute the December 12 GNSS outages to the forwarder.
   per pass even with their own heartbeat disabled. Router generated none.
   Check the expected PX4 stream rates when migrating a deployment.
 
-[Desktop comparison runs](results/desktop-replay.csv) · [Desktop message checks](results/desktop-messages.csv)
-
 ## Deployment implications
 
 The [hardware launch](../../../uav/launch/uav_hardware.launch.py) enables
@@ -207,9 +196,3 @@ Repeat the comparison under image collection and recording load with a live
 base. Match telemetry rates and compare correction timing at QGC, the Pi UART,
 PX4's injection queue and the receiver. The lightly loaded Pi 5 measurements
 cannot predict CPU cost on the Pi 4B during the December missions.
-
-The linked CSVs use `standard` for MAVProxy with logs, `nolog` for
-`--no-state` and `router` for MAVLink Router. Live trial IDs 0–5 follow
-execution order. In the replay data, `up` runs toward the aircraft and
-`down` toward the laptop. The `exact_order` field checks RTCM fragments,
-while `up_exact_order` compares the entire stream including generated messages.
