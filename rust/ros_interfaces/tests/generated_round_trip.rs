@@ -78,92 +78,92 @@ round_trip!(
     [sec, nanosec]
 );
 round_trip!(
-    test_0002_example_interfaces_srv_addtwoints_request,
+    test_0002_deployment_interfaces_srv_beginarchiveupload_request,
+    ros_interfaces::deployment_interfaces::srv::BeginArchiveUpload_Request,
+    "deployment_interfaces/srv/BeginArchiveUpload_Request",
+    [filename, archive_size_bytes]
+);
+round_trip!(
+    test_0003_deployment_interfaces_srv_beginarchiveupload_response,
+    ros_interfaces::deployment_interfaces::srv::BeginArchiveUpload_Response,
+    "deployment_interfaces/srv/BeginArchiveUpload_Response",
+    [max_chunk_bytes]
+);
+round_trip!(
+    test_0004_example_interfaces_srv_addtwoints_request,
     ros_interfaces::example_interfaces::srv::AddTwoInts_Request,
     "example_interfaces/srv/AddTwoInts_Request",
     [a, b]
 );
 round_trip!(
-    test_0003_example_interfaces_srv_addtwoints_response,
+    test_0005_example_interfaces_srv_addtwoints_response,
     ros_interfaces::example_interfaces::srv::AddTwoInts_Response,
     "example_interfaces/srv/AddTwoInts_Response",
     [sum]
 );
 round_trip!(
-    test_0004_geometry_msgs_msg_point,
+    test_0006_geometry_msgs_msg_point,
     ros_interfaces::geometry_msgs::msg::Point,
     "geometry_msgs/msg/Point",
     [x, y, z]
 );
 round_trip!(
-    test_0005_geometry_msgs_msg_pose,
+    test_0007_geometry_msgs_msg_pose,
     ros_interfaces::geometry_msgs::msg::Pose,
     "geometry_msgs/msg/Pose",
     [position, orientation]
 );
 round_trip!(
-    test_0006_geometry_msgs_msg_quaternion,
+    test_0008_geometry_msgs_msg_quaternion,
     ros_interfaces::geometry_msgs::msg::Quaternion,
     "geometry_msgs/msg/Quaternion",
     [x, y, z, w]
 );
 round_trip!(
-    test_0007_pennair_deployment_interfaces_srv_beginarchiveupload_request,
-    ros_interfaces::pennair_deployment_interfaces::srv::BeginArchiveUpload_Request,
-    "pennair_deployment_interfaces/srv/BeginArchiveUpload_Request",
-    [filename, archive_size_bytes]
-);
-round_trip!(
-    test_0008_pennair_deployment_interfaces_srv_beginarchiveupload_response,
-    ros_interfaces::pennair_deployment_interfaces::srv::BeginArchiveUpload_Response,
-    "pennair_deployment_interfaces/srv/BeginArchiveUpload_Response",
-    [max_chunk_bytes]
-);
-round_trip!(
-    test_0009_pennair_upload_interfaces_srv_uploadchunk_request,
-    ros_interfaces::pennair_upload_interfaces::srv::UploadChunk_Request,
-    "pennair_upload_interfaces/srv/UploadChunk_Request",
-    [chunk_offset, chunk_bytes]
-);
-round_trip!(
-    test_0010_pennair_upload_interfaces_srv_uploadchunk_response,
-    ros_interfaces::pennair_upload_interfaces::srv::UploadChunk_Response,
-    "pennair_upload_interfaces/srv/UploadChunk_Response",
-    [bytes_received]
-);
-round_trip!(
-    test_0011_rcl_interfaces_msg_log,
+    test_0009_rcl_interfaces_msg_log,
     ros_interfaces::rcl_interfaces::msg::Log,
     "rcl_interfaces/msg/Log",
     [stamp, level, name, msg, file, function, line]
 );
 round_trip!(
-    test_0012_std_msgs_msg_float64,
+    test_0010_std_msgs_msg_float64,
     ros_interfaces::std_msgs::msg::Float64,
     "std_msgs/msg/Float64",
     [data]
 );
 round_trip!(
-    test_0013_std_msgs_msg_int32,
+    test_0011_std_msgs_msg_int32,
     ros_interfaces::std_msgs::msg::Int32,
     "std_msgs/msg/Int32",
     [data]
 );
 round_trip!(
-    test_0014_std_msgs_msg_string,
+    test_0012_std_msgs_msg_string,
     ros_interfaces::std_msgs::msg::String,
     "std_msgs/msg/String",
     [data]
 );
 round_trip!(
-    test_0015_std_srvs_srv_trigger_request,
+    test_0013_std_srvs_srv_trigger_request,
     ros_interfaces::std_srvs::srv::Trigger_Request,
     "std_srvs/srv/Trigger_Request",
     [structure_needs_at_least_one_member]
 );
 round_trip!(
-    test_0016_std_srvs_srv_trigger_response,
+    test_0014_std_srvs_srv_trigger_response,
     ros_interfaces::std_srvs::srv::Trigger_Response,
     "std_srvs/srv/Trigger_Response",
     [success, message]
+);
+round_trip!(
+    test_0015_upload_interfaces_srv_uploadchunk_request,
+    ros_interfaces::upload_interfaces::srv::UploadChunk_Request,
+    "upload_interfaces/srv/UploadChunk_Request",
+    [chunk_offset, chunk_bytes]
+);
+round_trip!(
+    test_0016_upload_interfaces_srv_uploadchunk_response,
+    ros_interfaces::upload_interfaces::srv::UploadChunk_Response,
+    "upload_interfaces/srv/UploadChunk_Response",
+    [bytes_received]
 );

@@ -1,4 +1,4 @@
-module pennair_deployment_interfaces {
+module deployment_interfaces {
   module srv {
     module BeginArchiveUpload_Request_Constants {
       const uint64 MAX_ARCHIVE_SIZE = 268435456;

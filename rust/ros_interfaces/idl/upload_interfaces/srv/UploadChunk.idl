@@ -1,4 +1,4 @@
-module pennair_upload_interfaces {
+module upload_interfaces {
   module srv {
     module UploadChunk_Request_Constants {
       const uint32 MAX_CHUNK_SIZE = 2097152;

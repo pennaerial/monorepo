@@ -2,10 +2,8 @@ use agent::server::{AgentServer, ArchiveDeploymentConfig};
 use bytes::Bytes;
 use gcs::{deployment::upload_archive, ros::RosNode};
 use ros_interfaces::agent_msgs::msg::AgentState;
-use ros_interfaces::pennair_deployment_interfaces::srv::{
-    BeginArchiveUpload, BeginArchiveUpload_Request,
-};
-use ros_interfaces::pennair_upload_interfaces::srv::{UploadChunk, UploadChunk_Request};
+use ros_interfaces::deployment_interfaces::srv::{BeginArchiveUpload, BeginArchiveUpload_Request};
+use ros_interfaces::upload_interfaces::srv::{UploadChunk, UploadChunk_Request};
 use std::{fs, path::Path, process::Command, time::Duration};
 use tokio::{sync::oneshot, time::timeout};
 

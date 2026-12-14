@@ -1,6 +1,6 @@
 use crate::server::ros_service;
 use foxglove::websocket::service::Service;
-use ros_interfaces::pennair_upload_interfaces::srv::{
+use ros_interfaces::upload_interfaces::srv::{
     UploadChunk, UploadChunk_Request, UploadChunk_Response,
 };
 use std::{

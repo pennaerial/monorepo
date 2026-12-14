@@ -1,6 +1,6 @@
 use crate::ros::NodeHandle;
 use bytes::Bytes;
-use ros_interfaces::pennair_upload_interfaces::srv::{UploadChunk, UploadChunk_Request};
+use ros_interfaces::upload_interfaces::srv::{UploadChunk, UploadChunk_Request};
 use std::{ops::Range, time::Duration};
 
 /// Sends file bytes after the caller has started an upload on this connection.

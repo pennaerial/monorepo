@@ -1,9 +1,7 @@
 use crate::ros::{NodeError, NodeHandle};
 use crate::upload::upload_chunks;
 use bytes::Bytes;
-use ros_interfaces::pennair_deployment_interfaces::srv::{
-    BeginArchiveUpload, BeginArchiveUpload_Request,
-};
+use ros_interfaces::deployment_interfaces::srv::{BeginArchiveUpload, BeginArchiveUpload_Request};
 use std::{ops::Range, time::Duration};
 
 /// Starts an upload, then reads and sends one chunk at a time.

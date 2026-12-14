@@ -1,6 +1,6 @@
 use crate::{server::ros_service, upload::FileUploads};
 use foxglove::websocket::service::Service;
-use ros_interfaces::pennair_deployment_interfaces::srv::{
+use ros_interfaces::deployment_interfaces::srv::{
     BeginArchiveUpload, BeginArchiveUpload_Request, BeginArchiveUpload_Response,
 };
 use std::{
@@ -33,7 +33,7 @@ impl ArchiveDeploymentConfig {
     /// Enables uploads when the default installer is present or an installer is configured.
     pub fn from_env() -> Result<Option<Self>, Box<dyn std::error::Error>> {
         let home = env::var_os("HOME").map(PathBuf::from);
-        let installer = match env::var_os("PENNAIR_AGENT_INSTALLER") {
+        let installer = match env::var_os("AGENT_INSTALLER") {
             Some(path) => PathBuf::from(path),
             None => {
                 let Some(default_path) = home
@@ -48,10 +48,10 @@ impl ArchiveDeploymentConfig {
                 default_path
             }
         };
-        let root = env::var_os("PENNAIR_AGENT_ROOT")
+        let root = env::var_os("AGENT_DEPLOY_ROOT")
             .map(PathBuf::from)
             .or_else(|| home.map(|home| home.join("pennair-deploy")))
-            .ok_or("Set HOME or PENNAIR_AGENT_ROOT to locate the deployment directory.")?;
+            .ok_or("Set HOME or AGENT_DEPLOY_ROOT to locate the deployment directory.")?;
         Ok(Some(Self::new(root, installer)?))
     }
 }

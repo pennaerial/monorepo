@@ -47,6 +47,6 @@ npx @tailwindcss/cli -i ./input.css -o ./assets/tailwind.css --watch
 Run the desktop app from `rust/gcs/` with hot patching enabled.
 
 ```bash
-dx serve --desktop --hot-patch
+dx serve --hot-patch
 ```
 
