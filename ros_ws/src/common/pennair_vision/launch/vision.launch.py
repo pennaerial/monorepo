@@ -53,7 +53,9 @@ def launch_setup(context) -> list[Action]:
                     {
                         "camera_topic": camera_topic,
                         "plugin_names": list(vision.plugins),
-                        "plugins": {name: plugin.model_dump() for name, plugin in vision.plugins.items()}
+                        "plugins": {
+                            name: plugin.model_dump() for name, plugin in vision.plugins.items()
+                        },
                     }
                 ],
                 extra_arguments=[
