@@ -43,17 +43,19 @@ def launch_setup(context) -> list[Action]:
     record_topics = vision.record_topics if is_truthy(config[Args.RECORD]) else []
 
     composable_nodes = []
-    debug_rate_label = "n/a"
-    if vision.manager.plugins:
-        manager_params = {**vision.manager.model_dump(), "camera_topic": camera_topic}
-        debug_rate = vision.manager.debug_image_rate
-        debug_rate_label = "unthrottled" if debug_rate == 0.0 else f"{debug_rate} Hz"
+    if vision.plugins:
         composable_nodes.append(
             ComposableNode(
                 package="pennair_vision",
                 plugin="pennair_vision::VisionManager",
                 name=node_name,
-                parameters=[manager_params],
+                parameters=[
+                    {
+                        "camera_topic": camera_topic,
+                        "plugin_names": list(vision.plugins),
+                        "plugins": {name: plugin.model_dump() for name, plugin in vision.plugins.items()}
+                    }
+                ],
                 extra_arguments=[
                     {"use_intra_process_comms": True},
                 ],
@@ -62,8 +64,7 @@ def launch_setup(context) -> list[Action]:
 
     logger.info(
         f"Vision configuration: {vision_config or 'driver defaults'} | "
-        f"Camera topic: {camera_topic} | Plugins: {vision.manager.plugins} | "
-        f"Debug image rate: {debug_rate_label} | Recording: {record_topics}"
+        f"Camera topic: {camera_topic} | Plugins: {list(vision.plugins)} | Recording: {record_topics}"
     )
 
     if not sim:
