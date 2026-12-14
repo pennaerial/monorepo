@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+cdr = "0.2.4"
 ros_interfaces = { workspace = true }
+thiserror = "2.0.21"
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 zenoh = "1.9.0"
