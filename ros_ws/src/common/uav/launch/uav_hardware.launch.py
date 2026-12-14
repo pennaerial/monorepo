@@ -54,7 +54,7 @@ class Args(StrEnum):
     VISION_CONFIG = "vision_config"
     FLIGHT_BAG = "flight_bag"
     ENABLE_ULOG = "ulog"
-    FORWARD_QGC = "mavproxy"  # Keep the existing launch argument for deployed missions.
+    ENABLE_MAVLINK_ROUTER = "mavlink"
     PEERS = "peers"
     CHECK_DDS = "check_dds"
     TRACE = "trace"
@@ -90,7 +90,7 @@ def launch_setup(context) -> list[Action]:
     vehicle_ns = f"uav_{ns_id}"
 
     enable_ulog = is_truthy(config[Args.ENABLE_ULOG])
-    forward_qgc = is_truthy(config[Args.FORWARD_QGC])
+    enable_mavlink_router = is_truthy(config[Args.ENABLE_MAVLINK_ROUTER])
 
     # PRINTING HEADER
     # logger.debug(f"ENV VAR DETECTED: PENNAIR_PX4_PATH={PENNAIR_PX4_PATH}")
@@ -100,7 +100,7 @@ def launch_setup(context) -> list[Action]:
     logger.debug(f"ROS Domain:          {pi if pi is not None else 'unchanged'}")
     logger.debug(f"PX4 Airframe:        {airframe}")
     logger.debug(f"Enable ULOG:         {enable_ulog}")
-    logger.debug(f"Forward to QGC:      {forward_qgc}")
+    logger.debug(f"Forward to QGC:      {enable_mavlink_router}")
     ## create actions
 
     mode_manager = Node(
@@ -200,14 +200,14 @@ def launch_setup(context) -> list[Action]:
             )
         )
 
-    # One router owns the MAVLink UART. Disable its default TCP listener.
-    if forward_qgc or enable_ulog:
-        router_cmd = ["mavlink-routerd", "-t", "0"]
-        if forward_qgc:
-            router_cmd.extend(["-e", "10.10.0.254:14550"])
+    # use mavlink router to route mavlink to QGC/Ulogger
+    if enable_mavlink_router or enable_ulog:
+        router_cmd = ["mavlink-routerd", "-t", "0"]  # disables default TCP server
+        if enable_mavlink_router:
+            router_cmd.extend(["-e", "10.10.0.254:14550"])  # ground station ip:udp_port on bat0
         if enable_ulog:
             router_cmd.extend(["-e", ULOG_ENDPOINT])
-        router_cmd.append(f"{MAVLINK_UART}:921600")
+        router_cmd.append(f"{MAVLINK_UART}:921600")  # UART to FC with baud rate 921600
 
         router = ExecuteProcess(
             cmd=router_cmd,
@@ -221,7 +221,7 @@ def launch_setup(context) -> list[Action]:
         if enable_ulog:
 
             def stop_router_after_logger(_event, context):
-                if context.is_shutdown or not forward_qgc:
+                if context.is_shutdown or not enable_mavlink_router:
                     context.emit_event_sync(
                         SignalProcess(
                             signal_number=signal.SIGTERM, process_matcher=matches_action(router)
@@ -326,8 +326,8 @@ def generate_launch_description():
                 description="Record PX4 ULog through mavlink-routerd even if QGC forwarding is off.",
             ),
             DeclareLaunchArgument(
-                Args.FORWARD_QGC,
-                default_value="true",
+                Args.ENABLE_MAVLINK_ROUTER,
+                default_value="false",
                 description="Forward MAVLink to QGC at 10.10.0.254:14550 through mavlink-routerd.",
             ),
             DeclareLaunchArgument(

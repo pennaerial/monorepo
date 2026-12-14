@@ -68,7 +68,6 @@ On existing Pis, run the production dependency sync in step 1 before pushing
 the new launch. ROS starts the router, so leave the MAVLink UART free of other
 forwarders and standalone services.
 
-The launch keeps the existing `mavproxy` argument for compatibility.
-`mavproxy:=false` disables forwarding to the laptop. The optional
+Use `mavlink:=true` enables forwarding to the laptop. The optional
 `ulog:=true` adds a local endpoint at `127.0.0.1:14551` even when forwarding
 to QGC is off. With both options off, the router stays stopped.
