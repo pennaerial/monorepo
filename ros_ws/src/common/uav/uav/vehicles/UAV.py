@@ -676,5 +676,10 @@ class UAV(Vehicle):
             VehicleLocalPosition,
             self.px4_transport_path("out/vehicle_local_position_v1"),
             self._vehicle_local_position_callback,
-            qos_profile,
+            # Feedback must use the newest state, not drain an old telemetry queue.
+            QoSProfile(
+                depth=1,
+                reliability=qos_profile.reliability,
+                durability=qos_profile.durability,
+            ),
         )

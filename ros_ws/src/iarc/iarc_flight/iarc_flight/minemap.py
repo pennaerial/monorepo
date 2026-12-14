@@ -1,0 +1,138 @@
+"""PLACEHOLDER mapping: flat-ground projection and nearest-neighbour averaging.
+
+Partially functional for the downward simulation camera. Expand with calibrated
+camera mounting, terrain geometry, uncertainty and confirmed mine tracks.
+Ground truth is never an input to this module.
+"""
+
+import json
+import math
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import numpy as np
+
+
+@dataclass(frozen=True)
+class PixelDetection:
+    u: float
+    v: float
+    confidence: float
+
+
+@dataclass(frozen=True)
+class FrameContext:
+    stamp: float
+    position: tuple[float, float, float]  # Local NED, approximately matched to image exposure time.
+    attitude: tuple[float, float, float, float]  # PX4 wxyz: FRD body -> NED.
+    k: tuple[float, ...]  # Rectilinear CameraInfo K, row-major.
+    width: int
+    height: int
+
+
+def body_to_ned(quaternion) -> np.ndarray:
+    """Normalize a wxyz attitude quaternion and return its body-to-NED rotation."""
+    q = np.asarray(quaternion, dtype=float)
+    if not np.all(np.isfinite(q)) or np.linalg.norm(q) < 1e-9:
+        raise ValueError("Invalid body attitude")
+    w, x, y, z = q / np.linalg.norm(q)
+    return np.array(
+        [
+            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+        ]
+    )
+
+
+class FrameProjector:
+    """Cache camera geometry once for all detections belonging to one image."""
+
+    def __init__(self, context, camera_offset_frd=(0, 0, -0.1), ground_z=0.0):
+        """Prepare the optical-to-NED transform and camera position at exposure."""
+        k = np.asarray(context.k, dtype=float).reshape(3, 3)
+        if not np.all(np.isfinite(k)) or k[0, 0] <= 0 or k[1, 1] <= 0:
+            raise ValueError("Invalid camera intrinsics")
+        rotation = body_to_ned(context.attitude)
+        optical_to_body = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]])
+        self.rays = rotation @ optical_to_body @ np.linalg.inv(k)
+        self.camera = np.asarray(context.position) + rotation @ np.asarray(camera_offset_frd)
+        self.context, self.ground_z = context, ground_z
+        if not np.all(np.isfinite(self.camera)) or not math.isfinite(ground_z):
+            raise ValueError("Invalid camera position or ground plane")
+
+    def project(self, detection: PixelDetection) -> np.ndarray | None:
+        """Intersect a valid pixel ray with the configured flat NED ground plane."""
+        if not (0 <= detection.u < self.context.width and 0 <= detection.v < self.context.height):
+            return None
+        if not math.isfinite(detection.confidence) or not 0 <= detection.confidence <= 1:
+            return None
+        ray = self.rays @ [detection.u, detection.v, 1.0]
+        if not np.all(np.isfinite(ray)) or ray[2] <= 1e-8:
+            return None
+        distance = (self.ground_z - self.camera[2]) / ray[2]
+        return self.camera + distance * ray if distance > 0 else None
+
+
+@dataclass
+class MineEstimate:
+    id: int
+    position: list[float]
+    confidence: float
+    observations: int
+    first_seen: float
+    last_seen: float
+
+
+class MineMap:
+    # TODO: add tentative/confirmed mines and uncertainty-aware observation association.
+    # Do this after pose synchronization is validated with a real image detector.
+
+    def __init__(self, association_radius=0.1, camera_offset_frd=(0, 0, -0.1), ground_z=0.0):
+        """Create an empty local map with a horizontal observation-matching radius."""
+        self.association_radius = association_radius
+        self.mines: list[MineEstimate] = []
+        self.camera_offset_frd, self.ground_z = camera_offset_frd, ground_z
+
+    def add_frame(self, context: FrameContext, detections) -> None:
+        """Project pixel centres and merge nearby observations. Replace this to improve mapping."""
+        projector = FrameProjector(context, self.camera_offset_frd, self.ground_z)
+        for detection in detections:
+            point = projector.project(detection)
+            if point is not None:
+                self.observe(point, detection.confidence, context.stamp)
+
+    def observe(self, point, confidence: float, stamp: float) -> None:
+        """Merge a valid observation into a nearby estimate, or create a new mine ID."""
+        point = np.asarray(point, dtype=float)
+        if (
+            point.shape != (3,)
+            or not np.all(np.isfinite(point))
+            or not math.isfinite(confidence)
+            or not 0 <= confidence <= 1
+            or not math.isfinite(stamp)
+        ):
+            return
+        # TODO: use uncertainty and track confirmation instead of a fixed merge radius.
+        x, y = point[:2].tolist()
+        distances = [math.hypot(x - m.position[0], y - m.position[1]) for m in self.mines]
+        if distances and min(distances) <= self.association_radius:
+            mine = self.mines[int(np.argmin(distances))]
+            n = mine.observations
+            # Running means give each observation equal weight.
+            mine.position = ((np.asarray(mine.position) * n + point) / (n + 1)).tolist()
+            mine.confidence = (mine.confidence * n + confidence) / (n + 1)
+            mine.observations += 1
+            mine.first_seen = min(mine.first_seen, stamp)
+            mine.last_seen = max(mine.last_seen, stamp)
+        else:
+            self.mines.append(
+                MineEstimate(len(self.mines), point.tolist(), confidence, 1, stamp, stamp)
+            )
+
+    def save(self, path: Path, metadata: dict) -> None:
+        """Write the current local-NED map and survey metadata as JSON."""
+        payload = {**metadata, "frame": "local_ned", "mines": [asdict(m) for m in self.mines]}
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n")

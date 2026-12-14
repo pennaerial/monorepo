@@ -8,12 +8,15 @@
   <license>TODO: License declaration</license>
 
   <depend>rclpy</depend>
+  <depend>sensor_msgs</depend>
+  <depend>rosgraph_msgs</depend>
   <depend>px4_msgs</depend>
   <depend>uav</depend>
   <depend>vehicle_common</depend>
   <depend>std_srvs</depend>
   <depend>rcl_interfaces</depend>
   <depend>python3-numpy</depend>
+  <exec_depend>python3-opencv</exec_depend>
   <depend>python3-matplotlib</depend>
   <depend>python3-scipy</depend>
 

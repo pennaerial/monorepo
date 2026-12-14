@@ -1,0 +1,93 @@
+import json
+import math
+from dataclasses import replace
+
+import numpy as np
+import pytest
+from iarc_flight.minemap import (
+    FrameContext,
+    FrameProjector,
+    MineMap,
+    PixelDetection,
+)
+
+
+@pytest.fixture
+def frame():
+    return FrameContext(
+        1.0, (10, 20, -3), (1, 0, 0, 0), (100, 0, 100, 0, 100, 100, 0, 0, 1), 200, 200
+    )
+
+
+def test_downward_projection_axes_and_mount_offset(frame):
+    np.testing.assert_allclose(
+        FrameProjector(frame).project(PixelDetection(100, 100, 1)), [10, 20, 0]
+    )
+    np.testing.assert_allclose(
+        FrameProjector(frame).project(PixelDetection(150, 100, 1)), [10, 21.55, 0]
+    )
+    np.testing.assert_allclose(
+        FrameProjector(frame).project(PixelDetection(100, 50, 1)), [11.55, 20, 0]
+    )
+    rotated = replace(frame, attitude=(math.sqrt(0.5), 0, 0, math.sqrt(0.5)))
+    np.testing.assert_allclose(
+        FrameProjector(rotated).project(PixelDetection(150, 100, 1)), [8.45, 20, 0]
+    )
+
+
+def test_reject_bad_pixels_calibration_attitude_and_upward_rays(frame):
+    for pixel in [
+        PixelDetection(-1, 0, 1),
+        PixelDetection(200, 0, 1),
+        PixelDetection(100, 100, float("nan")),
+    ]:
+        assert FrameProjector(frame).project(pixel) is None
+    centre = PixelDetection(100, 100, 1)
+    for bad_frame in (replace(frame, k=(0,) * 9), replace(frame, attitude=(0, 0, 0, 0))):
+        with pytest.raises(ValueError):
+            FrameProjector(bad_frame)
+    assert FrameProjector(replace(frame, attitude=(0, 1, 0, 0))).project(centre) is None
+    assert FrameProjector(replace(frame, position=(0, 0, 3))).project(centre) is None
+
+
+def test_mapping_association_and_json(tmp_path):
+    mine_map = MineMap(0.1)
+    mine_map.observe([1, 2, 0], 0.8, 10)
+    mine_map.observe([1.02, 2.02, 0], 1.0, 11)
+    mine_map.observe([2, 2, 0], 0.7, 12)
+    mine_map.observe([float("nan"), 2, 0], 1, 13)
+    assert len(mine_map.mines) == 2
+    a = mine_map.mines[0]
+    np.testing.assert_allclose(a.position, [1.01, 2.01, 0])
+    assert a.observations == 2
+    assert a.confidence == pytest.approx(0.9)
+    assert (a.first_seen, a.last_seen) == (10, 11)
+    path = tmp_path / "nested" / "map.json"
+    mine_map.save(path, {"detector": "test"})
+    data = json.loads(path.read_text())
+    assert data["frame"] == "local_ned"
+    assert data["mines"][0]["observations"] == 2
+    assert len(list(path.parent.iterdir())) == 1  # No temporary file left behind.
+
+
+def test_empty_map_exports_without_inventing_mines(tmp_path):
+    path = tmp_path / "map.json"
+    MineMap().save(path, {})
+    assert json.loads(path.read_text())["mines"] == []
+
+
+def test_frame_projection_is_cached(frame, monkeypatch):
+    from iarc_flight import minemap
+
+    original = minemap.FrameProjector
+    builds = []
+
+    def projector(*args):
+        builds.append(args)
+        return original(*args)
+
+    monkeypatch.setattr(minemap, "FrameProjector", projector)
+    mine_map = MineMap()
+    mine_map.add_frame(frame, [PixelDetection(100, 100, 1)] * 10)
+    assert len(builds) == 1
+    assert mine_map.mines[0].observations == 10

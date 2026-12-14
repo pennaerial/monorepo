@@ -69,7 +69,7 @@ class WorldNode(Node, ABC):
     def spawn_entities(self, entities: list[Entity]) -> bool:
         success = True
         for entity in entities:
-            self.get_logger().info(f"Spawning {entity.name}")
+            self.get_logger().debug(f"Spawning {entity.name}")
             success = self.spawn_entity(entity) and success
         return success
 
@@ -93,7 +93,7 @@ class WorldNode(Node, ABC):
             return
 
         if getattr(response, "success", False):
-            self.get_logger().info(f"Spawned entity successfully: {name}")
+            self.get_logger().debug(f"Spawned entity successfully: {name}")
             return
 
         status_message = getattr(response, "status_message", "unknown error")
