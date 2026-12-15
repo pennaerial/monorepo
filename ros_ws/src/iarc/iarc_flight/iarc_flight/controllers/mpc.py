@@ -33,18 +33,32 @@ class MPCController(Controller):
     """
 
     def __init__(self, c: MPCConfig) -> None:
-        import cvxpy as cp  # only needed when a mission uses MPC
+        import cvxpy as cp  # Only needed when a mission uses MPC
 
         self.c = c
-        n, dt = c.horizon, c.dt
-        eye, zero = np.eye(3), np.zeros((3, 3))
-        A = np.block([[eye, dt * eye], [zero, eye]])
-        B = np.vstack([0.5 * dt**2 * eye, dt * eye])
+        n = c.horizon
 
         self.x0 = cp.Parameter(6)
         self.ref = cp.Parameter((6, n + 1))
         self.x = cp.Variable((6, n + 1))
         self.u = cp.Variable((3, n))
+
+        cost, constraints = self._cost_and_constraints()
+        self.problem = cp.Problem(cp.Minimize(cost), constraints)
+        self.solver = self._solver()
+
+        # The first solve compiles the problem and is slow, so do it before flight
+        self._solve(np.zeros(6), np.zeros((6, n + 1)))
+
+    def _cost_and_constraints(self):
+        """Build the tracking cost and constraints, allowing subclasses to extend this and add their own."""
+        import cvxpy as cp  # Only needed when a mission uses MPC
+
+        c = self.c
+        n, dt = c.horizon, c.dt
+        eye, zero = np.eye(3), np.zeros((3, 3))
+        A = np.block([[eye, dt * eye], [zero, eye]])
+        B = np.vstack([0.5 * dt**2 * eye, dt * eye])
 
         position = c.position_weights or (c.position_weight,) * 3
         w = np.sqrt([*position] + [c.velocity_weight] * 3).reshape(6, 1)
@@ -59,11 +73,13 @@ class MPCController(Controller):
                 cp.abs(self.u[2, k]) <= c.max_vertical_accel,
                 cp.abs(self.x[3:, k + 1]) <= c.max_speed,
             ]
-        self.problem = cp.Problem(cp.Minimize(cost), constraints)
-        self.solver = cp.OSQP
+        return cost, constraints
 
-        # The first solve compiles the problem and is slow, so do it before flight
-        self._solve(np.zeros(6), np.zeros((6, n + 1)))
+    def _solver(self):
+        """Solver for this problem, can be overridden by subclasses to use a different solver."""
+        import cvxpy as cp  # Only needed when a mission uses MPC
+
+        return cp.OSQP
 
     def _solve(self, state: np.ndarray, ref: np.ndarray) -> bool:
         self.x0.value, self.ref.value = state, ref

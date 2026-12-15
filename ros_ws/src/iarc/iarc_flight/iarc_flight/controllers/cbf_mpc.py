@@ -2,12 +2,9 @@ from __future__ import annotations
 
 from typing import Literal
 
-import numpy as np
 from pydantic import ConfigDict, model_validator
 
-from iarc_flight.controllers.base import Controller
-from iarc_flight.controllers.mpc import MPCConfig
-from iarc_flight.trajectories.base import Trajectory, TrajectoryPoint
+from iarc_flight.controllers.mpc import MPCConfig, MPCController
 
 
 class CBFMPCConfig(MPCConfig):
@@ -35,54 +32,27 @@ class CBFMPCConfig(MPCConfig):
         return CBFMPCController(self)
 
 
-class CBFMPCController(Controller):
-    """
-    Linear MPC on a double integrator: state is position + velocity, input is acceleration.
-    Plans `horizon` steps along the trajectory within the limits and sends PX4 the first step.
-    """
+class CBFMPCController(MPCController):
+    """MPCController plus a control barrier function for the ground.
+    The plan may approach h_min only as fast as floor_alpha allows."""
 
-    def __init__(self, c: CBFMPCConfig) -> None:
-        import cvxpy as cp  # only needed when a mission uses MPC
+    def _cost_and_constraints(self):
+        import cvxpy as cp  # Only import cvxpy if this controller is actually used
 
-        self.c = c
-        n, dt = c.horizon, c.dt
-        eye, zero = np.eye(3), np.zeros((3, 3))
-        A = np.block([[eye, dt * eye], [zero, eye]])
-        B = np.vstack([0.5 * dt**2 * eye, dt * eye])
+        cost, constraints = super()._cost_and_constraints()
 
-        self.x0 = cp.Parameter(6)
-        self.ref = cp.Parameter((6, n + 1))
-        self.x = cp.Variable((6, n + 1))
-        self.u = cp.Variable((3, n))
+        self.s_g = cp.Variable(self.c.horizon, nonneg=True)  # Slack for the ground barrier
+        h_g = -self.x[2, :] - self.c.h_min  # Margin above the floor, per planned step
 
-        position = c.position_weights or (c.position_weight,) * 3
-        w = np.sqrt([*position] + [c.velocity_weight] * 3).reshape(6, 1)
-        tracking = cp.sum_squares(cp.multiply(w, self.x - self.ref))
-        cost = tracking + c.accel_weight * cp.sum_squares(self.u)
-        a_xy_max = 9.81 * np.tan(np.deg2rad(c.max_tilt_deg))
-        constraints = [self.x[:, 0] == self.x0]
-        for k in range(n):
-            constraints += [
-                self.x[:, k + 1] == A @ self.x[:, k] + B @ self.u[:, k],
-                cp.abs(self.u[:2, k]) <= a_xy_max,
-                cp.abs(self.u[2, k]) <= c.max_vertical_accel,
-                cp.abs(self.x[3:, k + 1]) <= c.max_speed,
-            ]
-        self.problem = cp.Problem(cp.Minimize(cost), constraints)
-        self.solver = cp.OSQP
+        # Add CBF Constraints: h_g[k+1] >= (1 - gamma_g) * h_g[k] - s_g[k]
+        constraints += [h_g[1:] >= (1 - self.c.gamma_g) * h_g[:-1] - self.s_g]
 
-        # The first solve compiles the problem and is slow, so do it before flight
-        self._solve(np.zeros(6), np.zeros((6, n + 1)))
+        # Add CBF Costs
+        cost += self.c.rho * cp.sum(self.s_g)  # Penalize slack in the cost
 
-    def _solve(self, state: np.ndarray, ref: np.ndarray) -> bool:
-        self.x0.value, self.ref.value = state, ref
-        self.problem.solve(solver=self.solver, warm_start=True)
-        return self.problem.status in ("optimal", "optimal_inaccurate")
+        return cost, constraints
 
-    def step(self, state: np.ndarray, trajectory: Trajectory, t: float) -> TrajectoryPoint:
-        points = [trajectory.sample(t + k * self.c.dt) for k in range(self.c.horizon + 1)]
-        ref = np.array([np.concatenate([p.position, p.velocity]) for p in points]).T
-        if not np.all(np.isfinite(state)) or not self._solve(state, ref):
-            return points[0]  # fall back to the raw reference
-        x1 = self.x.value[:, 1]  # planned state one step ahead
-        return TrajectoryPoint(x1[:3], x1[3:], self.u.value[:, 0], points[0].yaw)
+    def _solver(self):
+        import cvxpy as cp  # Only import cvxpy if this controller is actually used
+
+        return cp.CLARABEL
