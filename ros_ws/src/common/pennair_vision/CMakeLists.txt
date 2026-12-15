@@ -39,7 +39,19 @@ rosidl_generate_interfaces(${PROJECT_NAME}
 
 generate_parameter_library(
     vision_manager_parameters
-    config/vision_manager_params.schema.yaml
+    config/schemas/vision_manager_params.schema.yaml
+)
+generate_parameter_library(
+    basic_vision_parameters
+    config/schemas/basic_vision.schema.yaml
+)
+generate_parameter_library(
+    vision_republisher_parameters
+    config/schemas/vision_republisher.schema.yaml
+)
+generate_parameter_library(
+    apriltag_parameters
+    config/schemas/apriltag.schema.yaml
 )
 
 add_library(vision_manager_component SHARED
@@ -106,7 +118,7 @@ target_include_directories(lazy_camera_publisher PUBLIC
     $<INSTALL_INTERFACE:include>
 )
 
-ament_target_dependencies(vision_plugins
+ament_target_dependencies(vision_plugins PUBLIC
     rclcpp
     rosidl_runtime_cpp
     pluginlib
@@ -122,12 +134,12 @@ rosidl_get_typesupport_target(cpp_typesupport_target
 )
 
 target_link_libraries(vision_plugins
-    "${cpp_typesupport_target}"
+    PUBLIC "${cpp_typesupport_target}" apriltag::apriltag
+    PRIVATE basic_vision_parameters vision_republisher_parameters apriltag_parameters
 )
 
 target_compile_features(vision_plugins PUBLIC cxx_std_20)
 target_compile_features(lazy_camera_publisher PUBLIC cxx_std_20)
-target_link_libraries(vision_plugins apriltag::apriltag)
 
 pluginlib_export_plugin_description_file(pennair_vision plugins.xml)
 

@@ -28,7 +28,7 @@ disable_fw_kms_setup=1
 # Enable the serial pins
 enable_uart=1
 
-# Camera Module 3 is configured explicitly on Pi 4B and CM4.
+# Camera Module 3 is configured explicitly on Pi 4B, CM4 and CM5.
 camera_auto_detect=0
 display_auto_detect=1
 
@@ -62,5 +62,10 @@ dtoverlay=uart5
 camera_auto_detect=1
 dtoverlay=uart0-pi5
 dtoverlay=uart4-pi5
+
+[cm5]
+camera_auto_detect=0
+# auto-detect doesn't work for cm5, so explicit define cam0
+dtoverlay=imx708,cam0
 
 [all]

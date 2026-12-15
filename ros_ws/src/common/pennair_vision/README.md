@@ -23,11 +23,15 @@ camera:
   format: RGB888
   width: 1280
 
-manager:
-  plugins:
-    - pennair_vision::AprilTagPlugin
-    - pennair_vision::VisionRepublisher
-  debug_image_rate: 5.0
+plugins:
+  apriltag:
+    type: pennair_vision::AprilTagPlugin
+    params:
+      debug_image_rate: 5.0
+  republisher:
+    type: pennair_vision::VisionRepublisher
+    params:
+      debug_image_rate: 15.0
 
 record_topics:
   - cv/apriltag/result
@@ -42,8 +46,6 @@ At hardware launch, the libcamera Python bindings identify the first camera.
 The launcher selects its 2×2 binned sensor mode automatically. For the example
 above, IMX219 uses `1640:1232` and requests 1280×962, while IMX708 uses
 `2304:1296` and requests 1280×720. The driver sets the capture rate.
-`debug_image_rate` limits each plugin's debug images independently. Set it to
-`0` for unlimited debug output.
 
 For older presets, move `camera.parameters.format` to `camera.format` and rename
 `output_width` and `output_height` to `width` and `height`. Remove the nested
@@ -51,8 +53,16 @@ For older presets, move `camera.parameters.format` to `camera.format` and rename
 
 ## Plugins
 
-`manager.plugins` selects the classes to load from [plugins.xml](plugins.xml).
-Each class can appear once. Omit the list for a camera-only preset.
+Each key under `plugins` names an instance. Its `type` selects a class from
+[plugins.xml](plugins.xml). Omit `plugins` for a camera-only preset.
+
+Each plugin defines its own settings in [config/schemas](config/schemas).
+Set `params.debug_image_rate` in Hz for each instance. All three plugins
+default to `5.0`. Use `0.0` for unlimited debug output.
+
+The instance name determines the output topics `cv/<name>/debug` and
+`cv/<name>/result`. Two instances of the same class can use different rates
+and publish on separate topics.
 
 ## Calibration
 
