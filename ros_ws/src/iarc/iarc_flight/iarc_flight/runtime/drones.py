@@ -30,3 +30,18 @@ class DroneShare:
         self.vehicle = vehicle
         self.seq = 0  # Counts our messages, so receivers can spot gaps
         self.pub = node.create_publisher(DroneState, f"/{vehicle.name}/shared/state", SHARED_QOS)
+        self.timer = node.create_timer(0.1, self.publish)  # 10 Hz, the MPC's rate
+
+    def publish(self) -> None:
+        gpos, lpos = self.vehicle.global_position, self.vehicle.local_position
+        if gpos is None or lpos is None or not (gpos.lat_lon_valid and gpos.alt_valid):
+            return  # No trustworthy position yet, say nothing rather than something wrong
+        msg = DroneState()
+        msg.stamp = self.node.get_clock().now().to_msg()
+        msg.vehicle_name = self.vehicle.name
+        msg.seq = self.seq
+        msg.lat, msg.lon, msg.alt = gpos.lat, gpos.lon, gpos.alt
+        msg.eph, msg.epv = gpos.eph, gpos.epv
+        msg.velocity_ned = [lpos.vx, lpos.vy, lpos.vz]
+        self.pub.publish(msg)
+        self.seq += 1
