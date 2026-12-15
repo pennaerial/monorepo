@@ -1,7 +1,11 @@
 use dioxus::prelude::*;
 
 #[component]
-pub fn Button(label: String, onclick: EventHandler<MouseEvent>) -> Element {
+pub fn Button(
+    label: String,
+    onclick: EventHandler<MouseEvent>,
+    #[props(default)] disabled: bool,
+) -> Element {
     rsx! {
         button {
             class: "\
@@ -19,6 +23,7 @@ pub fn Button(label: String, onclick: EventHandler<MouseEvent>) -> Element {
                 dark:bg-zinc-50 dark:text-zinc-900 \
                 dark:hover:bg-zinc-200",
             onclick,
+            disabled,
             "{label}"
         }
     }
