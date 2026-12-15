@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from typing import Literal
 
 import numpy as np
-from pydantic import ConfigDict, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 from iarc_flight.controllers.mpc import MPCConfig, MPCController
 from iarc_flight.trajectories.base import Trajectory, TrajectoryPoint
@@ -25,13 +25,16 @@ def predict_constant_velocity(q, w, dt: float, horizon: int) -> np.ndarray:
     return np.column_stack([q + k * dt * w for k in range(horizon + 1)])
 
 
-def linearize_drone_cbf(p_nom, q_pred, p_now, d_safe: float) -> tuple[np.ndarray, np.ndarray]:
+def linearize_drone_cbf(
+    p_nom, q_pred, p_now, d_safe: float, rotation: float = 0.0
+) -> tuple[np.ndarray, np.ndarray]:
     """Linearize the drone CBF constraint.
     Tangent-plane walls, one per plan step, linearized at the nominal plan.
     p_nom: (3, N+1) nominal planned positions for this drone
     q_pred: (3, N+1) other drone's predicted positions
     p_now: (3,) current position of this drone
     d_safe: minimum allowed distance between the drones
+    rotation: angle in rad to turn each wall toward this drone's right (right-hand rule)
     returns: (n, c) such that n^T x >= c is a linear approximation of ||x - q_pred|| >= d_safe"""
     p_nom = np.asarray(p_nom, dtype=float)
     q_pred = np.asarray(q_pred, dtype=float)
@@ -51,6 +54,12 @@ def linearize_drone_cbf(p_nom, q_pred, p_now, d_safe: float) -> tuple[np.ndarray
     dist = np.linalg.norm(diff, axis=0)  # Final lengths, with every column patched to be nonzero
 
     n = diff / dist  # Normal vector pointing from the other drone to this drone
+    # Right-hand rule: turn n toward our right, r = n x z_down = (n_y, -n_x, 0), so drones pass
+    # on the same side instead of stalling head-on. n stays a unit vector, so the wall stays safe
+    r = np.stack([n[1], -n[0], np.zeros_like(n[0])])
+    r_len = np.linalg.norm(r, axis=0)
+    turn = r_len > 1e-3  # Other drone straight above or below: no "right", leave n as is
+    n[:, turn] = np.cos(rotation) * n[:, turn] + np.sin(rotation) * r[:, turn] / r_len[turn]
     # Wall per step: n_k . p_k >= c_k keeps p_k at least d_safe from q_k on n_k's side
     c = np.sum(n * q_pred, axis=0) + d_safe
 
@@ -72,6 +81,8 @@ class CBFMPCConfig(MPCConfig):
     d_safe: float = 1.0  # m, minimum distance between drones
     drone_alpha: float = 4.0  # 1/s, max closing speed = drone_alpha * margin
     max_drones: int = 3  # Maximum number of drones to consider in the CBF constraints
+    # rad, turns each drone wall toward our right so drones pass on the same side instead of stalling
+    rotation_angle: float = Field(0.0, ge=0.0, le=0.785)
 
     @property
     def gamma_g(self) -> float:
@@ -172,7 +183,9 @@ class CBFMPCController(MPCController):
         # One wall per slot
         for j in range(self.c.max_drones):
             if j < len(self._drones):
-                n_d, c_d = linearize_drone_cbf(p_nom, self._drones[j], state[:3], self.c.d_safe)
+                n_d, c_d = linearize_drone_cbf(
+                    p_nom, self._drones[j], state[:3], self.c.d_safe, rotation=self.c.rotation_angle
+                )
             else:
                 n_d, c_d = np.zeros((3, self.c.horizon + 1)), np.full(self.c.horizon + 1, PARKED_C)
             self.n_d[j].value, self.c_d[j].value = n_d, c_d

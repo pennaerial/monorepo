@@ -271,23 +271,31 @@ def crossing_drone(t: float) -> tuple[np.ndarray, np.ndarray]:
     return np.array([4.0, -4.0, -2.0]) + w * t, w
 
 
-# Fly north at 1 m/s past crossing_drone; returns (distance every 1 ms, final state)
-def simulate_crossing(controller, avoid=True, duration=10.0, tau=0.08, sim_dt=1e-3):
+# Position and velocity at t of a drone hovering at (4, 0, -2), on our path
+def parked_drone(t: float) -> tuple[np.ndarray, np.ndarray]:
+    return np.array([4.0, 0.0, -2.0]), np.zeros(3)
+
+
+# Fly north at 1 m/s past other (crossing_drone by default); returns (distance, position) every 1 ms
+def simulate_crossing(
+    controller, avoid=True, other=crossing_drone, duration=10.0, tau=0.08, sim_dt=1e-3
+):
     dt, n = controller.c.dt, controller.c.horizon
     traj = LevelLine(height=2.0, vel=(1.0, 0.0, 0.0))
     p, v, a = np.array([0.0, 0.0, -2.0]), np.zeros(3), np.zeros(3)
-    dist = []
+    dist, path = [], []
     for i in range(int(round(duration / dt))):
         t = i * dt
-        q, w = crossing_drone(t)
+        q, w = other(t)
         drones = [predict_constant_velocity(q, w, dt, n)] if avoid else []
         sp = controller.step(np.concatenate([p, v]), traj, t, drones=drones)
         for k in range(int(round(dt / sim_dt))):
             a += (np.asarray(sp.acceleration, float) - a) * sim_dt / tau
             v += a * sim_dt
             p += v * sim_dt
-            dist.append(np.linalg.norm(p - crossing_drone(t + (k + 1) * sim_dt)[0]))
-    return np.array(dist), np.concatenate([p, v])
+            dist.append(np.linalg.norm(p - other(t + (k + 1) * sim_dt)[0]))
+            path.append(p.copy())
+    return np.array(dist), np.array(path)
 
 
 # Prediction for a drone hovering at position, over the default 2 s horizon
@@ -307,6 +315,15 @@ class TestDroneConfig:
 
         with pytest.raises(ValidationError):
             CBFMPCConfig(drone_alpha=alpha)
+
+    # rotation_angle must be 0 to 45 degrees: negative turns walls left, against every other
+    # drone's rule, and near 90 degrees the wall barely holds the drones apart
+    @pytest.mark.parametrize("angle", [-0.1, 1.0])
+    def test_rejects_rotation_outside_0_to_45_degrees(self, angle):
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            CBFMPCConfig(rotation_angle=angle)
 
 
 class TestDroneWalls:
@@ -347,6 +364,26 @@ class TestDroneWalls:
         n, c = linearize_drone_cbf(q.copy(), q, np.zeros(3), 1.0)
         assert np.all(np.isfinite(n)) and np.all(np.isfinite(c))
         np.testing.assert_allclose(np.linalg.norm(n, axis=0), 1.0)
+
+    # Right-hand rule: facing a drone to the north, the wall leans east (our right) by the angle
+    def test_rotation_leans_the_wall_to_our_right(self):
+        p, q = np.zeros((3, 21)), np.tile([[3.0], [0.0], [0.0]], 21)
+        n, _ = linearize_drone_cbf(p, q, np.zeros(3), 1.0, rotation=0.3)
+        np.testing.assert_allclose(n, np.tile([[-math.cos(0.3)], [math.sin(0.3)], [0.0]], 21))
+
+    # A drone straight above has no "right" side, so its wall is not turned
+    def test_drone_straight_above_is_not_turned(self):
+        p, q = np.zeros((3, 21)), np.tile([[0.0], [0.0], [-3.0]], 21)
+        n, _ = linearize_drone_cbf(p, q, np.zeros(3), 1.0, rotation=0.3)
+        np.testing.assert_allclose(n, np.tile([[0.0], [0.0], [1.0]], 21))
+
+    # A turned wall is still a unit normal, so a plan behind it is still d_safe from the drone
+    def test_turned_wall_is_still_safe(self):
+        rng = np.random.default_rng(1)
+        p_nom, q = rng.normal(size=(3, 21)) * 3, rng.normal(size=(3, 21)) * 3
+        n, c = linearize_drone_cbf(p_nom, q, p_nom[:, 0], 1.0, rotation=0.785)
+        for p in rng.normal(size=(200, 3, 21)) * 3:
+            assert np.all(np.sum(n * p, axis=0) - c <= np.linalg.norm(p - q, axis=0) - 1.0 + 1e-9)
 
 
 class TestDroneBarrier:
@@ -409,6 +446,14 @@ class TestCrossingDrone:
     # Closed loop with an 80 ms lag: the drones never get closer than d_safe, and ours ends back on
     # its reference
     def test_keeps_d_safe_then_rejoins(self):
-        dist, final = simulate_crossing(build())
+        dist, path = simulate_crossing(build())
         assert dist.min() >= 1.0 - 0.02, f"closest {dist.min():.3f} m"
-        assert np.linalg.norm(final[:3] - np.array([10.0, 0.0, -2.0])) < 0.3
+        assert np.linalg.norm(path[-1] - np.array([10.0, 0.0, -2.0])) < 0.3
+
+    # Right-hand rule in closed loop: a drone parked on our path is passed on our right (east
+    # when flying north), never closer than d_safe, and we end back on the reference
+    def test_rotation_passes_a_parked_drone_on_the_right(self):
+        dist, path = simulate_crossing(build(rotation_angle=0.3), other=parked_drone)
+        assert dist.min() >= 1.0 - 0.02, f"closest {dist.min():.3f} m"
+        assert path[np.argmin(dist), 1] > 0.5
+        assert np.linalg.norm(path[-1] - np.array([10.0, 0.0, -2.0])) < 0.3
