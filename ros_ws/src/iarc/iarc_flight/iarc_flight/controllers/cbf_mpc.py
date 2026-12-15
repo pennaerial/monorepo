@@ -165,7 +165,8 @@ class CBFMPCController(MPCController):
             # Shift one step
             p_nom = np.hstack([self._last_plan[0:3, 1:], self._last_plan[0:3, -1:]])
         else:
-            p_nom = ref[0:3, :].copy()  # No plan yet, follow the reference
+            # No plan yet: walls face where we are
+            p_nom = np.tile(state[:3, None], (1, self.c.horizon + 1))
         p_nom[:, 0] = state[:3]  # Step 0 is where we are now
 
         # One wall per slot
