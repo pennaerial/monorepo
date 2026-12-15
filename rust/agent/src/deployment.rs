@@ -1,4 +1,4 @@
-use crate::{server::ros_service, upload::FileUploads};
+use crate::{server::ros_service, upload::UploadManager};
 use foxglove::websocket::service::Service;
 use ros_interfaces::deployment_interfaces::srv::{
     BeginArchiveUpload, BeginArchiveUpload_Request, BeginArchiveUpload_Response,
@@ -59,7 +59,7 @@ impl ArchiveDeploymentConfig {
 /// Validates deployment metadata and tells the shared uploader how to install the file.
 pub(crate) fn begin_archive_upload_service(
     name: &str,
-    uploads: FileUploads,
+    uploads: UploadManager,
     config: ArchiveDeploymentConfig,
 ) -> Service {
     let config = Arc::new(config);

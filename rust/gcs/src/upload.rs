@@ -67,12 +67,9 @@ pub async fn upload_chunks(
             return Err("The Pi acknowledged an unexpected number of bytes.".into());
         }
 
-
         // If upload successful, update current read chunk position and report progress
         chunk_offset = chunk_end;
-        if chunk_offset < size_bytes {
-            report_progress(chunk_offset);
-        }
+        report_progress(chunk_offset);
     }
     Ok(())
 }

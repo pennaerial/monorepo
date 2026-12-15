@@ -7,7 +7,7 @@ pub use crate::deployment::ArchiveDeploymentConfig;
 use crate::deployment::begin_archive_upload_service;
 use crate::heartbeat::AgentHeartbeat;
 use crate::timer::Timer;
-use crate::upload::FileUploads;
+use crate::upload::UploadManager;
 use cdr;
 use ros_interfaces::{RosMessage, RosService, agent_msgs::msg::AgentState};
 use std::error::Error;
@@ -52,7 +52,7 @@ pub struct AgentServer {
     state_timer: Timer,
     discovery_heartbeat_timer: Timer,
     heartbeat_socket: UdpSocket,
-    file_uploads: FileUploads,
+    upload_manager: UploadManager,
 }
 
 impl AgentServer {
@@ -98,7 +98,7 @@ impl AgentServer {
             state_timer,
             discovery_heartbeat_timer,
             heartbeat_socket,
-            file_uploads: FileUploads::default(),
+            upload_manager: UploadManager::default(),
         })
     }
 
@@ -122,10 +122,10 @@ impl AgentServer {
         self.server.add_services(vec![
             begin_archive_upload_service(
                 &format!("{prefix}/deployment/begin_archive_upload"),
-                self.file_uploads.clone(),
+                self.upload_manager.clone(),
                 config,
             ),
-            self.file_uploads
+            self.upload_manager
                 .chunk_service(&format!("{prefix}/upload_chunk")),
         ])
     }
@@ -144,7 +144,7 @@ impl AgentServer {
                     }
                 },
                 _ = self.discovery_heartbeat_timer.tick() => {
-                    self.file_uploads.discard_idle_upload();
+                    self.upload_manager.discard_idle_upload();
                     if let Err(e) = self.send_discovery_heartbeat().await {
                         tracing::error!(error = %e, "Failed to send heartbeat packet");
                     }
