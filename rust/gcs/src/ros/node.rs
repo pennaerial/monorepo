@@ -5,13 +5,13 @@ use crate::ros::{
     foxglove_client::FoxgloveClientError, node_command::NodeCommand, FoxgloveClient,
     SubscriptionHandle, SubscriptionId, SubscriptionSinkBase,
 };
+use bytes::Bytes;
 use dioxus::logger::tracing::{debug, error, info, warn};
 use ros_interfaces::{RosMessage, RosService};
 use std::collections::HashMap;
 use std::fmt;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-use tungstenite::Bytes;
 
 pub type NodeCommandReceiver = mpsc::Receiver<NodeCommand>;
 pub type NodeCommandSender = mpsc::Sender<NodeCommand>;
@@ -26,6 +26,7 @@ pub enum NodeError {
     NodeStopped,
     Foxglove(FoxgloveClientError),
     ServiceNotAdvertised(String),
+    AmbiguousServiceType(&'static str),
     ServiceTypeMismatch {
         expected: String,
         advertised: String,
@@ -43,6 +44,9 @@ impl fmt::Display for NodeError {
             Self::NodeStopped => write!(f, "ROS node is not running"),
             Self::Foxglove(error) => write!(f, "{error}"),
             Self::ServiceNotAdvertised(name) => write!(f, "service {name} is not advertised"),
+            Self::AmbiguousServiceType(service_type) => {
+                write!(f, "multiple services advertise type {service_type}")
+            }
             Self::ServiceTypeMismatch {
                 expected,
                 advertised,
@@ -180,7 +184,7 @@ impl RosNode {
                 request,
                 reply,
             } => match self
-                .send_service_call(&service_name, expected_type, &request)
+                .send_service_call(service_name.as_deref(), expected_type, &request)
                 .await
             {
                 Ok((call_id, service_id)) => {
@@ -226,22 +230,35 @@ impl RosNode {
     /// Looks up the service and sends the request. Returns the call id and service id.
     async fn send_service_call(
         &mut self,
-        service_name: &str,
-        expected_type: Option<&'static str>, // TODO: likely don't need expected_type here either
+        service_name: Option<&str>,
+        expected_type: &'static str,
         request: &[u8],
     ) -> Result<(CallId, ServiceId), NodeError> {
-        let service = self
-            .find_service(service_name)
-            .ok_or_else(|| NodeError::ServiceNotAdvertised(service_name.to_owned()))?;
-        if let Some(expected) = expected_type {
-            // if expected service type not equal to type advertised, Err
-            if service.r#type != expected {
+        let service = if let Some(name) = service_name {
+            let service = self
+                .find_service(name)
+                .ok_or_else(|| NodeError::ServiceNotAdvertised(name.to_owned()))?;
+            if service.r#type != expected_type {
                 return Err(NodeError::ServiceTypeMismatch {
-                    expected: expected.to_owned(),
+                    expected: expected_type.to_owned(),
                     advertised: service.r#type.clone(),
                 });
             }
-        }
+            service
+        } else {
+            let mut matching = self
+                .advertised_services
+                .values()
+                .filter(|service| service.r#type == expected_type);
+            let service = matching
+                .next()
+                .ok_or_else(|| NodeError::ServiceNotAdvertised(expected_type.to_owned()))?;
+            if matching.next().is_some() {
+                return Err(NodeError::AmbiguousServiceType(expected_type));
+            }
+            service
+        };
+        let service_name = service.name.clone();
         let service_id = service.id;
         let encoding = service
             .request
@@ -398,7 +415,7 @@ pub struct NodeHandle {
 }
 
 impl NodeHandle {
-    /// Creates a subscription whose callback runs on a Tokio task.
+    /// Creates a subscription whose callback runs on a background task.
     /// Keep the returned handle alive to continue receiving messages.
     pub async fn create_subscription<T>(
         &self,
@@ -447,32 +464,38 @@ impl NodeHandle {
     where
         S: RosService,
     {
-        let request = request.serialize().map_err(NodeError::Encode)?;
-        let response = self
-            .call_service_bytes(service_name, Some(S::TYPE_NAME), request, timeout)
-            .await?;
-        S::Response::deserialize(&response).map_err(NodeError::Decode)
+        self.call_advertised_service::<S>(Some(service_name), request, timeout)
+            .await
     }
 
-    // TODO: Merge into call_service<S>() because we may not need expected_type to be an Option
-    async fn call_service_bytes(
+    /// Calls the only service the connected server advertises with this type.
+    pub async fn call_service_by_type<S: RosService>(
         &self,
-        service_name: &str,
-        expected_type: Option<&'static str>,
-        request: Vec<u8>,
+        request: &S::Request,
         timeout: Duration,
-    ) -> Result<Bytes, NodeError> {
-        // Future of byte result from oneshot sender
+    ) -> Result<S::Response, NodeError> {
+        self.call_advertised_service::<S>(None, request, timeout)
+            .await
+    }
+
+    async fn call_advertised_service<S: RosService>(
+        &self,
+        service_name: Option<&str>,
+        request: &S::Request,
+        timeout: Duration,
+    ) -> Result<S::Response, NodeError> {
+        let request = request.serialize().map_err(NodeError::Encode)?;
         let call = self.send_request::<Bytes>(|reply| NodeCommand::CallService {
-            service_name: service_name.to_owned(),
-            expected_type,
+            service_name: service_name.map(str::to_owned),
+            expected_type: S::TYPE_NAME,
             request,
             reply,
         });
         // On timeout the reply receiver is dropped, the node drops the pending call later
-        tokio::time::timeout(timeout, call)
+        let response = tokio::time::timeout(timeout, call)
             .await
-            .map_err(|_| NodeError::Timeout)?
+            .map_err(|_| NodeError::Timeout)??;
+        S::Response::deserialize(&response).map_err(NodeError::Decode)
     }
 
     /// Generic helper for sending node commands

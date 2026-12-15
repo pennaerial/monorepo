@@ -73,6 +73,59 @@ pub mod builtin_interfaces {
     }
 }
 
+pub mod deployment_interfaces {
+
+    pub mod srv {
+        /// Marker type for the `deployment_interfaces/srv/BeginArchiveUpload` service.
+        pub struct BeginArchiveUpload;
+
+        impl crate::RosService for BeginArchiveUpload {
+            type Request = BeginArchiveUpload_Request;
+            type Response = BeginArchiveUpload_Response;
+            const TYPE_NAME: &'static str = "deployment_interfaces/srv/BeginArchiveUpload";
+        }
+
+        #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+        pub struct BeginArchiveUpload_Request {
+            pub filename: std::string::String,
+            pub archive_size_bytes: u64,
+        }
+
+        impl BeginArchiveUpload_Request {
+            pub const MAX_ARCHIVE_SIZE: u64 = 268435456;
+        }
+
+        impl crate::RosMessage for BeginArchiveUpload_Request {
+            const TYPE_NAME: &'static str = "deployment_interfaces/srv/BeginArchiveUpload_Request";
+
+            fn serialize(&self) -> Result<Vec<u8>, cdr::Error> {
+                cdr::serialize::<_, _, cdr::CdrLe>(self, cdr::Infinite)
+            }
+
+            fn deserialize(bytes: &[u8]) -> Result<Self, cdr::Error> {
+                cdr::deserialize(bytes)
+            }
+        }
+
+        #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+        pub struct BeginArchiveUpload_Response {
+            pub max_chunk_bytes: u32,
+        }
+
+        impl crate::RosMessage for BeginArchiveUpload_Response {
+            const TYPE_NAME: &'static str = "deployment_interfaces/srv/BeginArchiveUpload_Response";
+
+            fn serialize(&self) -> Result<Vec<u8>, cdr::Error> {
+                cdr::serialize::<_, _, cdr::CdrLe>(self, cdr::Infinite)
+            }
+
+            fn deserialize(bytes: &[u8]) -> Result<Self, cdr::Error> {
+                cdr::deserialize(bytes)
+            }
+        }
+    }
+}
+
 pub mod example_interfaces {
 
     pub mod srv {
@@ -313,6 +366,59 @@ pub mod std_srvs {
 
         impl crate::RosMessage for Trigger_Response {
             const TYPE_NAME: &'static str = "std_srvs/srv/Trigger_Response";
+
+            fn serialize(&self) -> Result<Vec<u8>, cdr::Error> {
+                cdr::serialize::<_, _, cdr::CdrLe>(self, cdr::Infinite)
+            }
+
+            fn deserialize(bytes: &[u8]) -> Result<Self, cdr::Error> {
+                cdr::deserialize(bytes)
+            }
+        }
+    }
+}
+
+pub mod upload_interfaces {
+
+    pub mod srv {
+        /// Marker type for the `upload_interfaces/srv/UploadChunk` service.
+        pub struct UploadChunk;
+
+        impl crate::RosService for UploadChunk {
+            type Request = UploadChunk_Request;
+            type Response = UploadChunk_Response;
+            const TYPE_NAME: &'static str = "upload_interfaces/srv/UploadChunk";
+        }
+
+        #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+        pub struct UploadChunk_Request {
+            pub chunk_offset: u64,
+            pub chunk_bytes: Vec<u8>,
+        }
+
+        impl UploadChunk_Request {
+            pub const MAX_CHUNK_SIZE: u32 = 2097152;
+        }
+
+        impl crate::RosMessage for UploadChunk_Request {
+            const TYPE_NAME: &'static str = "upload_interfaces/srv/UploadChunk_Request";
+
+            fn serialize(&self) -> Result<Vec<u8>, cdr::Error> {
+                cdr::serialize::<_, _, cdr::CdrLe>(self, cdr::Infinite)
+            }
+
+            fn deserialize(bytes: &[u8]) -> Result<Self, cdr::Error> {
+                cdr::deserialize(bytes)
+            }
+        }
+
+        #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+        pub struct UploadChunk_Response {
+            pub bytes_received: u64,
+        }
+
+        impl crate::RosMessage for UploadChunk_Response {
+            const TYPE_NAME: &'static str = "upload_interfaces/srv/UploadChunk_Response";
 
             fn serialize(&self) -> Result<Vec<u8>, cdr::Error> {
                 cdr::serialize::<_, _, cdr::CdrLe>(self, cdr::Infinite)

@@ -105,7 +105,7 @@ class NamespaceTests(unittest.TestCase):
                 generate_rs.generate_rs(idl_root=empty, output_dir=output)
             self.assertEqual(source, (crate / "src/lib.rs").read_text())
             tests = crate / "tests"
-            tests.mkdir()
+            tests.mkdir(exist_ok=True)
             (tests / "shared.rs").write_text("""
                 use ros_interfaces::{builtin_interfaces, sensor_msgs, std_msgs, RosMessage};
                 #[test]
@@ -206,7 +206,7 @@ class ServiceTests(unittest.TestCase):
             self.assertIn("pub stamp: crate::builtin_interfaces::msg::Time", source)
 
             tests = output / "tests"
-            tests.mkdir()
+            tests.mkdir(exist_ok=True)
             (tests / "services.rs").write_text("""
                 use ros_interfaces::{std_srvs::srv, RosMessage, RosService};
                 fn round_trip<M: RosMessage>(message: &M) -> M {
