@@ -17,35 +17,49 @@ const UPLOAD_IDLE_LIMIT: Duration = Duration::from_secs(120);
 #[derive(Clone, Default)]
 pub(crate) struct FileUploads(Arc<Mutex<UploadState>>);
 
-/// One transfer or completion action can run at a time.
+/// The agent can receive or process only one file at a time.
 #[derive(Default)]
-struct UploadState {
-    active: Option<IncomingFile>,
-    finishing: bool,
+enum UploadState {
+    #[default]
+    Idle,
+    /// The connection that started this upload can send more chunks.
+    Receiving(IncomingFile),
+    /// The agent is processing the completed file with the mutex unlocked.
+    Finishing,
 }
 
 impl UploadState {
+    /// If there is a current IncomingFile and it has been idle past the limit, drop it
     fn discard_idle_upload(&mut self) {
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|upload| upload.last_chunk_at.elapsed() >= UPLOAD_IDLE_LIMIT)
-        {
-            self.active = None;
+        let Self::Receiving(upload) = self else {
+            return;
+        };
+        if upload.last_chunk_at.elapsed() >= UPLOAD_IDLE_LIMIT {
+            *self = Self::Idle;
         }
     }
 }
 
+/// Closure that invokes upon a completed file transfer
 type OnUploadComplete = Box<dyn FnOnce(&Path) -> Result<(), String> + Send>;
 
+/// Represents state for a single ongoing file transfer
 struct IncomingFile {
+    /// Id's the foxglove connection that initiated the upload
     connection_id: u32,
+    /// expected total file size
     size_bytes: u64,
+    /// Number of bytes successfully written so far
     bytes_received: u64,
+    /// Timestamp for when the last chunk was uploaded
     last_chunk_at: Instant,
+    /// open file handler used to write in incoming bytes
     file: File,
+    /// Owned fs path which locates the completed file after finishing up with the file handle
     path: PathBuf,
+    /// Owns the Temporary directory and also handles RAII cleanup of temp files
     staging_directory: TempDir,
+    /// Closure to execute after the entire file has been received
     on_complete: OnUploadComplete,
 }
 
@@ -74,15 +88,15 @@ impl FileUploads {
 
         let mut state = self.0.lock().unwrap();
         state.discard_idle_upload();
-        if state.finishing {
-            return Err("The Pi is processing another upload. Try again shortly.".into());
-        }
-        if state
-            .active
-            .as_ref()
-            .is_some_and(|upload| upload.connection_id != connection_id)
-        {
-            return Err("Another file is uploading. Try again shortly.".into());
+        match &*state {
+            UploadState::Finishing => {
+                return Err("The Pi is processing another upload. Try again shortly.".into());
+            }
+            UploadState::Receiving(upload) if upload.connection_id != connection_id => {
+                return Err("Another file is uploading. Try again shortly.".into());
+            }
+            // The same connection may restart its upload.
+            UploadState::Idle | UploadState::Receiving(_) => {}
         }
 
         let storage_error = |error| format!("Store upload: {error}");
@@ -90,7 +104,7 @@ impl FileUploads {
         let staging_directory = TempDir::new_in(staging_root).map_err(storage_error)?;
         let path = staging_directory.path().join(filename);
         let file = File::create(&path).map_err(storage_error)?;
-        state.active = Some(IncomingFile {
+        *state = UploadState::Receiving(IncomingFile {
             connection_id,
             size_bytes,
             bytes_received: 0,
@@ -122,11 +136,12 @@ impl FileUploads {
     ) -> Result<UploadChunk_Response, String> {
         let mut state = self.0.lock().unwrap();
         state.discard_idle_upload();
-        let upload = state
-            .active
-            .as_mut()
-            .filter(|upload| upload.connection_id == connection_id)
-            .ok_or("No active upload for this connection. Begin the upload again.")?;
+        let upload = match &mut *state {
+            UploadState::Receiving(upload) if upload.connection_id == connection_id => upload,
+            _ => {
+                return Err("No active upload for this connection. Begin the upload again.".into());
+            }
+        };
         if request.chunk_offset != upload.bytes_received {
             return Err("The chunk arrived out of order.".into());
         }
@@ -138,7 +153,7 @@ impl FileUploads {
             return Err("Chunk exceeds the upload limits or is empty.".into());
         }
         if let Err(error) = upload.file.write_all(&request.chunk_bytes) {
-            state.active = None;
+            *state = UploadState::Idle;
             return Err(format!("Write upload: {error}"));
         }
         upload.bytes_received += chunk_size;
@@ -148,21 +163,17 @@ impl FileUploads {
             return Ok(UploadChunk_Response { bytes_received });
         }
 
-        let IncomingFile {
-            file,
-            path,
-            staging_directory,
-            on_complete,
-            ..
-        } = state.active.take().unwrap();
-        state.finishing = true;
+        // Move the file out and reserve the agent before releasing the lock.
+        let UploadState::Receiving(upload) = std::mem::replace(&mut *state, UploadState::Finishing)
+        else {
+            unreachable!("only a receiving upload can accept the final chunk");
+        };
         drop(state);
 
-        // Close the file and release the lock before running the caller's action.
-        drop(file);
-        let result = on_complete(&path);
-        drop(staging_directory);
-        self.0.lock().unwrap().finishing = false;
+        drop(upload.file);
+        let result = (upload.on_complete)(&upload.path);
+        drop(upload.staging_directory);
+        *self.0.lock().unwrap() = UploadState::Idle;
         result?;
         Ok(UploadChunk_Response { bytes_received })
     }
