@@ -9,6 +9,50 @@ from iarc_flight.controllers.mpc import MPCConfig, MPCController
 from iarc_flight.trajectories.base import TrajectoryPoint
 
 
+def predict_constant_velocity(q, w, dt: float, horizon: int) -> np.ndarray:
+    """Predict another drone's positions over the horizon, assuming it keeps its current velocity.
+    q: (3,) position in NED frame
+    w: (3,) velocity in NED frame
+    dt: seconds per step
+    horizon: number of steps to predict
+    returns: (3, horizon+1) positions in NED frame, including the current position"""
+    q = np.asarray(q, dtype=float)
+    w = np.asarray(w, dtype=float)
+    return np.column_stack([q + k * dt * w for k in range(horizon + 1)])
+
+
+def linearize_drone_cbf(p_nom, q_pred, p_now, d_safe: float) -> tuple[np.ndarray, np.ndarray]:
+    """Linearize the drone CBF constraint.
+    Tangent-plane walls, one per plan step, linearized at the nominal plan.
+    p_nom: (3, N+1) nominal planned positions for this drone
+    q_pred: (3, N+1) other drone's predicted positions
+    p_now: (3,) current position of this drone
+    d_safe: minimum allowed distance between the drones
+    returns: (n, c) such that n^T x >= c is a linear approximation of ||x - q_pred|| >= d_safe"""
+    p_nom = np.asarray(p_nom, dtype=float)
+    q_pred = np.asarray(q_pred, dtype=float)
+    p_now = np.asarray(p_now, dtype=float)
+
+    diff = p_nom - q_pred
+    dist = np.linalg.norm(diff, axis=0)
+
+    # Handle nominal plan being too close to other drone
+    bad = dist < 1e-3  # Plan sits on the other drone at this step, linearization is undefined
+    diff[:, bad] = p_now.reshape(3, 1) - q_pred[:, bad]  # Use the current position instead
+    dist = np.linalg.norm(diff, axis=0)  # Recompute the distance after replacing the bad steps
+
+    # Handle nominal plan being too close to other drone and current position also being too close
+    bad = dist < 1e-3  # If current position is also too close, linearization is still undefined
+    diff[:, bad] = np.array([1.0, 0.0, 0.0]).reshape(3, 1)  # North: bad guess better than no guess
+    dist = np.linalg.norm(diff, axis=0)  # Final lengths, with every column patched to be nonzero
+
+    n = diff / dist  # Normal vector pointing from the other drone to this drone
+    # Wall per step: n_k . p_k >= c_k keeps p_k at least d_safe from q_k on n_k's side
+    c = np.sum(n * q_pred, axis=0) + d_safe
+
+    return n, c
+
+
 class CBFMPCConfig(MPCConfig):
     # Typo like "hmin:" must fail at mission load, not fly with the default floor
     model_config = ConfigDict(extra="forbid")
