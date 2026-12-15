@@ -9,6 +9,7 @@ mod config;
 mod deps;
 mod flash;
 mod gateway;
+mod mesh;
 mod push;
 mod python;
 mod rootfs;

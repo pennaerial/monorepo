@@ -43,6 +43,11 @@ python_packages = [
 
 [groups.dev]
 packages = [
+    # Laptop mesh
+    "iw",
+    "iproute2",
+    "kmod",
+
     # ROS 2 trace analysis
     "ros-jazzy-tracetools-analysis",
     "ros-jazzy-tracetools-read",

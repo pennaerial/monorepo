@@ -1,7 +1,7 @@
 use crate::config::{ConfigArgs, run_config};
 use crate::deps::{DepsArgs, run_deps};
 use crate::gateway::{self, State};
-use crate::{auth, flash, push, rootfs};
+use crate::{auth, flash, mesh, push, rootfs};
 use clap::{Parser, Subcommand};
 use std::error::Error;
 use std::path::PathBuf;
@@ -56,6 +56,9 @@ pub enum Commands {
     },
     /// Share this laptop's internet with Pis over Ethernet and the mesh (Linux only)
     Gateway { state: State },
+    /// Join or leave the Pi mesh on this laptop (Linux only)
+    #[command(subcommand)]
+    Mesh(mesh::MeshCommand),
     /// Check or Sync the raspberry Pi rootfs system configuration files
     Rootfs(rootfs::RootfsArgs),
 
@@ -74,6 +77,7 @@ impl PennairCli {
             Commands::Status { hosts } => push::status(&hosts),
             Commands::Flash { id, device, image } => flash::flash(id, &device, image.as_deref()),
             Commands::Gateway { state } => gateway::gateway(state),
+            Commands::Mesh(command) => mesh::run(command),
             Commands::Rootfs(args) => rootfs::run(args, manifest),
             Commands::Auth(args) => auth::run(args),
         }
