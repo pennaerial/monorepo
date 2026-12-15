@@ -51,6 +51,7 @@ pub struct AgentServer {
     state_channel: RosChannel<AgentState>,
     state_timer: Timer,
     discovery_heartbeat_timer: Timer,
+    upload_cleanup_timer: Timer,
     heartbeat_socket: UdpSocket,
     upload_manager: UploadManager,
 }
@@ -87,6 +88,7 @@ impl AgentServer {
         let state_channel =
             RosChannel::<AgentState>::new(&context, &format!("/agent_{namespace_id}/state"))?;
         let state_timer = Timer::new(Duration::from_millis(500));
+        let upload_cleanup_timer = Timer::new(Duration::from_secs(1));
 
         Ok(Self {
             namespace_id,
@@ -97,6 +99,7 @@ impl AgentServer {
             state_channel,
             state_timer,
             discovery_heartbeat_timer,
+            upload_cleanup_timer,
             heartbeat_socket,
             upload_manager: UploadManager::default(),
         })
@@ -144,10 +147,12 @@ impl AgentServer {
                     }
                 },
                 _ = self.discovery_heartbeat_timer.tick() => {
-                    self.upload_manager.discard_idle_upload();
                     if let Err(e) = self.send_discovery_heartbeat().await {
                         tracing::error!(error = %e, "Failed to send heartbeat packet");
                     }
+                },
+                _ = self.upload_cleanup_timer.tick() => {
+                    self.upload_manager.discard_idle_upload();
                 },
             }
         }

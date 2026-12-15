@@ -8,7 +8,7 @@ use std::{
     io::Write,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, TryLockError},
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
@@ -163,7 +163,15 @@ impl UploadManager {
 
     /// Called by the agent timer to remove abandoned temporary files.
     pub(crate) fn discard_idle_upload(&self) {
-        self.state.lock().unwrap().discard_idle_upload();
+        // Skip this tick if an upload operation is holding the lock.
+        // Cleanup can wait until the next tick without delaying telemetry.
+        match self.state.try_lock() {
+            Ok(mut state) => state.discard_idle_upload(),
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Poisoned(_)) => {
+                tracing::error!("Upload state mutex poisoned, skipping cleanup");
+            }
+        }
     }
 
     fn receive_chunk(
