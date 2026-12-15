@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Literal
 
 import numpy as np
@@ -19,5 +20,12 @@ class FeedforwardConfig(BaseModel):
 class FeedforwardController(Controller):
     """Sends the trajectory as-is and lets PX4 track it."""
 
-    def step(self, state: np.ndarray, trajectory: Trajectory, t: float) -> TrajectoryPoint:
+    def step(
+        self,
+        state: np.ndarray,
+        trajectory: Trajectory,
+        t: float,
+        *,
+        drones: Sequence[np.ndarray] = (),
+    ) -> TrajectoryPoint:
         return trajectory.sample(t)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Literal
 
 import numpy as np
@@ -91,7 +92,14 @@ class MPCController(Controller):
         self.problem.solve(solver=self.solver, warm_start=True)
         return self.problem.status in ("optimal", "optimal_inaccurate")
 
-    def step(self, state: np.ndarray, trajectory: Trajectory, t: float) -> TrajectoryPoint:
+    def step(
+        self,
+        state: np.ndarray,
+        trajectory: Trajectory,
+        t: float,
+        *,
+        drones: Sequence[np.ndarray] = (),
+    ) -> TrajectoryPoint:
         points = [trajectory.sample(t + k * self.c.dt) for k in range(self.c.horizon + 1)]
         ref = np.array([np.concatenate([p.position, p.velocity]) for p in points]).T
         if not np.all(np.isfinite(state)) or not self._solve(state, ref):
