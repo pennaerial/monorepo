@@ -17,9 +17,11 @@ pytest.importorskip("iarc_interfaces")
 pytest.importorskip("uav")
 
 from builtin_interfaces.msg import Time  # noqa: E402
-from iarc_flight.modes.track_mode import TrackMode, TrackParams  # noqa: E402
+from iarc_flight.modes.track_mode import SCALE_RATE, TrackMode, TrackParams  # noqa: E402
 from iarc_flight.runtime.drone_tracker import R_EARTH  # noqa: E402
 from iarc_flight.runtime.drones import SHARED_QOS, DroneShare  # noqa: E402
+from iarc_flight.trajectories.base import Trajectory, TrajectoryPoint  # noqa: E402
+from iarc_flight.trajectories.time_scaled import TimeScaled  # noqa: E402
 from iarc_interfaces.msg import DroneState  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
@@ -294,3 +296,100 @@ class TestDroneLoss:
         mode.plan_start -= 61.0
         assert mode.waiting_for_drones()
         assert mode.reasons == ["uav_1 never heard"]
+
+
+# Path speeding up north from rest at 1 m/s^2, so position, velocity and accel all change with t
+class SpeedingUp(Trajectory):
+    # Position t^2 / 2, velocity t, accel 1, all north at 2 m up
+    def sample(self, t: float) -> TrajectoryPoint:
+        return TrajectoryPoint(
+            np.array([t * t / 2, 0.0, -2.0]),
+            np.array([t, 0.0, 0.0]),
+            np.array([1.0, 0.0, 0.0]),
+            0.0,
+        )
+
+    # Never finishes
+    def done(self, t: float) -> bool:
+        return False
+
+
+class TestTimeScaled:
+    # At t_now the scaled path is exactly where the original is, only slower
+    def test_same_point_now(self):
+        p = TimeScaled(SpeedingUp(), t_now=2.0, s=0.5).sample(2.0)
+        assert p.position == pytest.approx([2.0, 0.0, -2.0])
+        assert p.velocity == pytest.approx([1.0, 0.0, 0.0])
+
+    # At half speed, 1 s from now is 0.5 s along the original, with velocity halved and accel
+    # quartered, so the MPC's whole horizon is slowed
+    def test_half_speed(self):
+        p = TimeScaled(SpeedingUp(), t_now=2.0, s=0.5).sample(3.0)
+        assert p.position == pytest.approx([2.5**2 / 2, 0.0, -2.0])
+        assert p.velocity == pytest.approx([0.5 * 2.5, 0.0, 0.0])
+        assert p.acceleration == pytest.approx([0.25, 0.0, 0.0])
+
+
+class TestTimeScalingParams:
+    # Missions that don't ask for time scaling run at planned speed
+    def test_off_by_default(self):
+        assert TrackParams.model_validate({"trajectory": {"type": "circle"}}).time_scaling is False
+
+    # slowest_lag must be past slow_lag, or there is no range to slow down over
+    def test_slowest_lag_must_be_past_slow_lag(self):
+        with pytest.raises(ValidationError):
+            params(slow_lag=0.5, slowest_lag=0.5)
+
+    # min_time_scale is a fraction of planned speed: above 0 (or the path stops) and at most 1
+    @pytest.mark.parametrize("scale", [0.0, 1.5])
+    def test_min_time_scale_in_0_to_1(self, scale):
+        with pytest.raises(ValidationError):
+            params(min_time_scale=scale)
+
+
+# TrackMode 1 s into SpeedingUp, so the path is at 0.5 m north going 1 m/s, with only what
+# time_scale needs
+def scaling_mode(**extra):
+    mode = object.__new__(TrackMode)
+    mode.params = params(time_scaling=True, slow_lag=0.1, slowest_lag=0.5, **extra)
+    mode.trajectory = SpeedingUp()
+    mode.t, mode.s = 1.0, 1.0  # path at (0.5, 0, -2) going north at 1 m/s
+    return mode
+
+
+# Our state at north/east metres, 2 m up, hovering
+def at_point(north: float, east: float = 0.0) -> np.ndarray:
+    return np.array([north, east, -2.0, 0.0, 0.0, 0.0])
+
+
+class TestTimeScaling:
+    # On the path, or just under slow_lag behind it, the path runs at planned speed
+    def test_full_speed_on_the_path(self):
+        assert scaling_mode().time_scale(at_point(0.5), 0.1) == 1.0
+        assert scaling_mode().time_scale(at_point(0.45), 0.1) == 1.0
+
+    # Being off to the side isn't being behind, so it doesn't slow the path
+    def test_off_to_the_side_does_not_slow(self):
+        assert scaling_mode().time_scale(at_point(0.5, east=1.0), 0.1) == 1.0
+
+    # Far behind, the path slows, but by at most SCALE_RATE per second so the reference doesn't jerk
+    def test_behind_slows_gradually(self):
+        mode = scaling_mode()
+        mode.s = mode.time_scale(at_point(-1.0), 0.1)
+        assert mode.s == pytest.approx(1.0 - SCALE_RATE * 0.1)
+        for _ in range(100):
+            mode.s = mode.time_scale(at_point(-1.0), 0.1)
+        assert mode.s == pytest.approx(mode.params.min_time_scale)
+
+    # Halfway between slow_lag and slowest_lag, the path settles halfway to min_time_scale
+    def test_halfway_behind_is_halfway_slow(self):
+        mode = scaling_mode(min_time_scale=0.2)
+        for _ in range(100):
+            mode.s = mode.time_scale(at_point(0.5 - 0.3), 0.1)
+        assert mode.s == pytest.approx(0.6)
+
+    # With time_scaling off, even far behind runs at planned speed
+    def test_off_never_slows(self):
+        mode = scaling_mode()
+        mode.params.time_scaling = False
+        assert mode.time_scale(at_point(-5.0), 0.1) == 1.0
