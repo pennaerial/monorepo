@@ -108,7 +108,7 @@ install_local_archive() (
     deploy_init_paths
     deploy_prepare_root
     exec 9>"$DEPLOY_ROOT/.install.lock"
-    flock 9
+    flock -w 10 9 || deploy_error "Could not acquire installer lock within 10 seconds."
     stage_dir="$(mktemp -d "$RELEASES_DIR/.staging.XXXXXX")"
     trap 'rm -rf -- "$stage_dir"' EXIT
 
