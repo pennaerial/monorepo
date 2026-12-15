@@ -52,6 +52,7 @@ class Args(StrEnum):
     NS_ID = "ns_id"
     AIRFRAME = "airframe"
     VISION_CONFIG = "vision_config"
+    CAM_ID = "cam_id"
     FLIGHT_BAG = "flight_bag"
     ENABLE_ULOG = "ulog"
     ENABLE_MAVLINK_ROUTER = "mavlink"
@@ -164,6 +165,7 @@ def launch_setup(context) -> list[Action]:
                         "vision.launch.py",
                         launch_arguments={
                             "vision_config": str(vision_path),
+                            "cam_id": config[Args.CAM_ID],
                             "record": "false",  # Hardware launch owns the flight bag
                         },
                     ),
@@ -316,6 +318,11 @@ def generate_launch_description():
                 Args.VISION_CONFIG,
                 default_value="",
                 description="Vision preset name (e.g. view_640) or YAML path. Omit to skip vision.",
+            ),
+            DeclareLaunchArgument(
+                Args.CAM_ID,
+                default_value="1",
+                description="Calibration ID within the detected camera model. Ignored without vision_config.",
             ),
             DeclareLaunchArgument(
                 Args.FLIGHT_BAG,
