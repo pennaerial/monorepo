@@ -86,6 +86,8 @@ class TrackParams(ParamsBase):
             raise ValueError(
                 "avoid needs drone_loss in stop_on, to stop when other drones can't be seen"
             )
+        if self.avoid and not isinstance(self.controller, CBFMPCConfig):
+            raise ValueError("avoid needs controller type cbf_mpc, the only one that avoids drones")
         return self
 
 
@@ -172,8 +174,12 @@ class TrackMode(Mode[UAV, TrackParams]):
             self.t += time_delta
 
         # Ask the controller for a setpoint, timing it and recording distance from the ideal path
+        drones = self.other_drones()
+        if self.stopping:  # drone_loss just fired -> brake now, not on the next update
+            self.stop_planner.publish(self.stop_planner.step(state))
+            return
         start = time.perf_counter()
-        setpoint = self.controller.step(state, self.trajectory, self.t)
+        setpoint = self.controller.step(state, self.trajectory, self.t, drones=drones)
         self.step_ms.append((time.perf_counter() - start) * 1000.0)
         planned = self.trajectory.sample(self.t).position
         self.errors.append(np.linalg.norm(state[:3] - planned))
@@ -188,6 +194,17 @@ class TrackMode(Mode[UAV, TrackParams]):
         """Keep a stop setpoint from this state ready for a trigger to send immediately."""
         if self.stop_planner is not None:
             self.stop_planner.step(state)
+
+    def other_drones(self) -> list[np.ndarray]:
+        """Other drones' predicted paths for the controller. Fires drone_loss if they can't be placed."""
+        c = self.params.controller
+        if not self.params.avoid or not isinstance(c, CBFMPCConfig):
+            return []
+        drones = self.share.predictions(c.dt, c.horizon, c.max_drones)
+        if drones is None:
+            self.trigger.fire("drone_loss", "no GPS origin, can't place other drones")
+            return []
+        return drones
 
     def log_plan(self) -> None:
         held = time.perf_counter() - self.plan_start
