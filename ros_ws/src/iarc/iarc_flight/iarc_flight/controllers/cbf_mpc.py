@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Literal
 
 import numpy as np
 from pydantic import ConfigDict, model_validator
 
 from iarc_flight.controllers.mpc import MPCConfig, MPCController
-from iarc_flight.trajectories.base import TrajectoryPoint
+from iarc_flight.trajectories.base import Trajectory, TrajectoryPoint
+
+# c for an unused drone slot
+PARKED_C = -1000.0  # Wall 1 km away -> drone can fly anywhere with no violation
 
 
 def predict_constant_velocity(q, w, dt: float, horizon: int) -> np.ndarray:
@@ -96,26 +100,52 @@ class CBFMPCConfig(MPCConfig):
 
 
 class CBFMPCController(MPCController):
-    """MPCController plus a control barrier function for the ground.
-    The plan may approach h_min only as fast as floor_alpha allows."""
+    """MPCController plus a control barrier function for the ground and other drones.
+    The plan may approach h_min only as fast as floor_alpha allows,
+    and it also may approach other drones only as fast as drone_alpha allows."""
 
     def __init__(self, c: CBFMPCConfig) -> None:
+        self._last_plan: np.ndarray | None = None  # (6, N+1) states from the last good solve
+        self._drones: list[np.ndarray] = []
         super().__init__(c)
         self._last_pos: np.ndarray | None = None  # Forget the warm-up's fake zero state
+        self._last_plan = None  # Forget the warm-up's fake zero plan
 
     def _cost_and_constraints(self):
         import cvxpy as cp  # Only import cvxpy if this controller is actually used
 
         cost, constraints = super()._cost_and_constraints()
 
+        # Add CBF Variables for ground
         self.s_g = cp.Variable(self.c.horizon, nonneg=True)  # Slack for the ground barrier
         h_g = -self.x[2, :] - self.c.h_min  # Margin above the floor, per planned step
 
-        # Add CBF Constraints: h_g[k+1] >= (1 - gamma_g) * h_g[k] - s_g[k]
+        # Add CBF Constraints for ground: h_g[k+1] >= (1 - gamma_g) * h_g[k] - s_g[k]
         constraints += [h_g[1:] >= (1 - self.c.gamma_g) * h_g[:-1] - self.s_g]
 
-        # Add CBF Costs
+        # Add CBF Costs for ground
         cost += self.c.rho * cp.sum(self.s_g)  # Penalize slack in the cost
+
+        # Add CBF Parameters for other drones
+        N = self.c.horizon
+        self.n_d = [cp.Parameter((3, N + 1)) for _ in range(self.c.max_drones)]
+        self.c_d = [cp.Parameter(N + 1) for _ in range(self.c.max_drones)]
+
+        for j in range(self.c.max_drones):
+            self.n_d[j].value = np.zeros((3, N + 1))
+            self.c_d[j].value = np.full(N + 1, PARKED_C)
+
+        # Add CBF Variables for other drones
+        self.s_d = cp.Variable((self.c.max_drones, N), nonneg=True)  # Slack for the drone barriers
+
+        for j in range(self.c.max_drones):
+            h_d = cp.sum(cp.multiply(self.n_d[j], self.x[0:3, :]), axis=0) - self.c_d[j]
+
+            # Add CBF Constraints for other drones: h_d[k+1] >= (1 - gamma_d) * h_d[k] - s_d[j, k]
+            constraints += [h_d[1:] >= (1 - self.c.gamma_d) * h_d[:-1] - self.s_d[j, :]]
+
+        # Add CBF Costs for other drones
+        cost += self.c.rho * cp.sum(self.s_d)
 
         return cost, constraints
 
@@ -130,9 +160,28 @@ class CBFMPCController(MPCController):
 
         self._last_pos = state[:3].copy()
 
+        # Nominal plan
+        if self._last_plan is not None:
+            # Shift one step
+            p_nom = np.hstack([self._last_plan[0:3, 1:], self._last_plan[0:3, -1:]])
+        else:
+            p_nom = ref[0:3, :].copy()  # No plan yet, follow the reference
+        p_nom[:, 0] = state[:3]  # Step 0 is where we are now
+
+        # One wall per slot
+        for j in range(self.c.max_drones):
+            if j < len(self._drones):
+                n_d, c_d = linearize_drone_cbf(p_nom, self._drones[j], state[:3], self.c.d_safe)
+            else:
+                n_d, c_d = np.zeros((3, self.c.horizon + 1)), np.full(self.c.horizon + 1, PARKED_C)
+            self.n_d[j].value, self.c_d[j].value = n_d, c_d
+
         try:
-            return super()._solve(state, ref)
+            solve_ok = super()._solve(state, ref)
+            self._last_plan = self.x.value.copy() if solve_ok else None
+            return solve_ok
         except cp.SolverError:
+            self._last_plan = None
             return False
 
     def _fallback(self, state: np.ndarray, points: list[TrajectoryPoint]) -> TrajectoryPoint:
@@ -141,3 +190,14 @@ class CBFMPCController(MPCController):
         position = np.array(held, dtype=float)  # A copy, so the clamp can't edit the source
         position[2] = min(position[2], -self.c.h_min)  # NED: height >= h_min means z <= -h_min
         return TrajectoryPoint(position, np.zeros(3), np.zeros(3), points[0].yaw)
+
+    def step(
+        self,
+        state: np.ndarray,
+        trajectory: Trajectory,
+        t: float,
+        *,
+        drones: Sequence[np.ndarray] = (),
+    ) -> TrajectoryPoint:
+        self._drones = list(drones)  # _solve reads them, it only gets state and ref
+        return super().step(state, trajectory, t, drones=drones)
