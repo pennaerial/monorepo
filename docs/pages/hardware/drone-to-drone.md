@@ -4,10 +4,11 @@ On a Pi, `uav_hardware.launch.py` uses the Pi number for the ROS domain and the
 default namespace. For example, `air-06` uses domain `6` and namespace `uav_6`.
 With `ns_id:=9`, the namespace is `uav_9` and the domain is still `6`.
 
-The PX4 DDS check defaults to off. Use `check_dds:=true` to verify and update
-PX4's DDS namespace index and domain ID over MAVLink before the other launch
-actions start. If the settings change, the script reboots PX4. If PX4 is armed
-and the settings need changing, or if the check fails, the launch stops.
+The PX4 parameter check defaults to off. Use `check_dds:=true` to verify and update
+PX4's DDS namespace index, domain ID and MAVLink system ID before launch.
+`MAV_SYS_ID` follows the Pi number even when you override `ns_id`. The script
+reboots PX4 if needed. If PX4 is armed and the settings need changing, or if
+the check fails, the launch stops.
 
 The Pi launch starts `zenoh-bridge-ros2dds` when installed. The
 `zenoh_bridge.json5` config defines which ROS 2 publishers, subscribers,

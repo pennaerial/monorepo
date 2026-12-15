@@ -41,6 +41,7 @@ logger = get_logger("uav_hardware.launch")
 
 DDS_UART = "/dev/pennair-dds"
 MAVLINK_UART = "/dev/pennair-mavlink"
+ULOG_ENDPOINT = "127.0.0.1:14551"
 
 
 class Args(StrEnum):
@@ -53,7 +54,7 @@ class Args(StrEnum):
     VISION_CONFIG = "vision_config"
     FLIGHT_BAG = "flight_bag"
     ENABLE_ULOG = "ulog"
-    MAVPROXY = "mavproxy"
+    ENABLE_MAVLINK_ROUTER = "mavlink"
     PEERS = "peers"
     CHECK_DDS = "check_dds"
     TRACE = "trace"
@@ -89,7 +90,7 @@ def launch_setup(context) -> list[Action]:
     vehicle_ns = f"uav_{ns_id}"
 
     enable_ulog = is_truthy(config[Args.ENABLE_ULOG])
-    enable_mavproxy = is_truthy(config[Args.MAVPROXY])
+    enable_mavlink_router = is_truthy(config[Args.ENABLE_MAVLINK_ROUTER])
 
     # PRINTING HEADER
     # logger.debug(f"ENV VAR DETECTED: PENNAIR_PX4_PATH={PENNAIR_PX4_PATH}")
@@ -99,7 +100,7 @@ def launch_setup(context) -> list[Action]:
     logger.debug(f"ROS Domain:          {pi if pi is not None else 'unchanged'}")
     logger.debug(f"PX4 Airframe:        {airframe}")
     logger.debug(f"Enable ULOG:         {enable_ulog}")
-    logger.debug(f"Forward to QGC:      {enable_mavproxy}")
+    logger.debug(f"Forward to QGC:      {enable_mavlink_router}")
     ## create actions
 
     mode_manager = Node(
@@ -199,39 +200,31 @@ def launch_setup(context) -> list[Action]:
             )
         )
 
-    # one process owns the MAVLink UART and the flags select its UDP destinations
-    if enable_mavproxy or enable_ulog:
-        mavproxy_cmd = [
-            "mavproxy.py",
-            f"--master={MAVLINK_UART}",
-            "--baudrate=921600",
-            "--non-interactive",
-            "--default-modules=output",
-            # Disable mavproxy sending gcs heartbeat by itself
-            "--heartbeat-rate=0",
-            "--nowait",
-        ]
-        if enable_mavproxy:
-            mavproxy_cmd.append("--out=udp:10.10.0.254:14550")
+    # use mavlink router to route mavlink to QGC/Ulogger
+    if enable_mavlink_router or enable_ulog:
+        router_cmd = ["mavlink-routerd", "-t", "0"]  # disables default TCP server
+        if enable_mavlink_router:
+            router_cmd.extend(["-e", "10.10.0.254:14550"])  # ground station ip:udp_port on bat0
         if enable_ulog:
-            mavproxy_cmd.append("--out=udp:127.0.0.1:14551")
+            router_cmd.extend(["-e", ULOG_ENDPOINT])
+        router_cmd.append(f"{MAVLINK_UART}:921600")  # UART to FC with baud rate 921600
 
-        mavproxy = ExecuteProcess(
-            cmd=mavproxy_cmd,
+        router = ExecuteProcess(
+            cmd=router_cmd,
             # Keep the MAVLink UART available for LOGGING_STOP while the logger handles Ctrl+C.
             prefix="/usr/bin/env --block-signal=INT" if enable_ulog else None,
             output="screen",
-            name="mavproxy",
+            name="mavlink-routerd",
         )
-        actions.append(mavproxy)
+        actions.append(router)
 
         if enable_ulog:
 
-            def stop_proxy_after_logger(_event, context):
-                if context.is_shutdown or not enable_mavproxy:
+            def stop_router_after_logger(_event, context):
+                if context.is_shutdown or not enable_mavlink_router:
                     context.emit_event_sync(
                         SignalProcess(
-                            signal_number=signal.SIGTERM, process_matcher=matches_action(mavproxy)
+                            signal_number=signal.SIGTERM, process_matcher=matches_action(router)
                         )
                     )
 
@@ -245,13 +238,13 @@ def launch_setup(context) -> list[Action]:
                     "/usr/bin/python3",
                     "-u",
                     str(ulog_script),
-                    "udpin:127.0.0.1:14551",
+                    f"udpin:{ULOG_ENDPOINT}",
                     "-o",
                     str(ulog_dir),
                 ],
                 output="screen",
                 name="ulog_logger",
-                on_exit=stop_proxy_after_logger,
+                on_exit=stop_router_after_logger,
             )
             actions.append(ulog_logger)
 
@@ -260,9 +253,9 @@ def launch_setup(context) -> list[Action]:
 
     # TODO: move this check to pi agent
 
-    # Sets PX4's DDS namespace and domain to this drone's, rebooting PX4 if they changed.
+    # Check PX4's DDS namespace, DDS domain, and MAVLink ID, rebooting PX4 if they are different
     # Everything else starts only if that works: with the wrong settings, our nodes
-    # wouldn't find PX4's topics. It also needs the MAVLink UART to itself, before mavproxy.
+    # wouldn't find PX4's topics. It also needs the MAVLink UART to itself before the router starts.
     px4_dds_params = ExecuteProcess(
         cmd=[
             "/usr/bin/python3",
@@ -273,6 +266,8 @@ def launch_setup(context) -> list[Action]:
             str(ns_id),
             "--domain",
             str(pi),
+            "--sys-id",
+            str(pi),
         ],
         output="screen",
         name="px4_dds_params",
@@ -281,7 +276,7 @@ def launch_setup(context) -> list[Action]:
     def after_check(event, _context):
         if event.returncode == 0:
             return actions
-        return [Shutdown(reason="PX4's DDS settings couldn't be set. See px4_dds_params above.")]
+        return [Shutdown(reason="PX4 parameter check failed. See px4_dds_params above.")]
 
     return [
         px4_dds_params,
@@ -330,12 +325,12 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 Args.ENABLE_ULOG,
                 default_value="false",
-                description="Record PX4 ULog over the MAVLink UART; starts MAVProxy.",
+                description="Record PX4 ULog through mavlink-routerd even if QGC forwarding is off.",
             ),
             DeclareLaunchArgument(
-                Args.MAVPROXY,
-                default_value="true",
-                description="Forward MAVLink to QGC at 10.10.0.254:14550.",
+                Args.ENABLE_MAVLINK_ROUTER,
+                default_value="false",
+                description="Forward MAVLink to QGC at 10.10.0.254:14550 through mavlink-routerd.",
             ),
             DeclareLaunchArgument(
                 Args.PEERS,
@@ -345,7 +340,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 Args.CHECK_DDS,
                 default_value="false",
-                description="Check and update PX4's DDS settings before starting on a Pi.",
+                description="Check and update PX4's DDS settings and MAVLink system ID on a Pi.",
             ),
             trace_argument(Args.TRACE, default=TraceMode.ROS),
             OpaqueFunction(function=launch_setup),
