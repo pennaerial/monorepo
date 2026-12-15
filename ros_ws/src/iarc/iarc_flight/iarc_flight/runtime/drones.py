@@ -8,6 +8,7 @@ from iarc_interfaces.msg import DroneState
 from rclpy.qos import QoSDurabilityPolicy, QoSHistoryPolicy, QoSProfile, QoSReliabilityPolicy
 
 from iarc_flight.runtime import per_node
+from iarc_flight.runtime.drone_tracker import DroneTracker
 
 # Only the newest position matters: drop lost ones, never replay old ones to a late joiner
 SHARED_QOS = QoSProfile(
@@ -29,7 +30,12 @@ class DroneShare:
         self.node = node
         self.vehicle = vehicle
         self.seq = 0  # Counts our messages, so receivers can spot gaps
+
+        self.tracker = DroneTracker(timeout=0.5)  # s, a drone silent this long is ignored
+        self.subs: dict[str, Any] = {}  # name -> subscription, one per drone we listen to
+
         self.pub = node.create_publisher(DroneState, f"/{vehicle.name}/shared/state", SHARED_QOS)
+
         self.timer = node.create_timer(0.1, self.publish)  # 10 Hz, the MPC's rate
 
     def publish(self) -> None:
@@ -45,3 +51,16 @@ class DroneShare:
         msg.velocity_ned = [lpos.vx, lpos.vy, lpos.vz]
         self.pub.publish(msg)
         self.seq += 1
+
+    def follow(self, names: list[str]) -> None:
+        """Listen to these drones' shared state, safe to call again with more names."""
+        for name in names:
+            if name == self.vehicle.name or name in self.subs:
+                continue  # Never ourselves, never twice
+            self.subs[name] = self.node.create_subscription(
+                DroneState, f"/{name}/shared/state", self.on_state, SHARED_QOS
+            )
+
+    def on_state(self, msg: DroneState) -> None:
+        now = self.node.get_clock().now().nanoseconds * 1e-9
+        self.tracker.update(msg, now)
