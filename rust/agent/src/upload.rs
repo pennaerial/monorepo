@@ -15,7 +15,9 @@ use tempfile::TempDir;
 const UPLOAD_IDLE_LIMIT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Default)]
-pub(crate) struct FileUploads(Arc<Mutex<UploadState>>);
+pub(crate) struct FileUploads {
+    state: Arc<Mutex<UploadState>>,
+}
 
 /// The agent can receive or process only one file at a time.
 #[derive(Default)]
@@ -74,6 +76,7 @@ impl FileUploads {
         size_bytes: u64,
         on_complete: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
     ) -> Result<u32, String> {
+        // check for bad inputs
         if filename.is_empty()
             || matches!(filename, "." | "..")
             || filename
@@ -86,7 +89,7 @@ impl FileUploads {
             return Err("Choose a nonempty file.".into());
         }
 
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         state.discard_idle_upload();
         match &*state {
             UploadState::Finishing => {
@@ -126,7 +129,7 @@ impl FileUploads {
 
     /// Called by the agent timer to remove abandoned temporary files.
     pub(crate) fn discard_idle_upload(&self) {
-        self.0.lock().unwrap().discard_idle_upload();
+        self.state.lock().unwrap().discard_idle_upload();
     }
 
     fn receive_chunk(
@@ -134,7 +137,7 @@ impl FileUploads {
         connection_id: u32,
         request: UploadChunk_Request,
     ) -> Result<UploadChunk_Response, String> {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         state.discard_idle_upload();
         let upload = match &mut *state {
             UploadState::Receiving(upload) if upload.connection_id == connection_id => upload,
@@ -173,7 +176,7 @@ impl FileUploads {
         drop(upload.file);
         let result = (upload.on_complete)(&upload.path);
         drop(upload.staging_directory);
-        *self.0.lock().unwrap() = UploadState::Idle;
+        *self.state.lock().unwrap() = UploadState::Idle;
         result?;
         Ok(UploadChunk_Response { bytes_received })
     }
