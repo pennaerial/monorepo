@@ -2,7 +2,24 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
+
+import numpy as np
+
+from iarc_flight.controllers.cbf_mpc import predict_constant_velocity
+
+R_EARTH = 6378137.0  # m, WGS84 equatorial radius, the same as uav.utils.R_earth
+
+
+def to_local(lat: float, lon: float, alt: float, origin: tuple[float, float, float]) -> np.ndarray:
+    """lat/lon/alt to NED metres relative to origin (ref_lat, ref_lon, ref_alt), flat earth, fine within a few km."""
+    ref_lat, ref_lon, ref_alt = origin
+    north = math.radians(lat - ref_lat) * R_EARTH
+    east = math.radians(lon - ref_lon) * R_EARTH * math.cos(math.radians(ref_lat))
+    down = -(alt - ref_alt)
+
+    return np.array([north, east, down])
 
 
 class DroneTracker:
@@ -14,3 +31,26 @@ class DroneTracker:
 
     def update(self, msg: Any, now: float) -> None:
         self.latest[msg.vehicle_name] = (msg, now)
+
+    def fresh(self, now: float) -> list[tuple[Any, float]]:
+        """(message, age in s) for drones heard within timeout seconds with silent drones left out."""
+        return [(msg, now - t) for msg, t in self.latest.values() if now - t <= self.timeout]
+
+    def predictions(
+        self,
+        now: float,
+        origin: tuple[float, float, float],
+        p_now: np.ndarray,
+        dt: float,
+        horizon: int,
+        max_drones: int,
+    ) -> list[np.ndarray]:
+        """Fresh drones' predicted positions in our NED, (3, horizon+1) each, closest first."""
+        preds = []
+        for msg, age in self.fresh(now):
+            w = np.asarray(msg.velocity_ned, dtype=float)
+            # Where it is now, not when it sent
+            q = to_local(msg.lat, msg.lon, msg.alt, origin) + age * w
+            preds.append(predict_constant_velocity(q, w, dt, horizon))
+        preds.sort(key=lambda qp: np.linalg.norm(qp[:, 0] - p_now))
+        return preds[:max_drones]
