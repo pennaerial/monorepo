@@ -9,14 +9,14 @@
 #include <opencv2/opencv.hpp>
 #include <sensor_msgs/image_encodings.hpp>
 
+#include "pennair_vision/apriltag_parameters.hpp"
 #include "pennair_vision/msg/april_tag.hpp"
 #include "pennair_vision/msg/april_tag_array.hpp"
-#include "pennair_vision/vision_plugin.hpp"
 
 namespace pennair_vision
 {
 
-AprilTagPlugin::AprilTagPlugin() : LazyCameraPublisher("apriltag")
+AprilTagPlugin::AprilTagPlugin()
 {
   // TODO: make detector configurable
   tf_ = tag36h11_create();
@@ -28,6 +28,12 @@ AprilTagPlugin::AprilTagPlugin() : LazyCameraPublisher("apriltag")
   td_->quad_sigma = 0.0;
   td_->nthreads = 2;
   td_->refine_edges = 1;
+}
+
+void AprilTagPlugin::initialize(rclcpp::Node& node, const std::string& camera_topic, const std::string& name)
+{
+  const auto params = apriltag::ParamListener(&node, plugin_namespace(name)).get_params();
+  initialize_publisher(node, camera_topic, name, params.debug_image_rate);
 }
 
 AprilTagPlugin::~AprilTagPlugin()

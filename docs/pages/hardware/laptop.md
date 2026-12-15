@@ -56,6 +56,15 @@ never talks to the wrong drone by accident.
 
 ## 4. QGC
 
-QGC doesn't use ROS, so ROS domains don't affect it. Launch the drone with
-`mavproxy:=true`, and it sends MAVLink to `10.10.0.254:14550`, the laptop's mesh
-address. Only one laptop can have that address, so only one laptop gets QGC at a time.
+QGC uses MAVLink independently of ROS domains. The hardware launch starts
+`mavlink-routerd` on the Pi and forwards MAVLink to `10.10.0.254:14550` by
+default. Only one laptop can have that mesh address. The router uses UDP
+with its TCP listener disabled.
+
+On existing Pis, run the production dependency sync in step 1 before pushing
+the new launch. ROS starts the router, so leave the MAVLink UART free of other
+forwarders and standalone services.
+
+Use `mavlink:=true` enables forwarding to the laptop. The optional
+`ulog:=true` adds a local endpoint at `127.0.0.1:14551` even when forwarding
+to QGC is off. With both options off, the router stays stopped.

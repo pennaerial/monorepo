@@ -125,11 +125,12 @@ packages = [
     "batctl",  # mesh
 ]
 python_packages = [
-    "pymavlink",  # uav ulog streaming
-    "MAVProxy==1.8.74",  # UART MAVLink forwarding for QGC and ULog streaming
+    "pymavlink",  # PX4 DDS parameter check and optional ULog streaming
 ]
 # Built by pennaerial/Dependencies CI. deps sync installs them from these releases.
 debs = [
+    # MAVLink Router v4 with the MAVLink definitions used by PX4.
+    { package = "pennair-mavlink-router", version = "4.0-1", url = "https://github.com/pennaerial/Dependencies/releases/download/mavlink-router-1e2e633c5bf6ed0b86ea3ab904b30e83ece73912/mavlink-router-noble-arm64.tar.gz" },
     # must match PX4 1.17's XRCE client
     { package = "pennair-micro-xrce-dds-agent", version = "2.4.3", url = "https://github.com/pennaerial/Dependencies/releases/download/microxrceagent-dec8a4071c8a693c96ebaa961b43dd298919cbbc/microxrceagent-pi4-noble-arm64.tar.gz" },
     # Raspberry Pi fork, used by camera_ros. Built for both Pi 4 and Pi 5.

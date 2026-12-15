@@ -2,23 +2,26 @@
 
 You need:
 
-- a Raspberry Pi 4 and a 32 GB or larger SD card
+- a Raspberry Pi 4, Pi 5, CM4 Lite or CM5 Lite and a 32 GB or larger SD card
 - a Linux laptop with a card reader, the `pennair` CLI installed (see `rust/cli/README.md`), and set up as in [Laptop Setup](laptop.md)
 - an Ethernet cable
 - a MediaTek MT7612U USB Wi-Fi adapter for the mesh
+
+On CM4 and CM5, connect Camera Module 3 (IMX708) to CAM0.
 
 ## Assigned hostnames
 
 Update this table when you assign or retire an SD card. The hostname follows the
 SD card when it moves to another Pi.
 
-| Hostname | Mesh IP | Ethernet IP |
-| --- | --- | --- |
-| `air-04` | `10.10.0.4` | `192.168.50.4` |
-| `air-05` | `10.10.0.5` | `192.168.50.5` |
-| `air-06` | `10.10.0.6` | `192.168.50.6` |
-| `air-07` | `10.10.0.7` | `192.168.50.7` |
-| `air-08` | `10.10.0.8` | `192.168.50.8` |
+| Hostname | Mesh IP | Ethernet IP | Pi Version |
+| --- | --- | --- | --- |
+| `air-04` | `10.10.0.4` | `192.168.50.4` | cm4 |
+| `air-05` | `10.10.0.5` | `192.168.50.5` | --- |
+| `air-06` | `10.10.0.6` | `192.168.50.6` | --- |
+| `air-07` | `10.10.0.7` | `192.168.50.7` | pi5 |
+| `air-08` | `10.10.0.8` | `192.168.50.8` | --- |
+| `air-09` | `10.10.0.9` | `192.168.50.9` | cm5 |
 
 ## 1. Flash the SD card
 
@@ -31,11 +34,11 @@ lsblk -o NAME,SIZE,MODEL,MOUNTPOINTS
 Replace `/dev/sdX` below with the card's device from that list (e.g. `/dev/sda`).
 Use the whole card (`/dev/sda`), not a partition (`/dev/sda1`).
 
-Flash it with an unused number from 1 to 99. For example, `9` makes `air-09`.
+Replace `ID` with an unused number from 1 to 99. Check the table above first.
 **Flashing erases the card.**
 
 ```bash
-pennair flash 9 /dev/sdX
+pennair flash ID /dev/sdX
 ```
 
 On WSL, attach the USB card reader first with `usbipd attach --wsl --busid <busid>`
