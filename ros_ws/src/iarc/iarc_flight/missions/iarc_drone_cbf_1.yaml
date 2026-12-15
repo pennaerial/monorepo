@@ -23,7 +23,7 @@ modes:
         max_speed: 3.0
         max_vertical_accel: 3.0
         h_min: 0.5
-        rotation_angle: 0.3 # rad, right-hand rule: drones pass on the same side
+        rotation_angle: 0.5 # rad, right-hand rule: drones pass on the same side
         drone_alpha: 2.0 # 1/s, start slowing for other drones earlier and more gently
         accel_weight: 2.0 # gentler accelerations, so passing drones don't sway
         d_safe: 1.5 # m, plan this far apart so real drones (lagging their plans) stay over 1 m
