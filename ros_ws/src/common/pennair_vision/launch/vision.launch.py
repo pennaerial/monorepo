@@ -22,6 +22,7 @@ class Args(StrEnum):
     SIM = "sim"
     RECORD = "record"
     VISION_CONFIG = "vision_config"
+    CAM_ID = "cam_id"
 
 
 def launch_setup(context) -> list[Action]:
@@ -70,10 +71,14 @@ def launch_setup(context) -> list[Action]:
     )
 
     if not sim:
+        camera_params = {}
+        if vision.camera is not None:
+            cam_id = int(config[Args.CAM_ID])
+            camera_params = resolve_camera_params(vision.camera, config_directory, cam_id)
+
         # CameraSubscriber expects camera_info alongside the image topic.
         camera_prefix, separator, _ = camera_topic.rpartition("/")
         camera_info_topic = f"{camera_prefix}{separator}camera_info"
-        camera_params = resolve_camera_params(vision.camera) if vision.camera is not None else {}
         logger.info(f"Camera parameters: {camera_params}")
         composable_nodes.append(
             ComposableNode(
@@ -144,6 +149,11 @@ def generate_launch_description():
                 Args.VISION_CONFIG,
                 default_value="",
                 description="Vision preset name (e.g. view_640) or YAML path. Omit for camera driver defaults.",
+            ),
+            DeclareLaunchArgument(
+                Args.CAM_ID,
+                default_value="1",
+                description="Camera ID for hardware calibration lookup. Unique within camera sensor model.",
             ),
             DeclareLaunchArgument(
                 Args.NODE_NAME,

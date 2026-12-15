@@ -1,6 +1,8 @@
 """Load vision presets and resolve ROS parameters for vision_manager and camera."""
 
+import atexit
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Annotated, Any, Self
 
 import yaml
@@ -9,11 +11,32 @@ from pydantic import BaseModel, ConfigDict, Field, PositiveInt, StringConstraint
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 Topic = Annotated[str, StringConstraints(pattern=r"^\S+$")]
 
-
-# 2x2 binning is sensor-resolution dependent
-SENSOR_MODES: dict[str, tuple[int, int]] = {
-    "imx219": (1640, 1232),  # picam 2: originally (3280, 2464)
-    "imx708": (2304, 1296),  # picam 3: originally (4608, 2592)
+# binned resolution used for 'sensor_mode' param in camera_node for efficient downsizing in hardware
+# maps desired width->height to keep sensor aspect ratio and max FOV
+# both values are intentionally divisible by 32 for YOLO stride length
+CAMERA_MODELS: dict[str, tuple[str, dict[int, int]]] = {
+    "imx219": (
+        "1640:1232",  # 2x2 binned resolution from default of 3280x2464
+        {
+            640: 480,  # keep native 4:3 aspect ratio
+            1024: 768,
+            1280: 960,
+            1408: 1056,
+            1536: 1152,
+        },
+    ),
+    "imx708": (
+        "2304:1296",  # 2x2 binned resolution from default of 4608x2592
+        {
+            640: 360,  # keep native 16:9 aspect ratio
+            1024: 576,
+            1280: 720,
+            1536: 864,
+            1696: 954,
+            2048: 1152,
+            2304: 1296,
+        },
+    ),
 }
 
 
@@ -22,8 +45,6 @@ class CameraConfig(BaseModel):
 
     format: str
     width: PositiveInt
-    height: PositiveInt | None = None
-    orientation: int = Field(default=0, ge=0, le=270, multiple_of=90)
 
 
 class PluginConfig(BaseModel):
@@ -87,27 +108,48 @@ def _detect_camera_model() -> str:
     if not cameras:
         raise RuntimeError("No cameras available")
     model = cameras[0].properties.get(libcamera.properties.Model, "unknown")
-    return str(model).lower().split("_", 1)[0]  # e.g. imx219
+    return str(model).lower()
 
 
-def resolve_camera_params(camera: CameraConfig) -> dict[str, str | int]:
-    """Resolve a hardware preset to the flat parameter mapping expected by camera_ros."""
+def resolve_camera_params(
+    camera: CameraConfig, config_directory: Path, cam_id: int
+) -> dict[str, str | int]:
+    """Resolve a hardware preset and its calibration for camera_ros."""
     model = _detect_camera_model()
-    if model not in SENSOR_MODES:
+    sensor = model.split("_", 1)[0]  # ex. imx219_noir -> imx219
+    if sensor not in CAMERA_MODELS:
         raise ValueError(f"Unsupported camera model {model!r}")
-    sensor_width, sensor_height = SENSOR_MODES[model]
-    sensor_mode = f"{sensor_width}:{sensor_height}"
-    height = camera.height
-    if height is None:
-        if camera.orientation in (90, 270):
-            sensor_width, sensor_height = sensor_height, sensor_width
-        # Round the proportional height to an even number for formats like YUV420.
-        height = max(2, 2 * round(camera.width * sensor_height / sensor_width / 2))
+    sensor_mode, width_to_heights = CAMERA_MODELS[sensor]
+    width = camera.width
+    if width not in width_to_heights:
+        raise ValueError(
+            f"Unsupported width {width} for {model}. Supported widths: {list(width_to_heights)}"
+        )
+    height = width_to_heights[width]
+
+    path = config_directory / "camera_calibrations" / model / f"cam{cam_id}.yaml"
+    calibration = yaml.safe_load(path.read_text(encoding="utf-8"))
+    # scales intrinsic params based on desired width vs width during calibration
+    scale = width / calibration["image_width"]
+    if scale != 1:
+        calibration["image_width"] = width
+        calibration["image_height"] = height
+        # scale first two rows of K and P accordingly
+        for key in ("camera_matrix", "projection_matrix"):
+            matrix = calibration[key]
+            end = 2 * matrix["cols"]  # K: 3rows,3cols, P: 3rowsx4cols
+            matrix["data"][:end] = [x * scale for x in matrix["data"][:end]]
+
+        # create temporary yaml file to feed into camera_node for camera intrinsics
+        with NamedTemporaryFile("w", suffix=".yaml", delete=False) as output:
+            path = Path(output.name)
+            atexit.register(path.unlink, missing_ok=True)
+            yaml.safe_dump(calibration, output, sort_keys=False)
 
     return {
         "format": camera.format,
-        "width": camera.width,
+        "width": width,
         "height": height,
         "sensor_mode": sensor_mode,
-        "orientation": camera.orientation,
+        "camera_info_url": path.as_uri(),
     }

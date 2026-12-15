@@ -16,7 +16,7 @@ vision uses an external image stream and the preset can omit `camera`.
 
 ## Writing a preset
 
-Set image dimensions, orientation, pixel format, plugins and debug rate in YAML.
+Set the image width, pixel format, plugins and debug rate in YAML.
 
 ```yaml
 camera:
@@ -37,19 +37,16 @@ record_topics:
   - cv/apriltag/result
 ```
 
-Each camera preset requires a pixel `format` and a `width` in pixels. Optional `orientation`
-accepts 0 (default), 90, 180 or 270 degrees. Set `height` to request a specific
-output height. Otherwise the launcher preserves the rotated sensor aspect ratio
-and rounds the height to the nearest even pixel count.
+Each camera preset requires `format` and `width`. At launch, libcamera identifies the
+first camera. The [camera table](pennair_vision/vision_loader.py) selects the binned
+sensor mode and output height. Unsupported widths produce an error listing the options.
 
-At hardware launch, the libcamera Python bindings identify the first camera.
-The launcher selects its 2×2 binned sensor mode automatically. For the example
-above, IMX219 uses `1640:1232` and requests 1280×962, while IMX708 uses
-`2304:1296` and requests 1280×720. The driver sets the capture rate.
+| Camera | Sensor mode | Output for width 1280 | Output for width 1536 |
+|---|---|---|---|
+| Pi Camera 2 (IMX219) | 1640×1232 | 1280×960 | 1536×1152 |
+| Pi Camera 3 (IMX708) | 2304×1296 | 1280×720 | 1536×864 |
 
-For older presets, move `camera.parameters.format` to `camera.format` and rename
-`output_width` and `output_height` to `width` and `height`. Remove the nested
-`parameters`, `profile`, `camera` selector and `target_fps` fields.
+The driver sets the capture rate.
 
 ## Plugins
 
@@ -66,13 +63,16 @@ and publish on separate topics.
 
 ## Calibration
 
-`camera_ros` looks for calibration in `~/.ros/camera_info/<name>.yaml` by default.
-It generates the name from the camera and negotiated stream configuration.
-Use calibration for the physical camera and actual output geometry. Before using
-AprilTag poses, check `ros2 topic echo /camera/camera_info --once`. A zero first
-entry in `k` means the camera is uncalibrated. Check that the calibration
-dimensions match the images on `/camera/image_raw`. For UAV launch, prefix
-both topics with the vehicle namespace, such as `/uav_6`.
+With a hardware vision preset, `cam_id` defaults to `1`. This command loads
+`cam1.yaml` for the detected camera model.
+
+ros2 launch pennair_vision vision.launch.py vision_config:=view_1536
+
+The same arguments apply to ros2 launch uav uav_hardware.launch.py.
+
+Store one calibration YAML per physical camera under <model>/cam<id>.yaml, using the full model name reported by libcamera (e.g., imx708_wide or imx708). Camera IDs are local to each model and default to 1. Pass cam_id:=2 to use the second camera’s calibration. This selects the calibration file, not the camera port.
+
+Calibration is automatically scaled to the requested image resolution. Keep the sensor mode, crop, and focus consistent with the reference calibration.
 
 ## Recording
 
