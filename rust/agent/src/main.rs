@@ -26,7 +26,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 port = settings.port,
                 "Foxglove config"
             );
-            let transport = FoxgloveAgentTransport::connect(settings, agent_config.namespace_id).await?;
+            let transport =
+                FoxgloveAgentTransport::connect(settings, agent_config.namespace_id).await?;
             run(agent_config.namespace_id, transport).await
         }
         TransportConfig::Zenoh(settings) => {

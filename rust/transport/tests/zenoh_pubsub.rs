@@ -111,12 +111,22 @@ async fn concrete_subscriptions_receive_only_their_own_keys() -> zenoh::Result<(
 
     timeout(Duration::from_secs(5), async {
         for sequence in [1, 2] {
-            first_publisher.publish_async(Int32 { data: sequence }).await?;
-            second_publisher.publish_async(Int32 { data: -sequence }).await?;
+            first_publisher
+                .publish_async(Int32 { data: sequence })
+                .await?;
+            second_publisher
+                .publish_async(Int32 { data: -sequence })
+                .await?;
         }
         for sequence in [1, 2] {
-            assert_eq!(first_subscriber.recv_async().await?, Int32 { data: sequence });
-            assert_eq!(second_subscriber.recv_async().await?, Int32 { data: -sequence });
+            assert_eq!(
+                first_subscriber.recv_async().await?,
+                Int32 { data: sequence }
+            );
+            assert_eq!(
+                second_subscriber.recv_async().await?,
+                Int32 { data: -sequence }
+            );
         }
         Ok(())
     })

@@ -1,5 +1,5 @@
-use ros_interfaces::{RosMessage, RosService};
 use crate::Result;
+use ros_interfaces::{RosMessage, RosService};
 
 pub trait Publisher<T: RosMessage>: Send + Sync {
     /// send a message asynchronously to topic

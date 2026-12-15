@@ -1,6 +1,7 @@
 use ros_interfaces::{RosMessage, RosService};
 use std::marker::PhantomData;
 use std::time::Duration;
+use tokio::task::JoinHandle;
 use zenoh::{
     Session,
     handlers::FifoChannelHandler,
@@ -8,7 +9,6 @@ use zenoh::{
     query::{Querier, Query, Queryable},
     sample::Sample,
 };
-use tokio::task::JoinHandle;
 
 fn require_concrete_key(key: &str) -> zenoh::Result<()> {
     if key.contains('*') {
@@ -110,7 +110,6 @@ impl<T: RosMessage> crate::Subscriber<T> for ZenohSubscriber<T> {
     }
 }
 
-
 /// Struct that adapts zenoh querier to ros interface service clients
 pub struct ZenohQuerier<T: RosService> {
     querier: Querier<'static>,
@@ -136,7 +135,9 @@ impl<T: RosService> crate::Client<T> for ZenohQuerier<T> {
         let reply = reply_recv.recv_async().await?;
         let sample = reply.into_result().map_err(crate::Error::request_failed)?;
 
-        Ok(T::Response::deserialize(sample.payload().to_bytes().as_ref())?)
+        Ok(T::Response::deserialize(
+            sample.payload().to_bytes().as_ref(),
+        )?)
     }
 }
 
@@ -172,7 +173,8 @@ impl<T: RosService> ZenohQueryable<T> {
         callback: &(dyn Fn(T::Request) -> T::Response + Send + Sync),
     ) -> crate::Result<()> {
         let query = queryable.recv_async().await?;
-        let payload = query.payload()
+        let payload = query
+            .payload()
             .ok_or_else(|| crate::Error::invalid_request("Missing request payload"))?;
         let request = T::Request::deserialize(&payload.to_bytes())?;
         let response = (callback)(request);
