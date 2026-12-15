@@ -63,6 +63,15 @@ cp -a "$HERE/rootfs" "$root/tmp/image/"
 chroot "$root" /usr/local/bin/pennair --manifest /tmp/monorepo.toml rootfs sync
 test -x "$root/usr/local/bin/pennair-mesh"
 
+# Catch build-runner ownership copied into the image by the rootfs overlay.
+for dir in / /etc /usr; do
+	owner="$(stat -c '%u:%g' "$root$dir")"
+	if [[ "$owner" != "0:0" ]]; then
+		printf 'Pi image directory %s must be owned by 0:0, found %s\n' "$dir" "$owner" >&2
+		exit 1
+	fi
+done
+
 # cloud-init copies /etc/skel into penn's home on first boot.
 cat >>"$root/etc/skel/.bashrc" <<'EOF'
 

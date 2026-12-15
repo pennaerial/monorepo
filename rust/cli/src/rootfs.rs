@@ -5,6 +5,10 @@ use std::error::Error;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+/// Only list PennAiR-owned paths. Ubuntu's 20auto-upgrades is overridden by
+/// 99-pennair-auto-upgrades and should stay in place.
+const LEGACY_FILES: &[&str] = &["/etc/NetworkManager/conf.d/99-mesh.conf"];
+
 /// Check the overlay beside the manifest, optionally syncing it first over the same session.
 pub fn run(args: RootfsArgs, manifest: Option<&Path>) -> Result<(), Box<dyn Error>> {
     let (path, _) = load_config(manifest)?;
@@ -99,13 +103,37 @@ fn remote_sync(rootfs: &Path, session: &sh::SshSession<'_>) -> Result<String, Bo
     Ok(changes)
 }
 
-/// Report missing or modified files and fail if any differ.
+/// Report legacy paths during check or remove them after a successful sync.
+fn legacy_files(
+    paths: &[&str],
+    session: Option<&sh::SshSession<'_>>,
+    dry_run: bool,
+) -> Result<usize, Box<dyn Error>> {
+    let target = session.map(|s| s.target());
+    let mut total = 0;
+    for &path in paths {
+        if !sh::exists(target, Path::new(path))? {
+            continue;
+        }
+        if dry_run {
+            println!("Legacy: {path}");
+        } else {
+            sh::remove_file(target, Path::new(path))?;
+            println!("Removed: {path}");
+        }
+        total += 1;
+    }
+    Ok(total)
+}
+
+/// Report missing, modified or obsolete files and fail if any differ.
 fn check(rootfs: &Path, session: Option<&sh::SshSession<'_>>) -> Result<(), Box<dyn Error>> {
     let host = session.map_or("localhost", |s| s.target().host);
     println!("Checking rootfs on {host}...\n");
     // A successful dry run still reports differences on stdout.
     let stdout = rsync(rootfs, session, true)?;
-    let total = print_changes(&stdout, "Missing", "Modified");
+    let mut total = print_changes(&stdout, "Missing", "Modified");
+    total += legacy_files(LEGACY_FILES, session, true)?;
     if total > 0 {
         return Err(format!("{total} files differ").into());
     }
@@ -118,7 +146,9 @@ fn sync(rootfs: &Path, session: Option<&sh::SshSession<'_>>) -> Result<(), Box<d
     let host = session.map_or("localhost", |s| s.target().host);
     println!("Syncing rootfs on {host}...\n");
     let stdout = rsync(rootfs, session, false)?;
-    if print_changes(&stdout, "Created", "Updated") > 0 {
+    let mut total = print_changes(&stdout, "Created", "Updated");
+    total += legacy_files(LEGACY_FILES, session, false)?;
+    if total > 0 {
         println!("NOTE: You may need to restart the Pi for the changes to take effect.\n");
     }
     Ok(())
@@ -171,13 +201,13 @@ pub struct RootfsArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum RootfsCommand {
-    /// Compare image/rootfs files with the local system or a remote Pi
+    /// Check the rootfs overlay and report obsolete PennAiR files
     Check {
         /// Check a remote machine over ssh, e.g. penn@air-03.local
         #[arg(long)]
         host: Option<String>,
     },
-    /// Overwrite missing or changed system files from image/rootfs (local by default)
+    /// Install the rootfs overlay and remove legacy paths even if locally modified
     Sync {
         /// Sync a remote machine over ssh, e.g. penn@air-03.local
         #[arg(long)]
@@ -187,7 +217,29 @@ pub enum RootfsCommand {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_changes;
+    use super::{legacy_files, parse_changes};
+    use std::fs;
+
+    #[test]
+    fn check_reports_modified_legacy_files_without_deleting_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        let paths = [old.to_str().unwrap()];
+        fs::write(&old, "local edits").unwrap();
+
+        assert_eq!(legacy_files(&paths, None, true).unwrap(), 1);
+        assert_eq!(fs::read_to_string(&old).unwrap(), "local edits");
+    }
+
+    #[test]
+    fn absent_legacy_paths_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        let paths = [old.to_str().unwrap()];
+
+        assert_eq!(legacy_files(&paths, None, true).unwrap(), 0);
+        assert_eq!(legacy_files(&paths, None, false).unwrap(), 0);
+    }
 
     /// Transfer direction does not affect how changes are grouped.
     #[test]

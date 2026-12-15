@@ -11,6 +11,6 @@ Hardware Setup
 
    Laptop Setup <laptop>
    Raspberry Pi Setup <raspberry-pi>
-   Ethernet and SSH <ethernet>
+   Ethernet, Wi-Fi, and SSH <ethernet>
    Flight Controller and Pi <flight-controller>
    Drone-to-drone topics <drone-to-drone>
