@@ -48,10 +48,6 @@ sensor mode and output height. Unsupported widths produce an error listing the o
 
 The driver sets the capture rate.
 
-For older presets, move `camera.parameters.format` to `camera.format`, rename
-`output_width` to `width` and remove `height`, `output_height` and `orientation`. Remove the
-nested `parameters`, `profile`, `camera` selector and `target_fps` fields.
-
 ## Plugins
 
 Each key under `plugins` names an instance. Its `type` selects a class from
