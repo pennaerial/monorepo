@@ -35,7 +35,13 @@ def linearize_drone_cbf(
     p_now: (3,) current position of this drone
     d_safe: minimum allowed distance between the drones
     rotation: angle in rad to turn each wall toward this drone's right (right-hand rule)
-    returns: (n, c) such that n^T x >= c is a linear approximation of ||x - q_pred|| >= d_safe"""
+    returns: (n, c) such that n^T x >= c is a linear approximation of ||x - q_pred|| >= d_safe
+
+    Guaranteed: n stays a unit vector, so n.(p - q) <= ||p - q|| and any p behind a wall is at
+    least d_safe from the other drone, whatever the rotation.
+    Typical: the rotation tilts n away from the direction to p_nom, so at p_nom
+    n.(p - q) = cos(rotation) * ||p - q||. A plan resting on the wall there passes at
+    d_safe / cos(rotation)."""
     p_nom = np.asarray(p_nom, dtype=float)
     q_pred = np.asarray(q_pred, dtype=float)
     p_now = np.asarray(p_now, dtype=float)
@@ -81,7 +87,9 @@ class CBFMPCConfig(MPCConfig):
     rho: float = 1000.0
 
     # Drone CBF parameters in addition to the MPC parameters
-    d_safe: float = 1.5  # m, planned distance, so real drones lagging their plans stay over 1 m
+    # m, guaranteed minimum planned distance, so real drones lagging their plans stay over 1 m.
+    # With rotation_angle, drones typically pass at d_safe / cos(rotation_angle)
+    d_safe: float = 1.5
     drone_alpha: float = 2.0  # 1/s, max closing speed = drone_alpha * margin
     max_drones: int = 3  # Maximum number of drones to consider in the CBF constraints
     # rad, turns each drone wall toward our right so drones pass on the same side instead of stalling

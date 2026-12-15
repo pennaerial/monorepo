@@ -457,9 +457,10 @@ class TestCrossingDrone:
         assert np.linalg.norm(path[-1] - np.array([10.0, 0.0, -2.0])) < 0.3
 
     # Right-hand rule in closed loop: a drone parked on our path is passed on our right (east
-    # when flying north), never closer than d_safe, and we end back on the reference
+    # when flying north), at about d_safe / cos(rotation_angle) since the turned wall leans away
+    # from the line between the drones, and we end back on the reference
     def test_rotation_passes_a_parked_drone_on_the_right(self):
-        dist, path = simulate_crossing(build(rotation_angle=0.3), other=parked_drone)
-        assert dist.min() >= 1.0 - 0.02, f"closest {dist.min():.3f} m"
+        dist, path = simulate_crossing(build(d_safe=1.5, rotation_angle=0.5), other=parked_drone)
+        assert dist.min() == pytest.approx(1.5 / math.cos(0.5), abs=0.05)
         assert path[np.argmin(dist), 1] > 0.5
         assert np.linalg.norm(path[-1] - np.array([10.0, 0.0, -2.0])) < 0.3
