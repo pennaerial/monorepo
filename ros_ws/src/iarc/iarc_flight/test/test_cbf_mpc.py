@@ -1,8 +1,11 @@
-"""Tests for cbf_mpc, the MPC with a control barrier function (CBF) on the floor.
+"""Tests for cbf_mpc, the MPC with control barrier functions (CBFs) on the floor and other drones.
 
 The floor margin is h = -z - h_min (local NED, so z is negative above the takeoff point). Each
 plan step must satisfy h[k+1] >= (1 - gamma_g) * h[k] - s[k] with slack s >= 0 costing rho * s,
 which lets the drone approach the floor but only ever slower as it gets close.
+
+Other drones come in through step(..., drones=[...]), one (3, N+1) array of predicted positions
+per drone in our local NED. Each gets a flat wall per plan step and the same rule, with slack s_d.
 
 The closed-loop tests fly a simulated drone whose acceleration lags the command by 80 ms (a
 stand-in for PX4 and the motors, which the MPC does not model), integrated at 1 kHz.
@@ -19,7 +22,12 @@ import pytest
 
 cp = pytest.importorskip("cvxpy")
 
-from iarc_flight.controllers.cbf_mpc import CBFMPCConfig  # noqa: E402
+from iarc_flight.controllers.cbf_mpc import (  # noqa: E402
+    PARKED_C,
+    CBFMPCConfig,
+    linearize_drone_cbf,
+    predict_constant_velocity,
+)
 from iarc_flight.controllers.mpc import MPCConfig  # noqa: E402
 from iarc_flight.trajectories.base import Trajectory, TrajectoryPoint  # noqa: E402
 from iarc_flight.trajectories.hold import Hold  # noqa: E402
@@ -145,8 +153,8 @@ class TestConfig:
 
 
 class TestProblem:
-    # The floor rule is linear, so the problem stays a QP. DPP means CVXPY compiles it once instead
-    # of on every solve
+    # The floor rule and the drone walls are linear, so the problem stays a QP. DPP means CVXPY
+    # compiles it once instead of on every solve
     def test_still_a_dpp_qp(self):
         problem = build().problem
         assert problem.is_qp()
@@ -255,3 +263,152 @@ class TestClosedLoop:
         _, a = simulate(build(), LevelLine(), duration=4.0)
         _, b = simulate(MPCConfig().build(), LevelLine(), duration=4.0)
         np.testing.assert_allclose(a, b, atol=5e-3)
+
+
+# Position and velocity at t of a drone flying east that crosses (4, 0, -2) at t = 4 s
+def crossing_drone(t: float) -> tuple[np.ndarray, np.ndarray]:
+    w = np.array([0.0, 1.0, 0.0])
+    return np.array([4.0, -4.0, -2.0]) + w * t, w
+
+
+# Fly north at 1 m/s past crossing_drone; returns (distance every 1 ms, final state)
+def simulate_crossing(controller, avoid=True, duration=10.0, tau=0.08, sim_dt=1e-3):
+    dt, n = controller.c.dt, controller.c.horizon
+    traj = LevelLine(height=2.0, vel=(1.0, 0.0, 0.0))
+    p, v, a = np.array([0.0, 0.0, -2.0]), np.zeros(3), np.zeros(3)
+    dist = []
+    for i in range(int(round(duration / dt))):
+        t = i * dt
+        q, w = crossing_drone(t)
+        drones = [predict_constant_velocity(q, w, dt, n)] if avoid else []
+        sp = controller.step(np.concatenate([p, v]), traj, t, drones=drones)
+        for k in range(int(round(dt / sim_dt))):
+            a += (np.asarray(sp.acceleration, float) - a) * sim_dt / tau
+            v += a * sim_dt
+            p += v * sim_dt
+            dist.append(np.linalg.norm(p - crossing_drone(t + (k + 1) * sim_dt)[0]))
+    return np.array(dist), np.concatenate([p, v])
+
+
+# Prediction for a drone hovering at position, over the default 2 s horizon
+def parked(position) -> np.ndarray:
+    return predict_constant_velocity(position, [0.0, 0.0, 0.0], 0.1, 20)
+
+
+class TestDroneConfig:
+    # gamma_d = drone_alpha * dt, like gamma_g for the floor
+    def test_gamma_scales_with_dt(self):
+        assert CBFMPCConfig(drone_alpha=3.0, dt=0.05).gamma_d == pytest.approx(0.15)
+
+    # Same (0, 1] limit as the floor's gamma_g
+    @pytest.mark.parametrize("alpha", [0.0, -1.0, 11.0])
+    def test_rejects_gamma_outside_0_1(self, alpha):
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            CBFMPCConfig(drone_alpha=alpha)
+
+
+class TestDroneWalls:
+    # Staying d_safe outside a ball is not convex, so each plan step gets a flat wall instead:
+    # n.p >= c, with n the unit vector from the other drone to our nominal position
+
+    # Column k is the drone's position k * dt from now, assuming it keeps its velocity
+    def test_constant_velocity_prediction(self):
+        q = predict_constant_velocity([1.0, 2.0, -3.0], [0.5, 0.0, -1.0], 0.1, 20)
+        assert q.shape == (3, 21)
+        np.testing.assert_allclose(q[:, 0], [1.0, 2.0, -3.0])
+        np.testing.assert_allclose(q[:, 20], [2.0, 2.0, -5.0])
+
+    # Each flat wall stands in for the d_safe ball around the other drone. Its margin is never
+    # larger than the true one, so a plan behind every wall is safe. At p_nom the two are equal
+    def test_wall_is_never_less_strict_than_the_ball(self):
+        rng = np.random.default_rng(0)
+        p_nom, q = rng.normal(size=(3, 21)) * 3, rng.normal(size=(3, 21)) * 3
+        n, c = linearize_drone_cbf(p_nom, q, p_nom[:, 0], 1.0)
+        np.testing.assert_allclose(np.linalg.norm(n, axis=0), 1.0)
+        for p in rng.normal(size=(200, 3, 21)) * 3:
+            assert np.all(np.sum(n * p, axis=0) - c <= np.linalg.norm(p - q, axis=0) - 1.0 + 1e-9)
+        np.testing.assert_allclose(
+            np.sum(n * p_nom, axis=0) - c, np.linalg.norm(p_nom - q, axis=0) - 1.0
+        )
+
+    # If the plan sits exactly on the other drone the direction is undefined, so the wall faces our
+    # current position instead (2 m east here)
+    def test_plan_on_the_other_drone_faces_our_position(self):
+        q = np.zeros((3, 21))
+        n, _ = linearize_drone_cbf(q.copy(), q, np.array([0.0, 2.0, 0.0]), 1.0)
+        np.testing.assert_allclose(n, np.tile([[0.0], [1.0], [0.0]], 21))
+
+    # Plan and current position both on the other drone: the wall still gets a finite unit
+    # direction, since a NaN would make every solve fail
+    def test_on_top_of_the_other_drone_still_gives_a_wall(self):
+        q = np.zeros((3, 21))
+        n, c = linearize_drone_cbf(q.copy(), q, np.zeros(3), 1.0)
+        assert np.all(np.isfinite(n)) and np.all(np.isfinite(c))
+        np.testing.assert_allclose(np.linalg.norm(n, axis=0), 1.0)
+
+
+class TestDroneBarrier:
+    # The problem has max_drones wall slots, each with its own row of nonnegative slack
+    def test_problem_has_a_slot_per_drone(self):
+        c = build(max_drones=2)
+        assert len(c.n_d) == len(c.c_d) == 2
+        assert c.s_d.shape == (2, c.c.horizon)
+        assert c.s_d.is_nonneg()
+
+    # Slots without a drone are parked (n = 0, c = PARKED_C) so they never bind, including slots a
+    # drone used on the previous step
+    def test_unused_slots_are_parked(self):
+        c = build()
+        three = [parked([10.0, y, -3.0]) for y in (-2.0, 0.0, 2.0)]
+        c.step(ned(3.0), LevelLine(), 0.0, drones=three)
+        c.step(ned(3.0), LevelLine(), 0.1, drones=three[:1])
+        for n, cc in zip(c.n_d[1:], c.c_d[1:]):
+            np.testing.assert_allclose(n.value, 0.0)
+            np.testing.assert_allclose(cc.value, PARKED_C)
+
+    # A drone 40 m away doesn't change the setpoint
+    def test_distant_drone_changes_nothing(self):
+        far = parked([30.0, 30.0, -3.0])
+        a = build().step(ned(3.0), LevelLine(), 0.0, drones=[far])
+        b = build().step(ned(3.0), LevelLine(), 0.0)
+        np.testing.assert_allclose(a.position, b.position, atol=1e-3)
+        np.testing.assert_allclose(a.acceleration, b.acceleration, atol=1e-2)
+
+    # With a drone hovering 2 m ahead on our path, every planned position stays d_safe from it
+    # without using slack
+    def test_plan_stays_d_safe_from_a_drone_ahead(self):
+        c = build()
+        q = parked([2.0, 0.0, -3.0])
+        c.step(ned(3.0, vx=1.0), LevelLine(height=3.0, vel=(1.0, 0.0, 0.0)), 0.0, drones=[q])
+        assert c.problem.status == "optimal"
+        assert np.all(np.linalg.norm(c.x.value[0:3, :] - q, axis=0) >= c.c.d_safe - 1e-4)
+        assert np.max(c.s_d.value) < 1e-5
+
+    # The reference runs through a hovering drone. With no previous plan, the walls must face our
+    # position, not the reference beyond the drone, or the barrier pulls the plan through it
+    def test_goal_behind_a_parked_drone(self):
+        c, s = build(), np.array([0.0, 0.0, -2.0, 1.0, 0.0, 0.0])
+        q = parked([2.0, 0.0, -2.0])
+        closest = np.inf
+        for _ in range(60):
+            sp = c.step(s, Hold(np.array([4.0, 0.0, -2.0]), 0.0), 0.0, drones=[q])
+            s = np.concatenate([sp.position, sp.velocity])
+            closest = min(closest, float(np.linalg.norm(s[:3] - q[:, 0])))
+        assert closest >= 1.0 - 0.02, f"closest {closest:.3f} m"
+
+
+class TestCrossingDrone:
+    # Control case: ignoring the crossing drone, they nearly collide, so the crossing really tests
+    # the barrier
+    def test_without_avoidance_they_collide(self):
+        dist, _ = simulate_crossing(build(), avoid=False)
+        assert dist.min() < 0.3
+
+    # Closed loop with an 80 ms lag: the drones never get closer than d_safe, and ours ends back on
+    # its reference
+    def test_keeps_d_safe_then_rejoins(self):
+        dist, final = simulate_crossing(build())
+        assert dist.min() >= 1.0 - 0.02, f"closest {dist.min():.3f} m"
+        assert np.linalg.norm(final[:3] - np.array([10.0, 0.0, -2.0])) < 0.3
