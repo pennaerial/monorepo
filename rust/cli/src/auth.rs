@@ -13,7 +13,8 @@ use xshell::{Shell, cmd};
 const REPO: &str = "pennaerial/software-internal";
 const RELEASE_TAG: &str = "pi-ssh-v1";
 const KEY_NAME: &str = "pennair_pi_ed25519";
-const PUBLIC_KEY: &str = include_str!("../../../image/keys/pennair_pi_ed25519.pub");
+const PUBLIC_KEY: &str =
+    include_str!("../../../image/rootfs/etc/ssh/authorized_keys.d/penn/pennair-pi.pub");
 
 #[derive(Args, Debug)]
 pub struct AuthArgs {
