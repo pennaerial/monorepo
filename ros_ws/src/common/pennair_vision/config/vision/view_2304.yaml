@@ -1,3 +1,3 @@
 camera:
-  format: RGB888
+  format: YUYV
   width: 2304
