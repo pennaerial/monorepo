@@ -13,6 +13,7 @@ from uav.vehicles.UAV import UAV
 from vehicle_common.mode import Mode
 from vehicle_common.mode_loader import ParamsBase, register_mode
 
+from iarc_flight.controllers.cbf_mpc import CBFMPCConfig
 from iarc_flight.controllers.feedforward import FeedforwardConfig
 from iarc_flight.controllers.mpc import MPCConfig
 from iarc_flight.runtime.gps import RtkMonitor
@@ -21,7 +22,9 @@ from iarc_flight.trajectories.base import Trajectory
 from iarc_flight.trajectories.circle import CircleConfig
 from iarc_flight.trajectories.min_snap import MinSnapConfig
 
-ControllerConfig = Annotated[FeedforwardConfig | MPCConfig, Field(discriminator="type")]
+ControllerConfig = Annotated[
+    FeedforwardConfig | MPCConfig | CBFMPCConfig, Field(discriminator="type")
+]
 TrajectoryConfig = Annotated[CircleConfig | MinSnapConfig, Field(discriminator="type")]
 
 
