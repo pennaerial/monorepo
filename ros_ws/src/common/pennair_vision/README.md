@@ -49,7 +49,7 @@ sensor mode and output height. Unsupported widths produce an error listing the o
 The driver sets the capture rate.
 
 For older presets, move `camera.parameters.format` to `camera.format`, rename
-`output_width` to `width` and remove `height` or `output_height`. Remove the
+`output_width` to `width` and remove `height`, `output_height` and `orientation`. Remove the
 nested `parameters`, `profile`, `camera` selector and `target_fps` fields.
 
 ## Plugins
@@ -78,8 +78,10 @@ The same arguments work with `ros2 launch uav uav_hardware.launch.py`.
 IDs are integers local to each model. Pass `cam_id:=2` to use `cam2.yaml` once
 you have calibrated a second unit. The driver still selects the camera port.
 Keep one [reference YAML](config/camera_calibrations) per physical camera at
-`<model>/cam<id>.yaml`, for example `imx219/cam1.yaml`. Use the same sensor mode,
-crop and focus as the reference. Every supported output keeps that calibrated field of view.
+`<model>/cam<id>.yaml`. Use the full model name reported by libcamera.
+For example, `imx708_wide/cam1.yaml` and `imx708/cam1.yaml` share the same
+sensor mode but require separate calibrations. Use the same sensor mode,
+crop and focus as the reference.
 
 The launcher passes the reference directly to `camera_ros` through `camera_info_url`
 at the original size. For other sizes it writes a temporary YAML with the requested

@@ -115,18 +115,19 @@ def resolve_camera_params(
     camera: CameraConfig, config_directory: Path, cam_id: int
 ) -> dict[str, str | int]:
     """Resolve a hardware preset and its calibration for camera_ros."""
-    sensor = _detect_camera_model().split("_", 1)[0]  # ex. imx219_noir -> imx219
+    model = _detect_camera_model()
+    sensor = model.split("_", 1)[0]  # ex. imx219_noir -> imx219
     if sensor not in CAMERA_MODELS:
-        raise ValueError(f"Unsupported camera model {sensor!r}")
+        raise ValueError(f"Unsupported camera model {model!r}")
     sensor_mode, width_to_heights = CAMERA_MODELS[sensor]
     width = camera.width
     if width not in width_to_heights:
         raise ValueError(
-            f"Unsupported width {width} for {sensor}. Supported widths: {list(width_to_heights)}"
+            f"Unsupported width {width} for {model}. Supported widths: {list(width_to_heights)}"
         )
     height = width_to_heights[width]
 
-    path = config_directory / "camera_calibrations" / sensor / f"cam{cam_id}.yaml"
+    path = config_directory / "camera_calibrations" / model / f"cam{cam_id}.yaml"
     calibration = yaml.safe_load(path.read_text(encoding="utf-8"))
     # scales intrinsic params based on desired width vs width during calibration
     scale = width / calibration["image_width"]
