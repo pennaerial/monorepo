@@ -5,7 +5,7 @@ use std::time::Duration;
 use common::assert_unexpected_eof;
 use ros_interfaces::std_msgs::msg::{Float64, Int32};
 use tokio::time::timeout;
-use transport::zenoh_transport::{create_publisher, create_subscriber, open_peer};
+use transport::zenoh_transport::{create_publisher, create_subscriber};
 use transport::{Publisher, Subscriber};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
@@ -13,7 +13,7 @@ async fn publisher_and_subscriber_round_trip_ros_message() -> zenoh::Result<()> 
     let mut config = zenoh::Config::default();
     config.insert_json5("scouting/multicast/enabled", "false")?;
     config.insert_json5("listen/endpoints", "[]")?;
-    let session = open_peer(Some(config)).await?;
+    let session = zenoh::open(config).await?;
 
     let key = "tests/zenoh_transport/int32";
     let subscriber = create_subscriber::<Int32>(&session, key).await?;
@@ -33,7 +33,7 @@ async fn subscriber_rejects_payload_too_short_for_its_ros_type() -> zenoh::Resul
     let mut config = zenoh::Config::default();
     config.insert_json5("scouting/multicast/enabled", "false")?;
     config.insert_json5("listen/endpoints", "[]")?;
-    let session = open_peer(Some(config)).await?;
+    let session = zenoh::open(config).await?;
 
     let key = "tests/zenoh_transport/type_mismatch";
     let subscriber = create_subscriber::<Float64>(&session, key).await?;
@@ -53,7 +53,7 @@ async fn typed_pubsub_rejects_wildcard_keys() -> zenoh::Result<()> {
     let mut config = zenoh::Config::default();
     config.insert_json5("scouting/multicast/enabled", "false")?;
     config.insert_json5("listen/endpoints", "[]")?;
-    let session = open_peer(Some(config)).await?;
+    let session = zenoh::open(config).await?;
 
     for key in ["agents/*/state", "agents/**", "agents/uav$*/state"] {
         let publisher = create_publisher::<Int32>(&session, key).await.err();
@@ -76,7 +76,7 @@ async fn subscriber_recovers_after_a_malformed_sample() -> zenoh::Result<()> {
     let mut config = zenoh::Config::default();
     config.insert_json5("scouting/multicast/enabled", "false")?;
     config.insert_json5("listen/endpoints", "[]")?;
-    let session = open_peer(Some(config)).await?;
+    let session = zenoh::open(config).await?;
     let key = "tests/zenoh_transport/malformed_sample";
     let subscriber = create_subscriber::<Int32>(&session, key).await?;
     let publisher = create_publisher::<Int32>(&session, key).await?;
@@ -101,7 +101,7 @@ async fn concrete_subscriptions_receive_only_their_own_keys() -> zenoh::Result<(
     let mut config = zenoh::Config::default();
     config.insert_json5("scouting/multicast/enabled", "false")?;
     config.insert_json5("listen/endpoints", "[]")?;
-    let session = open_peer(Some(config)).await?;
+    let session = zenoh::open(config).await?;
     let first_key = "agents/1/state";
     let second_key = "agents/2/state";
     let first_subscriber = create_subscriber::<Int32>(&session, first_key).await?;

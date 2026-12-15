@@ -1,11 +1,16 @@
 mod foxglove_agent_transport;
 mod zenoh_agent_transport;
 
-// pub use zenoh_agent_transport::ZenohAgentTransport;
-pub use foxglove_agent_transport::FoxgloveAgentTransport;
+pub use foxglove_agent_transport::{FoxgloveAgentTransport, FoxgloveConfig};
+pub use zenoh_agent_transport::ZenohAgentTransport;
 
 use ros_interfaces::{RosMessage, RosService};
 use transport;
+
+pub enum TransportConfig {
+    Foxglove(FoxgloveConfig),
+    Zenoh(zenoh::Config),
+}
 
 // allows for cleaner syntax, such as impl ServiceCallback<T>
 pub trait ServiceCallback<T: RosService>:

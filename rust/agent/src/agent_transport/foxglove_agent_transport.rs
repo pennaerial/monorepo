@@ -2,23 +2,34 @@ use foxglove::{
     ChannelBuilder, Context, RawChannel, Schema, WebSocketServerHandle,
     websocket::service::{Request, Service, ServiceSchema},
 };
-
 use ros_interfaces::{RosMessage, RosService};
-use transport;
-
 use std::marker::PhantomData;
 use std::sync::Arc;
+use tokio::{net::UdpSocket, task::JoinSet, time::Duration};
+use transport;
 
 use crate::agent_transport::AgentTransport;
+use crate::heartbeat::AgentHeartbeat;
+use crate::timer::Timer;
+
+pub struct FoxgloveConfig {
+    pub host: String,
+    pub port: u16,
+}
 
 pub struct FoxgloveAgentTransport {
     server: Arc<WebSocketServerHandle>,
     _context: Arc<Context>,
+    discovery: JoinSet<()>,
 }
 
 impl FoxgloveAgentTransport {
-    pub async fn new(host: impl Into<String>, port: u16) -> transport::Result<Self> {
-        let host: String = host.into();
+    pub async fn connect(config: FoxgloveConfig, namespace_id: u8) -> transport::Result<Self> {
+        let FoxgloveConfig { host, port } = config;
+        let socket = UdpSocket::bind("0.0.0.0:0").await?;
+        socket.set_multicast_ttl_v4(1)?;
+        socket.connect("239.255.42.99:18766").await?;
+
         let context = foxglove::Context::new();
         let server = foxglove::WebSocketServer::new()
             .context(&context)
@@ -30,14 +41,28 @@ impl FoxgloveAgentTransport {
             .map_err(transport::Error::backend)?;
         tracing::info!("Foxglove server listening on {host}:{}", server.port());
 
+        let heartbeat = AgentHeartbeat {
+            namespace_id,
+            port: server.port(),
+        };
+        let mut discovery = JoinSet::new();
+        discovery.spawn(async move {
+            let mut timer = Timer::new(Duration::from_secs(1));
+            let packet = heartbeat.to_bytes();
+            loop {
+                timer.tick().await;
+                match socket.send(&packet).await {
+                    Ok(_) => tracing::trace!(?heartbeat, "Sent discovery heartbeat"),
+                    Err(e) => tracing::error!(error = %e, "Failed to send heartbeat packet"),
+                }
+            }
+        });
+
         Ok(Self {
             server: Arc::new(server),
             _context: context,
+            discovery,
         })
-    }
-
-    pub fn port(&self) -> u16 {
-        self.server.port()
     }
 }
 
@@ -45,7 +70,8 @@ impl AgentTransport for FoxgloveAgentTransport {
     type Publisher<T: RosMessage> = FoxglovePublisher<T>;
     type Service<T: RosService> = FoxgloveService<T>;
 
-    async fn stop(self) -> transport::Result<()> {
+    async fn stop(mut self) -> transport::Result<()> {
+        self.discovery.shutdown().await;
         let server = Arc::try_unwrap(self.server)
             .map_err(|_| transport::Error::backend("Foxglove service handles are still active"))?;
         server.stop().wait().await;
@@ -96,22 +122,6 @@ impl AgentTransport for FoxgloveAgentTransport {
 pub struct FoxglovePublisher<T: RosMessage> {
     raw_channel: Arc<RawChannel>,
     message_type: PhantomData<fn() -> T>,
-}
-
-impl<T: RosMessage> FoxglovePublisher<T> {
-    pub fn new(context: &Arc<Context>, topic: &str) -> transport::Result<Self> {
-        let raw_channel = ChannelBuilder::new(topic)
-            .context(context)
-            .message_encoding("cdr")
-            .schema(Schema::new(T::TYPE_NAME, "ros2msg", &b""[..]))
-            .build_raw()
-            .map_err(transport::Error::backend)?;
-
-        Ok(Self {
-            raw_channel,
-            message_type: PhantomData,
-        })
-    }
 }
 
 impl<T: RosMessage> transport::Publisher<T> for FoxglovePublisher<T> {

@@ -7,11 +7,9 @@ pub struct ZenohAgentTransport {
 }
 
 impl ZenohAgentTransport {
-    pub async fn connect_peer(config: Option<zenoh::Config>) -> transport::Result<Self> {
-        let session = zenoh_transport::open_peer(config).await?;
-
-        let transport = Self { session };
-        Ok(transport)
+    pub async fn connect(config: zenoh::Config) -> transport::Result<Self> {
+        let session = zenoh::open(config).await?;
+        Ok(Self { session })
     }
 }
 
@@ -28,6 +26,7 @@ impl AgentTransport for ZenohAgentTransport {
         &self,
         topic: &str,
     ) -> transport::Result<Self::Publisher<T>> {
+        let topic = topic.strip_prefix('/').unwrap_or(topic);
         Ok(zenoh_transport::create_publisher(&self.session, topic).await?)
     }
 

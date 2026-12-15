@@ -1,141 +1,47 @@
-use foxglove::{
-    ChannelBuilder, Context, FoxgloveError, RawChannel, Schema, WebSocketServerHandle,
-    websocket::service::{Request, Service, ServiceSchema},
-};
-
-use crate::heartbeat::AgentHeartbeat;
+use crate::agent_transport::AgentTransport;
 use crate::timer::Timer;
-use cdr;
-use ros_interfaces::{RosMessage, RosService, agent_msgs::msg::AgentState};
+use ros_interfaces::agent_msgs::msg::AgentState;
 use std::error::Error;
-use std::marker::PhantomData;
-use std::sync::Arc;
 use sysinfo;
-use tokio::{io, net::UdpSocket, time::Duration};
+use tokio::time::Duration;
+use transport::Publisher;
 
-pub struct RosChannel<T> {
-    raw_channel: Arc<RawChannel>,
-    message_type: PhantomData<T>,
-}
-
-impl<T: RosMessage> RosChannel<T> {
-    pub fn new(context: &Arc<Context>, topic: &str) -> Result<Self, FoxgloveError> {
-        let raw_channel = ChannelBuilder::new(topic)
-            .context(context)
-            .message_encoding("cdr")
-            .schema(Schema::new(T::TYPE_NAME, "ros2msg", &b""[..]))
-            .build_raw()?;
-
-        Ok(Self {
-            raw_channel,
-            message_type: PhantomData,
-        })
-    }
-    pub fn publish(&self, msg: T) -> Result<(), cdr::Error> {
-        let bytes = msg.serialize()?;
-        self.raw_channel.log(&bytes);
-        Ok(())
-    }
-}
-
-pub struct AgentServer {
-    // ID of which PI/vehicle this agent is controlling
-    namespace_id: u8, // can add to config
-    port: u16,
+pub struct AgentServer<A: AgentTransport> {
     system: sysinfo::System,
-    server: WebSocketServerHandle,
-    _context: Arc<Context>,
-    state_channel: RosChannel<AgentState>,
+    transport: A,
+    state_publisher: A::Publisher<AgentState>,
     state_timer: Timer,
-    discovery_heartbeat_timer: Timer,
-    heartbeat_socket: UdpSocket,
 }
 
-impl AgentServer {
-    // starts websocket and registers the channels and services
-    pub async fn start(
-        namespace_id: u8,
-        host: impl Into<String>, // can be moved into config
-        port: u16,               // can be moved into config
-    ) -> Result<Self, Box<dyn Error>> {
-        let host: String = host.into();
-        let context = foxglove::Context::new();
-        let server = foxglove::WebSocketServer::new()
-            .context(&context)
-            .bind(host.clone(), port)
-            .capabilities([foxglove::websocket::Capability::Services])
-            .supported_encodings(["cdr"])
-            .start()
-            .await?;
-        tracing::info!("Pi agent listening on {host}:{port}");
+impl<A: AgentTransport> AgentServer<A> {
+    pub async fn start(namespace_id: u8, transport: A) -> Result<Self, Box<dyn Error>> {
         tracing::info!("Namespace ID: {namespace_id}");
         let system = sysinfo::System::new()?;
 
-        // run discovery heartbeat ping every 1 second
-        let discovery_heartbeat_timer = Timer::new(Duration::from_secs(1));
-        // Bind locally; bind to any available port bc we are not listening.
-        let heartbeat_socket = UdpSocket::bind("0.0.0.0:0").await?;
-        heartbeat_socket.set_multicast_ttl_v4(1)?; // keeps multicast within local network only
-        heartbeat_socket.connect("239.255.42.99:18766").await?;
-
-        // create channels and services
-        let state_channel =
-            RosChannel::<AgentState>::new(&context, &format!("/agent_{namespace_id}/state"))?;
+        // Publish agent state every 500 ms.
+        let state_publisher = transport
+            .create_publisher::<AgentState>(&format!("/agent_{namespace_id}/state"))
+            .await?;
         let state_timer = Timer::new(Duration::from_millis(500));
 
         Ok(Self {
-            namespace_id,
-            port,
             system,
-            server,
-            _context: context,
-            state_channel,
+            transport,
+            state_publisher,
             state_timer,
-            discovery_heartbeat_timer,
-            heartbeat_socket,
         })
     }
 
-    /// generic method that bridges our RosService types to FoxgloveServer's Service builder
-    pub fn add_ros_service<S: RosService>(
-        server: &WebSocketServerHandle,
-        service_name: &str,
-        callback: impl Fn(S::Request) -> S::Response + Send + Sync + 'static,
-    ) -> Result<(), FoxgloveError> {
-        // derive schema name from associated TYPE_NAME
-        let schema = ServiceSchema::new(S::TYPE_NAME);
-        let service = Service::builder(service_name, schema).handler_fn(
-            // Under the hook, Ok() sends a ServiceCallResponse
-            // Err() sends a ServiceCallFailure
-            move |request: Request| -> Result<Vec<u8>, Box<dyn Error + Send + Sync>> {
-                let request = S::Request::deserialize(request.payload())?;
-                let response = callback(request);
-                Ok(response.serialize()?)
-            },
-        );
-        server.add_services([service])?;
-        Ok(())
-    }
-
-    // run timers and on message callbacks
     pub async fn spin(&mut self) {
         loop {
-            tokio::select! {
-                _ = self.state_timer.tick() => {
-                    if let Err(e) = self.publish_state().await {
-                        tracing::error!(error = %e, "Failed to publish agent state");
-                    }
-                },
-                _ = self.discovery_heartbeat_timer.tick() => {
-                    if let Err(e) = self.send_discovery_heartbeat().await {
-                        tracing::error!(error = %e, "Failed to send heartbeat packet");
-                    }
-                },
+            self.state_timer.tick().await;
+            if let Err(e) = self.publish_state().await {
+                tracing::error!(error = %e, "Failed to publish agent state");
             }
         }
     }
 
-    async fn publish_state(&mut self) -> Result<(), cdr::Error> {
+    async fn publish_state(&mut self) -> transport::Result<()> {
         self.system.refresh_cpu_usage();
         self.system.refresh_memory();
 
@@ -157,26 +63,12 @@ impl AgentServer {
             undervoltage_since_boot: false,
             undervoltage_active: false,
         };
-        self.state_channel.publish(msg)?;
-        // tracing::debug!(namespace_id = self.namespace_id, "Published agent state");
-        Ok(())
+        self.state_publisher.publish_async(msg).await
     }
 
-    async fn send_discovery_heartbeat(&mut self) -> io::Result<()> {
-        let heartbeat_msg = AgentHeartbeat {
-            namespace_id: self.namespace_id,
-            port: self.port,
-        };
-
-        self.heartbeat_socket
-            .send(&heartbeat_msg.to_bytes())
-            .await?;
-        tracing::debug!(?heartbeat_msg, "Sent discovery heartbeat");
-        Ok(())
-    }
-
-    pub async fn stop(self) {
-        self.server.stop().wait().await;
+    pub async fn stop(self) -> transport::Result<()> {
+        drop(self.state_publisher);
+        self.transport.stop().await
     }
 }
 

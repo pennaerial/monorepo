@@ -16,7 +16,8 @@ pub trait Client<T: RosService> {
     fn send_req_async(&self, req: T::Request) -> impl Future<Output = Result<T::Response>> + Send;
 }
 
-pub trait Service<T: RosService> {
-    /// waits for next service call, runs callback, and sends a S::Response back to sender
-    fn handle_next(&self) -> impl Future<Output = Result<()>>;
+/// Owns a running service. Dropping the handle initiates shutdown.
+pub trait Service: Send + Sync {
+    /// Stop accepting requests without guaranteeing completion of in-flight calls.
+    fn stop(self) -> impl Future<Output = Result<()>> + Send;
 }

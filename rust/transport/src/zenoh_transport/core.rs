@@ -3,18 +3,12 @@ use std::marker::PhantomData;
 use std::time::Duration;
 use zenoh::{
     Session,
-    config::Config,
     handlers::FifoChannelHandler,
     pubsub::{Publisher, Subscriber},
     query::{Querier, Query, Queryable},
     sample::Sample,
 };
-
-pub async fn open_peer(config: Option<Config>) -> zenoh::Result<zenoh::Session> {
-    let mut config = config.unwrap_or_default();
-    config.insert_json5("mode", "\"peer\"")?;
-    zenoh::open(config).await
-}
+use tokio::task::JoinHandle;
 
 fn require_concrete_key(key: &str) -> zenoh::Result<()> {
     if key.contains('*') {
@@ -63,11 +57,11 @@ pub async fn create_querier<S: RosService>(
 pub async fn create_queryable<S: RosService>(
     session: &Session,
     service: &str,
-    callback: Box<dyn Fn(S::Request) -> S::Response + Send + Sync>,
+    callback: impl Fn(S::Request) -> S::Response + Send + Sync + 'static,
 ) -> zenoh::Result<ZenohQueryable<S>> {
     require_concrete_key(service)?;
     let queryable = session.declare_queryable(service.to_owned()).await?;
-    Ok(ZenohQueryable::new(queryable, callback))
+    Ok(ZenohQueryable::new(queryable, Box::new(callback)))
 }
 
 /// Struct that adapts zenoh publishers to generated ros interfaces
@@ -147,38 +141,62 @@ impl<T: RosService> crate::Client<T> for ZenohQuerier<T> {
 }
 
 /// Struct that adapts a zenoh queryable to ros interface service servers
-pub struct ZenohQueryable<S: RosService> {
-    queryable: Queryable<FifoChannelHandler<Query>>,
-    callback: Box<dyn Fn(S::Request) -> S::Response + Send + Sync>,
-    _marker: PhantomData<S>,
+pub struct ZenohQueryable<T: RosService> {
+    task: JoinHandle<crate::Result<()>>,
+    _marker: PhantomData<fn() -> T>,
 }
 
-impl<S: RosService> ZenohQueryable<S> {
+impl<T: RosService> ZenohQueryable<T> {
     fn new(
         queryable: Queryable<FifoChannelHandler<Query>>,
-        callback: Box<dyn Fn(S::Request) -> S::Response + Send + Sync>,
+        callback: Box<dyn Fn(T::Request) -> T::Response + Send + Sync>,
     ) -> Self {
-        ZenohQueryable {
-            queryable,
-            callback,
+        let task = tokio::spawn(async move {
+            loop {
+                match Self::handle_next(&queryable, callback.as_ref()).await {
+                    Ok(()) => {}
+                    Err(crate::Error::Codec(_) | crate::Error::InvalidRequest(_)) => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+        });
+
+        Self {
+            task,
             _marker: PhantomData,
+        }
+    }
+
+    async fn handle_next(
+        queryable: &Queryable<FifoChannelHandler<Query>>,
+        callback: &(dyn Fn(T::Request) -> T::Response + Send + Sync),
+    ) -> crate::Result<()> {
+        let query = queryable.recv_async().await?;
+        let payload = query.payload()
+            .ok_or_else(|| crate::Error::invalid_request("Missing request payload"))?;
+        let request = T::Request::deserialize(&payload.to_bytes())?;
+        let response = (callback)(request);
+        let response_bytes = response.serialize()?;
+
+        query.reply(queryable.key_expr(), response_bytes).await?;
+        Ok(())
+    }
+}
+
+impl<T: RosService> crate::Service for ZenohQueryable<T> {
+    async fn stop(mut self) -> crate::Result<()> {
+        self.task.abort();
+
+        match (&mut self.task).await {
+            Ok(result) => result,
+            Err(e) if e.is_cancelled() => Ok(()),
+            Err(e) => Err(crate::Error::backend(e)),
         }
     }
 }
 
-impl<T: RosService> crate::Service<T> for ZenohQueryable<T> {
-    async fn handle_next(&self) -> crate::Result<()> {
-        let query = self.queryable.recv_async().await?;
-        let payload = query // map empty request payload into InvalidRequest
-            .payload()
-            .ok_or_else(|| crate::Error::invalid_request("Missing request payload"))?;
-        let request = T::Request::deserialize(&payload.to_bytes())?;
-        let response = (self.callback)(request);
-        let response_bytes = response.serialize()?;
-
-        query
-            .reply(self.queryable.key_expr(), response_bytes)
-            .await?;
-        Ok(())
+impl<T: RosService> Drop for ZenohQueryable<T> {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }

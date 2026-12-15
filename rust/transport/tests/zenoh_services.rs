@@ -12,7 +12,7 @@ use ros_interfaces::example_interfaces::srv::{
 };
 use ros_interfaces::std_srvs::srv::Trigger;
 use tokio::time::timeout;
-use transport::zenoh_transport::{create_querier, create_queryable, open_peer};
+use transport::zenoh_transport::{create_querier, create_queryable};
 use transport::{Client, Service};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
@@ -20,7 +20,7 @@ async fn typed_service_factories_reject_wildcard_keys() -> zenoh::Result<()> {
     let mut config = zenoh::Config::default();
     config.insert_json5("scouting/multicast/enabled", "false")?;
     config.insert_json5("listen/endpoints", "[]")?;
-    let session = open_peer(Some(config)).await?;
+    let session = zenoh::open(config).await?;
 
     for key in ["agents/*/trigger", "agents/**", "agents/uav$*/trigger"] {
         let querier = create_querier::<Trigger>(&session, key, None).await.err();
@@ -50,7 +50,7 @@ async fn add_two_ints_round_trips_request_and_response() -> zenoh::Result<()> {
     let mut config = zenoh::Config::default();
     config.insert_json5("scouting/multicast/enabled", "false")?;
     config.insert_json5("listen/endpoints", "[]")?;
-    let session = open_peer(Some(config)).await?;
+    let session = zenoh::open(config).await?;
 
     let key = "tests/zenoh_transport/add_two_ints";
     let queryable = create_queryable::<AddTwoInts>(
@@ -79,7 +79,7 @@ async fn service_request_returns_error_when_no_server_is_available() -> zenoh::R
     let mut config = zenoh::Config::default();
     config.insert_json5("scouting/multicast/enabled", "false")?;
     config.insert_json5("listen/endpoints", "[]")?;
-    let session = open_peer(Some(config)).await?;
+    let session = zenoh::open(config).await?;
 
     let key = "tests/zenoh_transport/no_server";
     let querier = create_querier::<AddTwoInts>(&session, key, None).await?;
@@ -189,5 +189,5 @@ async fn open_isolated_session() -> zenoh::Result<zenoh::Session> {
     let mut config = zenoh::Config::default();
     config.insert_json5("scouting/multicast/enabled", "false")?;
     config.insert_json5("listen/endpoints", "[]")?;
-    open_peer(Some(config)).await
+    zenoh::open(config).await
 }

@@ -4,3 +4,4 @@ resolver = "3"
 
 [workspace.dependencies]
 ros_interfaces = { path = "ros_interfaces" }
+transport = { path = "transport" }
