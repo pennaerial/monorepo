@@ -43,14 +43,14 @@ in PowerShell, then run `sudo modprobe usb-storage` in WSL.
 
 ## 2. Boot and connect
 
-Put the card in the Pi, connect Ethernet to your laptop, and power it on.
-Once it boots, connect using your Pi's name (e.g. `air-09`):
+Insert the card, connect Ethernet, and power on the Pi. After [SSH setup](ethernet.md#ssh-setup),
+connect using your Pi's name.
 
 ```bash
 ssh penn@air-09.local
 ```
 
-The password is `123`. See [Ethernet, Mesh, and SSH](ethernet.md) if it doesn't connect.
+Once you see the Pi's shell prompt, run `exit` to return to your laptop before pushing code.
 
 ## 3. Push the code
 
@@ -84,10 +84,11 @@ another Pi that's powered on and on the mesh (e.g. `air-06`):
 ping -c 4 10.10.0.6
 ```
 
-## Wi-Fi
+## Wi-Fi on the Pi
 
-The image has no saved Wi-Fi networks. To add one:
+For internet access, run this on the Pi with your Wi-Fi network name.
+NetworkManager prompts for the password.
 
 ```bash
-sudo nmcli device wifi connect "<network>" password "<password>"
+sudo nmcli --ask device wifi connect "<network>"
 ```

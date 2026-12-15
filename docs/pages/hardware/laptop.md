@@ -13,7 +13,7 @@ This installs everything in `monorepo.toml` for development, including ROS and t
 Zenoh bridge. Run it again whenever `monorepo.toml` changes. `pennair deps check --dev`
 lists anything missing without installing it.
 
-Drones need their own dependencies, which a laptop installs over SSH:
+[Set up SSH](ethernet.md#ssh-setup), then install the Pi's dependencies.
 
 ```bash
 pennair deps sync --prod --host penn@air-09.local
@@ -27,16 +27,13 @@ sets it before installing anything if it's more than two minutes off.
 
 ## 2. Join the mesh
 
-Use the [documented `mesh-up.sh` script](ethernet.md#mesh) to join the drones on
-**5 GHz, channel 149 (5745 MHz)**. If the script reports `0 drone(s) in range`,
-run `iw dev` and check the channel listed under your USB mesh adapter:
+Plug in a mesh-capable USB Wi-Fi adapter. The default frequency matches the Pi image.
 
 ```bash
-iw dev
+pennair mesh up
 ```
 
-If your adapter shows a different channel, replace your local `~/mesh-up.sh`
-with the documented script and run it again.
+See [Mesh](ethernet.md#mesh) for adapter, frequency, and IP options.
 
 ## 3. Use the drone's ROS domain
 
