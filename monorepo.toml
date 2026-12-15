@@ -68,6 +68,7 @@ packages = [
     "build-essential",
     "cmake",
     "git",
+    "gh", # gh cli
     "pkg-config",
     "python3-colcon-common-extensions",
     "python3-rosdep",

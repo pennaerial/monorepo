@@ -1,7 +1,7 @@
 use crate::config::{ConfigArgs, run_config};
 use crate::deps::{DepsArgs, run_deps};
 use crate::gateway::{self, State};
-use crate::{flash, push, rootfs};
+use crate::{auth, flash, push, rootfs};
 use clap::{Parser, Subcommand};
 use std::error::Error;
 use std::path::PathBuf;
@@ -58,6 +58,9 @@ pub enum Commands {
     Gateway { state: State },
     /// Check or Sync the raspberry Pi rootfs system configuration files
     Rootfs(rootfs::RootfsArgs),
+
+    /// Manage PennAiR authentication
+    Auth(auth::AuthArgs),
 }
 
 impl PennairCli {
@@ -72,6 +75,7 @@ impl PennairCli {
             Commands::Flash { id, device, image } => flash::flash(id, &device, image.as_deref()),
             Commands::Gateway { state } => gateway::gateway(state),
             Commands::Rootfs(args) => rootfs::run(args, manifest),
+            Commands::Auth(args) => auth::run(args),
         }
     }
 }

@@ -14,3 +14,4 @@ pep508_rs = "0.9.2"
 serde = { version = "1.0.229", features = ["derive"] }
 tempfile = "3.27"
 toml = "1.2.1"
+xshell = "0.2.7"
