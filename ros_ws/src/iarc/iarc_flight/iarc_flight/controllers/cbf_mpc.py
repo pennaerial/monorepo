@@ -13,11 +13,17 @@ class CBFMPCConfig(MPCConfig):
     # Typo like "hmin:" must fail at mission load, not fly with the default floor
     model_config = ConfigDict(extra="forbid")
     type: Literal["cbf_mpc"] = "cbf_mpc"
-    # CBF parameters in addition to the MPC parameters
+
+    # Floor CBF parameters in addition to the MPC parameters
     h_min: float = 0.5  # m, lowest allowed height above the takeoff point
     floor_alpha: float = 4.0  # 1/s, max descent speed = floor_alpha * margin
     # Cost per meter of slack, large rho -> floor rule only bends when no plan feasible
     rho: float = 1000.0
+
+    # Drone CBF parameters in addition to the MPC parameters
+    d_safe: float = 1.0  # m, minimum distance between drones
+    drone_alpha: float = 4.0  # 1/s, max closing speed = drone_alpha * margin
+    max_drones: int = 3  # Maximum number of drones to consider in the CBF constraints
 
     @property
     def gamma_g(self) -> float:
@@ -25,9 +31,20 @@ class CBFMPCConfig(MPCConfig):
         return self.floor_alpha * self.dt
 
     @model_validator(mode="after")
-    def _check_gamma(self) -> CBFMPCConfig:
+    def _check_gamma_g(self) -> CBFMPCConfig:
         if not 0.0 < self.gamma_g <= 1.0:
             raise ValueError(f"floor_alpha * dt = {self.gamma_g:.3f} must be in (0, 1]")
+        return self
+
+    @property
+    def gamma_d(self) -> float:
+        """Per-step gamma_d, each step the drone margin may shrink by at most this fraction."""
+        return self.drone_alpha * self.dt
+
+    @model_validator(mode="after")
+    def _check_gamma_d(self) -> CBFMPCConfig:
+        if not 0.0 < self.gamma_d <= 1.0:
+            raise ValueError(f"drone_alpha * dt = {self.gamma_d:.3f} must be in (0, 1]")
         return self
 
     def build(self) -> CBFMPCController:
