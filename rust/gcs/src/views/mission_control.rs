@@ -25,7 +25,7 @@ impl MissionControlMode {
 
 #[component]
 pub fn MissionControl() -> Element {
-    let node = use_context::<NodeHandle>();
+    let node = use_context::<Signal<NodeHandle>>();
     let mut control_mode = use_signal(|| MissionControlMode::Standalone);
 
     rsx! {
@@ -51,15 +51,25 @@ pub fn MissionControl() -> Element {
                     }
 
                     Button {
-                        label: "Connect Foxglove Bridge",
+                        label: "Connect Bridge",
                         onclick: move |_| {
-                            let node = node.clone();
                             async move {
-                                if let Err(e) = node.connect("ws://localhost:8765").await {
+                                if let Err(e) = node().connect("ws://localhost:8765").await {
                                     info!("Failed: {:?},", e);
                                 } else {
                                     info!("Successful connect")
                                 }
+                            }
+                        },
+                    }
+
+                    Button {
+                        label: "Disconnect Foxglove Bridge",
+                        onclick: move |_| async move {
+                            if let Err(e) = node().disconnect().await {
+                                info!("Failed: {:?},", e);
+                            } else {
+                                info!("Successful disconnect")
                             }
                         },
                     }
@@ -82,8 +92,7 @@ pub fn MissionControl() -> Element {
 
 #[component]
 fn StandaloneControl() -> Element {
-    let node = use_context::<NodeHandle>();
-    let failsafe_node = node.clone();
+    let node = use_context::<Signal<NodeHandle>>();
     let mut trigger_result = use_signal(String::new);
 
     rsx! {
@@ -95,12 +104,11 @@ fn StandaloneControl() -> Element {
             Button {
                 label: "Start Mission Trigger",
                 onclick: move |_| {
-                    let node = node.clone();
                     async move {
                         let request = std_srvs::srv::Trigger_Request {
                             structure_needs_at_least_one_member: 0,
                         };
-                        let result = node
+                        let result = node()
                             .call_service::<
                                 std_srvs::srv::Trigger,
                             >(
@@ -128,12 +136,11 @@ fn StandaloneControl() -> Element {
             Button {
                 label: "FailSafe",
                 onclick: move |_| {
-                    let node = failsafe_node.clone();
                     async move {
                         let request = std_srvs::srv::Trigger_Request {
                             structure_needs_at_least_one_member: 0,
                         };
-                        let result = node
+                        let result = node()
                             .call_service::<
                                 std_srvs::srv::Trigger,
                             >(
@@ -173,7 +180,7 @@ fn StandaloneControl() -> Element {
 
 #[component]
 fn FleetControl() -> Element {
-    let node = use_context::<NodeHandle>();
+    let node = use_context::<Signal<NodeHandle>>();
     let mut trigger_result = use_signal(String::new);
 
     let uav_ids: &[&str] = &["uav_0", "uav_1"];
@@ -185,9 +192,8 @@ fn FleetControl() -> Element {
             Button {
                 label: "Launch fleet (uav_0 and uav_1)",
                 onclick: move |_| {
-                    let node = node.clone();
                     async move {
-                        let node = &node;
+                        let node = &node();
                         let calls: Vec<_> = uav_ids
                             .iter()
                             .copied()

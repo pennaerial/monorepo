@@ -65,11 +65,11 @@ fn App() -> Element {
                 error!("Node stopped: {:?}", e);
             }
         });
-        node_handle
+        Signal::new(node_handle)
     });
 
     // global state for rosout logs
-    let rosout_sub = use_subscription::<Log>(node_handle, "/rosout", 10);
+    let rosout_sub = use_subscription::<Log>(node_handle(), "/rosout", 10);
     let mut logs = use_signal_sync(components::LogHistory::new);
     use_context_provider(move || logs);
 

@@ -25,6 +25,63 @@ async fn node_connects_to_server() {
 }
 
 #[tokio::test]
+async fn manual_disconnect_preserves_subscription_across_reconnect() {
+    use ros_interfaces::{std_msgs::msg::Int32, RosMessage};
+    use tokio::sync::mpsc;
+
+    timeout(Duration::from_secs(5), async {
+        // Give both bridges the same topic and run one node across both connections.
+        let first = RosInterfaceServer::start().await.unwrap();
+        let second = RosInterfaceServer::start().await.unwrap();
+        let first_channel = first.add_ros_channel::<Int32>("/counter").unwrap();
+        let second_channel = second.add_ros_channel::<Int32>("/counter").unwrap();
+        let (handle, mut node) = RosNode::new(64);
+        let task = tokio::spawn(async move { node.spin().await });
+        let (tx, mut rx) = mpsc::unbounded_channel();
+
+        // Wait for the first bridge to register the subscription before publishing.
+        handle.connect(&first.url()).await.unwrap();
+        let subscription = handle
+            .create_subscription::<Int32>("/counter", 10, move |message| {
+                let _ = tx.send(message.data);
+            })
+            .await
+            .unwrap();
+        while !first_channel.has_sinks() {
+            tokio::task::yield_now().await;
+        }
+        first_channel.log(&Int32 { data: 1 }.serialize().unwrap());
+        assert_eq!(rx.recv().await, Some(1));
+
+        // Disconnect twice and verify the first bridge releases its subscriber.
+        handle.disconnect().await.unwrap();
+        // The second call checks that disconnect is idempotent.
+        handle.disconnect().await.unwrap();
+        while first_channel.has_sinks() {
+            tokio::task::yield_now().await;
+        }
+
+        // The same callback should receive data after the node subscribes again.
+        handle.connect(&second.url()).await.unwrap();
+        while !second_channel.has_sinks() {
+            tokio::task::yield_now().await;
+        }
+        second_channel.log(&Int32 { data: 2 }.serialize().unwrap());
+        assert_eq!(rx.recv().await, Some(2));
+
+        // Release the callback and shut down the node and both bridges.
+        drop(subscription);
+        handle.disconnect().await.unwrap();
+        drop(handle);
+        task.await.unwrap().unwrap();
+        first.stop().await;
+        second.stop().await;
+    })
+    .await
+    .expect("subscription disconnect and reconnect timed out");
+}
+
+#[tokio::test]
 async fn subscription_receives_log() {
     use ros_interfaces::{builtin_interfaces::msg::Time, rcl_interfaces::msg::Log, RosMessage};
     use tokio::sync::mpsc;
