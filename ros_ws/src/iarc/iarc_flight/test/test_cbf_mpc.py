@@ -41,6 +41,12 @@ def build(**overrides):
     return CBFMPCConfig(**overrides).build()
 
 
+# Plain MPC with cbf_mpc's default MPC settings, so only the barriers differ
+def plain_mpc():
+    c = CBFMPCConfig()
+    return MPCConfig(accel_weight=c.accel_weight, max_vertical_accel=c.max_vertical_accel).build()
+
+
 # State [x, y, z, vx, vy, vz] at a height above the takeoff point (z = -height)
 def ned(height: float, x: float = 0.0, y: float = 0.0, vx=0.0, vy=0.0, vz=0.0) -> np.ndarray:
     return np.array([x, y, -height, vx, vy, vz], dtype=float)
@@ -191,7 +197,7 @@ class TestFloorBarrier:
     # Well above the floor the barrier is inactive, so the setpoint matches the plain MPC's
     def test_no_effect_far_from_the_floor(self, state):
         a = build().step(state, LevelLine(), 0.0)
-        b = MPCConfig().build().step(state, LevelLine(), 0.0)
+        b = plain_mpc().step(state, LevelLine(), 0.0)
         np.testing.assert_allclose(a.position, b.position, atol=1e-3)
         np.testing.assert_allclose(a.velocity, b.velocity, atol=1e-3)
         np.testing.assert_allclose(a.acceleration, b.acceleration, atol=1e-2)
@@ -261,7 +267,7 @@ class TestClosedLoop:
     # Far from the floor, a whole flight is the same as with the plain MPC
     def test_level_flight_matches_plain_mpc(self):
         _, a = simulate(build(), LevelLine(), duration=4.0)
-        _, b = simulate(MPCConfig().build(), LevelLine(), duration=4.0)
+        _, b = simulate(plain_mpc(), LevelLine(), duration=4.0)
         np.testing.assert_allclose(a, b, atol=5e-3)
 
 
@@ -413,11 +419,11 @@ class TestDroneBarrier:
         np.testing.assert_allclose(a.position, b.position, atol=1e-3)
         np.testing.assert_allclose(a.acceleration, b.acceleration, atol=1e-2)
 
-    # With a drone hovering 2 m ahead on our path, every planned position stays d_safe from it
+    # With a drone hovering 3 m ahead on our path, every planned position stays d_safe from it
     # without using slack
     def test_plan_stays_d_safe_from_a_drone_ahead(self):
         c = build()
-        q = parked([2.0, 0.0, -3.0])
+        q = parked([3.0, 0.0, -3.0])
         c.step(ned(3.0, vx=1.0), LevelLine(height=3.0, vel=(1.0, 0.0, 0.0)), 0.0, drones=[q])
         assert c.problem.status == "optimal"
         assert np.all(np.linalg.norm(c.x.value[0:3, :] - q, axis=0) >= c.c.d_safe - 1e-4)

@@ -86,8 +86,8 @@ class TrackParams(ParamsBase):
     # Slow the path while we are behind it (e.g. dodging a drone) instead of sprinting to catch up
     time_scaling: bool = False
     # m behind the path along it: full speed up to slow_lag, slowest from slowest_lag on
-    slow_lag: float = Field(default=0.2, ge=0)
-    slowest_lag: float = Field(default=1.0, gt=0)
+    slow_lag: float = Field(default=0.1, ge=0)
+    slowest_lag: float = Field(default=0.5, gt=0)
     # Slowest the path runs, as a fraction of its planned speed
     min_time_scale: float = Field(default=0.2, gt=0, le=1)
 

@@ -70,6 +70,9 @@ class CBFMPCConfig(MPCConfig):
     # Typo like "hmin:" must fail at mission load, not fly with the default floor
     model_config = ConfigDict(extra="forbid")
     type: Literal["cbf_mpc"] = "cbf_mpc"
+    # Tuned in SITL drone crossings: gentler accelerations so passing drones don't sway
+    accel_weight: float = 2.0
+    max_vertical_accel: float = 3.0  # m/s^2
 
     # Floor CBF parameters in addition to the MPC parameters
     h_min: float = 0.5  # m, lowest allowed height above the takeoff point
@@ -78,11 +81,11 @@ class CBFMPCConfig(MPCConfig):
     rho: float = 1000.0
 
     # Drone CBF parameters in addition to the MPC parameters
-    d_safe: float = 1.0  # m, minimum distance between drones
-    drone_alpha: float = 4.0  # 1/s, max closing speed = drone_alpha * margin
+    d_safe: float = 1.5  # m, planned distance, so real drones lagging their plans stay over 1 m
+    drone_alpha: float = 2.0  # 1/s, max closing speed = drone_alpha * margin
     max_drones: int = 3  # Maximum number of drones to consider in the CBF constraints
     # rad, turns each drone wall toward our right so drones pass on the same side instead of stalling
-    rotation_angle: float = Field(0.0, ge=0.0, le=0.785)
+    rotation_angle: float = Field(0.5, ge=0.0, le=0.785)
 
     @property
     def gamma_g(self) -> float:
