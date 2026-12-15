@@ -36,6 +36,15 @@ class DroneTracker:
         """(message, age in s) for drones heard within timeout seconds with silent drones left out."""
         return [(msg, now - t) for msg, t in self.latest.values() if now - t <= self.timeout]
 
+    def lost(self, now: float, origin: tuple[float, float, float], min_height: float) -> list[str]:
+        """Drones that went silent while last seen above min_height (a drone on the ground can't hit us)."""
+        lost = []
+        for name, (msg, t) in self.latest.items():
+            height = -to_local(msg.lat, msg.lon, msg.alt, origin)[2]
+            if now - t > self.timeout and height > min_height:
+                lost.append(name)
+        return lost
+
     def predictions(
         self,
         now: float,
