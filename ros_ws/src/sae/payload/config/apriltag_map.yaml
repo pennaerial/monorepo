@@ -1,0 +1,19 @@
+# AprilTags the payload camera localizes against (read by payload's apriltag_localizer).
+# Positions must match the tags in gz-models/worlds/payload_apriltags.sdf.
+#
+# Coordinates are Gazebo world metres (ENU, Z up) of each tag's centre. Tags stand upright;
+# `yaw` is the direction the printed face points, in radians counter-clockwise from +X.
+
+family: tag36h11
+# Side of the black square in metres. The AprilTag vision plugin currently hardcodes 0.165.
+size_m: 0.165
+
+tags:
+  - {id: 10, x: 1.5, y: 0, z: 0.125, yaw: 3.1416}
+  - {id: 11, x: 1.0607, y: 1.0607, z: 0.125, yaw: -2.3562}
+  - {id: 12, x: 0, y: 1.5, z: 0.125, yaw: -1.5708}
+  - {id: 13, x: -1.0607, y: 1.0607, z: 0.125, yaw: -0.7854}
+  - {id: 14, x: -1.5, y: 0, z: 0.125, yaw: 0}
+  - {id: 15, x: -1.0607, y: -1.0607, z: 0.125, yaw: 0.7854}
+  - {id: 16, x: 0, y: -1.5, z: 0.125, yaw: 1.5708}
+  - {id: 17, x: 1.0607, y: -1.0607, z: 0.125, yaw: 2.3562}
