@@ -26,6 +26,9 @@ pub async fn upload_archive(
         archive_size_bytes,
     };
     // The service list can arrive just after the WebSocket connects.
+    // TODO: Add a wait_for_service() method to NodeHandle so callers can
+    // wait for service advertisements with a configurable timeout instead
+    // of implementing their own polling and retry logic.
     let mut retries = 50;
     let max_chunk_bytes = loop {
         match node

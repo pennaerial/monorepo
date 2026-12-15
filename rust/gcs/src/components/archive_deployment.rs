@@ -40,6 +40,11 @@ pub fn ArchiveDeployment() -> Element {
                         deployment_in_progress.set(true);
                         deployment_status.set("Connecting to the Pi agent".into());
                         spawn(async move {
+                            // TODO: Navigating away from Mission Control unmounts this component,
+                            // cancelling the upload and its connection. The Pi may retain a partial
+                            // upload until timeout or finish installing without notifying the GCS.
+                            // Move both tasks and deployment status to application-level state
+                            // above the router so deployments survive page changes.
                             let upload_result = upload_selected_archive(&target_url, archive_file, |message| deployment_status.set(message)).await;
                             deployment_status.set(match upload_result {
                                 Ok(()) => "Bundle installed. The default autonomy service still uses the local ROS workspace.".into(),

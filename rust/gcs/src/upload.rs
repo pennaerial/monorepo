@@ -55,6 +55,9 @@ pub async fn upload_chunks(
             completion_timeout
         } else {
             // default timeout for any other intermediary chunk
+            // TODO: A 2 MiB chunk can take longer than 30 seconds over slow
+            // network connections. Consider making the timeout configurable
+            // or adjusting the chunk size based on available bandwidth.
             Duration::from_secs(30)
         };
 
