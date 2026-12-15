@@ -1,0 +1,45 @@
+modes:
+  start:
+    mode: uav.VerticalTakeoffMode
+    params:
+      takeoff_height: 3.0
+    transitions:
+      complete: cross
+      
+  cross:
+    mode: iarc_flight.TrackMode
+    params:
+      trajectory:
+        type: min_snap
+        time_optimal: true # chooses leg durations to minimize total time within limits
+        v_max: # max speed for each leg in given mode
+          standard: 2.0
+        a_max: # max acceleration
+          standard: 1.0
+        keyframes: # points the curve must pass through, mode defines constraints for the preceeding leg to that point
+          - {x: 10, y: -5, z: -3, yaw: 0.0, mode: standard}
+      controller:
+        type: cbf_mpc # MPC limits should be set higher than trajectory constraints to avoid saturating the controller
+        max_speed: 3.0
+        max_vertical_accel: 3.0
+        h_min: 0.5
+        rotation_angle: 0.3 # rad, right-hand rule: drones pass on the same side
+        drone_alpha: 2.0 # 1/s, start slowing for other drones earlier and more gently
+        accel_weight: 2.0 # gentler accelerations, so passing drones don't sway
+        d_safe: 1.5 # m, plan this far apart so real drones (lagging their plans) stay over 1 m
+      stop_on: [drone_loss]
+      avoid: [uav_0, uav_1] # each drone skips its own name
+      time_scaling: true # slow the path while behind it instead of sprinting to catch up
+      slow_lag: 0.1 # m behind the path before it starts slowing
+      slowest_lag: 0.5 # m behind it for the slowest speed
+    transitions:
+      complete: land
+      stop: stop
+
+  stop:
+    mode: iarc_flight.StopMode
+    transitions:
+      complete: land
+
+  land:
+    mode: uav.LandingMode
