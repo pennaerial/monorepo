@@ -1,3 +1,5 @@
+# DANGER: SITL only. The reference dives to z = +0.5 (NED), half a metre BELOW the floor.
+# Only the cbf_mpc ground barrier (h_min) keeps the drone in the air: with plain mpc it hits the ground.
 modes:
   start:
     mode: uav.VerticalTakeoffMode
