@@ -66,36 +66,13 @@ and publish on separate topics.
 With a hardware vision preset, `cam_id` defaults to `1`. This command loads
 `cam1.yaml` for the detected camera model.
 
-```bash
 ros2 launch pennair_vision vision.launch.py vision_config:=view_1536
-```
 
-The same arguments work with `ros2 launch uav uav_hardware.launch.py`.
-IDs are integers local to each model. Pass `cam_id:=2` to use `cam2.yaml` once
-you have calibrated a second unit. The driver still selects the camera port.
-Keep one [reference YAML](config/camera_calibrations) per physical camera at
-`<model>/cam<id>.yaml`. Use the full model name reported by libcamera.
-For example, `imx708_wide/cam1.yaml` and `imx708/cam1.yaml` share the same
-sensor mode but require separate calibrations. Use the same sensor mode,
-crop and focus as the reference.
+The same arguments apply to ros2 launch uav uav_hardware.launch.py.
 
-The launcher passes the reference directly to `camera_ros` through `camera_info_url`
-at the original size. For other sizes it writes a temporary YAML with the requested
-dimensions and scales the first two rows of K and P by the output-to-reference width
-ratio. Distortion and rectification stay unchanged. The temporary file is removed
-when the launch process exits normally.
+Store one calibration YAML per physical camera under <model>/cam<id>.yaml, using the full model name reported by libcamera (e.g., imx708_wide or imx708). Camera IDs are local to each model and default to 1. Pass cam_id:=2 to use the second camera’s calibration. This selects the calibration file, not the camera port.
 
-Simulation and launches without a `vision_config` ignore `cam_id`. Without a preset,
-standalone vision uses the driver's default lookup in `~/.ros/camera_info/<name>.yaml`
-and UAV hardware skips vision.
-
-ROS may warn that the driver's camera name differs from `narrow_stereo` in the saved YAML. It still
-loads the calibration.
-
-Before using AprilTag poses, check `ros2 topic echo /camera/camera_info --once`. A zero first
-entry in `k` means the camera is uncalibrated. Check that the calibration
-dimensions match the images on `/camera/image_raw`. For UAV launch, prefix
-both topics with the vehicle namespace, such as `/uav_6`.
+Calibration is automatically scaled to the requested image resolution. Keep the sensor mode, crop, and focus consistent with the reference calibration.
 
 ## Recording
 
