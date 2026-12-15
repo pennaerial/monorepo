@@ -7,7 +7,7 @@ from concurrent.futures import Future, ProcessPoolExecutor
 from typing import Annotated, Literal, override
 
 import numpy as np
-from pydantic import Field
+from pydantic import Field, model_validator
 from rclpy.node import Node
 from uav.vehicles.UAV import UAV
 from vehicle_common.mode import Mode
@@ -16,6 +16,7 @@ from vehicle_common.mode_loader import ParamsBase, register_mode
 from iarc_flight.controllers.cbf_mpc import CBFMPCConfig
 from iarc_flight.controllers.feedforward import FeedforwardConfig
 from iarc_flight.controllers.mpc import MPCConfig
+from iarc_flight.runtime.drones import DroneShare
 from iarc_flight.runtime.gps import RtkMonitor
 from iarc_flight.runtime.stop import StopPlanner, StopTrigger
 from iarc_flight.trajectories.base import Trajectory
@@ -71,9 +72,21 @@ class TrackParams(ParamsBase):
     trajectory: TrajectoryConfig
     controller: ControllerConfig = FeedforwardConfig()
     # What brakes it at once and returns `stop` (map it to an iarc_flight.StopMode)
-    stop_on: list[Literal["service", "rtk_loss"]] = []
+    stop_on: list[Literal["service", "rtk_loss", "drone_loss"]] = []
     gps_topic: str | None = None  # None = PX4's vehicle_gps_position
     gps_timeout: float = Field(default=1.0, gt=0)  # s
+    # Other drones to avoid, e.g. [uav_0, uav_1, uav_2]; our own name is skipped
+    avoid: list[str] = []
+    # m, drone_loss only for drones last seen above this (one on the ground can't hit us)
+    lost_min_height: float = Field(default=0.3, ge=0)
+
+    @model_validator(mode="after")
+    def _avoid_needs_drone_loss(self) -> "TrackParams":
+        if self.avoid and "drone_loss" not in self.stop_on:
+            raise ValueError(
+                "avoid needs drone_loss in stop_on, to stop when other drones can't be seen"
+            )
+        return self
 
 
 @register_mode(
@@ -106,6 +119,9 @@ class TrackMode(Mode[UAV, TrackParams]):
         self.trigger = StopTrigger.get(node) if params.stop_on else None
         if "rtk_loss" in params.stop_on:
             self.rtk = RtkMonitor.get(node, vehicle, params.gps_topic, params.gps_timeout)
+        # Always share our state so others can avoid us, even if we avoid nobody
+        self.share = DroneShare.get(node, vehicle)
+        self.share.follow(params.avoid)
 
     @override
     def on_enter(self) -> None:

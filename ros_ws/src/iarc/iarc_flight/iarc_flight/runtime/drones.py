@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import numpy as np
 from iarc_interfaces.msg import DroneState
 from rclpy.qos import QoSDurabilityPolicy, QoSHistoryPolicy, QoSProfile, QoSReliabilityPolicy
 
@@ -64,3 +65,16 @@ class DroneShare:
     def on_state(self, msg: DroneState) -> None:
         now = self.node.get_clock().now().nanoseconds * 1e-9
         self.tracker.update(msg, now)
+
+    def predictions(self, dt: float, horizon: int, max_drones: int) -> list[np.ndarray] | None:
+        """Other drones' predicted positions in our local NED for controller.step(drones=...)."""
+        lpos = self.vehicle.local_position
+        if lpos is None or not (lpos.xy_global and lpos.z_global):
+            self.node.get_logger().warning(
+                "No GPS origin yet: can't place other drones", throttle_duration_sec=1.0
+            )
+            return None  # Can't place other drones in our frame: unknown, not "nobody"
+        origin = (lpos.ref_lat, lpos.ref_lon, lpos.ref_alt)
+        p_now = np.array([lpos.x, lpos.y, lpos.z])
+        now = self.node.get_clock().now().nanoseconds * 1e-9
+        return self.tracker.predictions(now, origin, p_now, dt, horizon, max_drones)
