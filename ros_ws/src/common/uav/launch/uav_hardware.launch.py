@@ -253,7 +253,7 @@ def launch_setup(context) -> list[Action]:
 
     # TODO: move this check to pi agent
 
-    # Sets PX4's DDS namespace and domain to this drone's, rebooting PX4 if they changed.
+    # Check PX4's DDS namespace, DDS domain, and MAVLink ID, rebooting PX4 if they are different
     # Everything else starts only if that works: with the wrong settings, our nodes
     # wouldn't find PX4's topics. It also needs the MAVLink UART to itself before the router starts.
     px4_dds_params = ExecuteProcess(
@@ -266,6 +266,8 @@ def launch_setup(context) -> list[Action]:
             str(ns_id),
             "--domain",
             str(pi),
+            "--sys-id",
+            str(pi),
         ],
         output="screen",
         name="px4_dds_params",
@@ -274,7 +276,7 @@ def launch_setup(context) -> list[Action]:
     def after_check(event, _context):
         if event.returncode == 0:
             return actions
-        return [Shutdown(reason="PX4's DDS settings couldn't be set. See px4_dds_params above.")]
+        return [Shutdown(reason="PX4 parameter check failed. See px4_dds_params above.")]
 
     return [
         px4_dds_params,
@@ -338,7 +340,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 Args.CHECK_DDS,
                 default_value="false",
-                description="Check and update PX4's DDS settings before starting on a Pi.",
+                description="Check and update PX4's DDS settings and MAVLink system ID on a Pi.",
             ),
             trace_argument(Args.TRACE, default=TraceMode.ROS),
             OpaqueFunction(function=launch_setup),

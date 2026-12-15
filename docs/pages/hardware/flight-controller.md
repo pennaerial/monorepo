@@ -34,10 +34,10 @@ connector is TELEM2.
 | `SER_TELx_BAUD` for both ports | 921600 | PX4's default is 57600, and the Pi uses 921600 |
 | `MAV_0_RATE` | 0 | PX4 picks the rate from the baud. The default, 1200 B/s, is too slow for log streaming |
 
-The launch skips the PX4 DDS check by default. Use `check_dds:=true` to check
-and update `UXRCE_DDS_NS_IDX` and `UXRCE_DDS_DOM_ID` over MAVLink. The namespace
-index follows `ns_id` when supplied and otherwise uses the Pi number. The
-domain ID uses the Pi number.
+The launch skips the PX4 parameter check by default. Use `check_dds:=true` to set
+`UXRCE_DDS_DOM_ID` and `MAV_SYS_ID` to the Pi number (e.g. `6` on `air-06`).
+`UXRCE_DDS_NS_IDX` also uses the Pi number unless you override it with `ns_id`.
+The check reboots PX4 if needed and verifies the system ID in its heartbeat.
 
 ## Pi pin connections
 
