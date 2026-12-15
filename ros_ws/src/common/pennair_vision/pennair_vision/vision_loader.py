@@ -16,22 +16,26 @@ Topic = Annotated[str, StringConstraints(pattern=r"^\S+$")]
 # both values are intentionally divisible by 32 for YOLO stride length
 CAMERA_MODELS: dict[str, tuple[str, dict[int, int]]] = {
     "imx219": (
-        "1640:1232", # 2x2 binned resolution from default of 3280x2464
-        {640: 480, # keep native 4:3 aspect ratio
-         1024: 768, 
-         1280: 960, 
-         1408: 1056, 
-         1536: 1152}
+        "1640:1232",  # 2x2 binned resolution from default of 3280x2464
+        {
+            640: 480,  # keep native 4:3 aspect ratio
+            1024: 768,
+            1280: 960,
+            1408: 1056,
+            1536: 1152,
+        },
     ),
     "imx708": (
-        "2304:1296", # 2x2 binned resolution from default of 4608x2592
-        {640: 360,  # keep native 16:9 aspect ratio
-         1024: 576, 
-         1280: 720, 
-         1536: 864, 
-         1696: 954, 
-         2048: 1152, 
-         2304: 1296},
+        "2304:1296",  # 2x2 binned resolution from default of 4608x2592
+        {
+            640: 360,  # keep native 16:9 aspect ratio
+            1024: 576,
+            1280: 720,
+            1536: 864,
+            1696: 954,
+            2048: 1152,
+            2304: 1296,
+        },
     ),
 }
 
@@ -111,7 +115,7 @@ def resolve_camera_params(
     camera: CameraConfig, config_directory: Path, cam_id: int
 ) -> dict[str, str | int]:
     """Resolve a hardware preset and its calibration for camera_ros."""
-    sensor = _detect_camera_model().split("_", 1)[0] # ex. imx219_noir -> imx219
+    sensor = _detect_camera_model().split("_", 1)[0]  # ex. imx219_noir -> imx219
     if sensor not in CAMERA_MODELS:
         raise ValueError(f"Unsupported camera model {sensor!r}")
     sensor_mode, width_to_heights = CAMERA_MODELS[sensor]
@@ -125,14 +129,14 @@ def resolve_camera_params(
     path = config_directory / "camera_calibrations" / sensor / f"cam{cam_id}.yaml"
     calibration = yaml.safe_load(path.read_text(encoding="utf-8"))
     # scales intrinsic params based on desired width vs width during calibration
-    scale = width / calibration["image_width"] 
+    scale = width / calibration["image_width"]
     if scale != 1:
         calibration["image_width"] = width
         calibration["image_height"] = height
         # scale first two rows of K and P accordingly
         for key in ("camera_matrix", "projection_matrix"):
             matrix = calibration[key]
-            end = 2 * matrix["cols"] # K: 3rows,3cols, P: 3rowsx4cols
+            end = 2 * matrix["cols"]  # K: 3rows,3cols, P: 3rowsx4cols
             matrix["data"][:end] = [x * scale for x in matrix["data"][:end]]
 
         # create temporary yaml file to feed into camera_node for camera intrinsics
