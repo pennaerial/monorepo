@@ -75,11 +75,16 @@ class MPCController(Controller):
             ]
         return cost, constraints
 
-    def _solver(self):
+    def _solver(self) -> str:
         """Solver for this problem, can be overridden by subclasses to use a different solver."""
         import cvxpy as cp  # Only needed when a mission uses MPC
 
         return cp.OSQP
+
+    def _fallback(self, state: np.ndarray, points: list[TrajectoryPoint]) -> TrajectoryPoint:
+        """Fallback to the raw reference trajectory if the MPC fails.
+        Subclasses can override to return something else instead of the raw reference."""
+        return points[0]
 
     def _solve(self, state: np.ndarray, ref: np.ndarray) -> bool:
         self.x0.value, self.ref.value = state, ref
@@ -90,6 +95,6 @@ class MPCController(Controller):
         points = [trajectory.sample(t + k * self.c.dt) for k in range(self.c.horizon + 1)]
         ref = np.array([np.concatenate([p.position, p.velocity]) for p in points]).T
         if not np.all(np.isfinite(state)) or not self._solve(state, ref):
-            return points[0]  # fall back to the raw reference
+            return self._fallback(state, points)  # fall back to the raw reference
         x1 = self.x.value[:, 1]  # planned state one step ahead
         return TrajectoryPoint(x1[:3], x1[3:], self.u.value[:, 0], points[0].yaw)
