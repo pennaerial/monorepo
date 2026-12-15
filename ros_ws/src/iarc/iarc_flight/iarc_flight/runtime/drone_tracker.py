@@ -63,3 +63,7 @@ class DroneTracker:
             preds.append(predict_constant_velocity(q, w, dt, horizon))
         preds.sort(key=lambda qp: np.linalg.norm(qp[:, 0] - p_now))
         return preds[:max_drones]
+
+    def unheard(self, names: list[str]) -> list[str]:
+        """Names we have never received a message from."""
+        return [name for name in names if name not in self.latest]

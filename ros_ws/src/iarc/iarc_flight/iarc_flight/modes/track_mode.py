@@ -79,6 +79,8 @@ class TrackParams(ParamsBase):
     avoid: list[str] = []
     # m, drone_loss only for drones last seen above this (one on the ground can't hit us)
     lost_min_height: float = Field(default=0.3, ge=0)
+    # s, max hold at the start for every drone in avoid to be heard, then drone_loss
+    avoid_wait: float = Field(default=5.0, gt=0)
 
     @model_validator(mode="after")
     def _avoid_needs_drone_loss(self) -> "TrackParams":
@@ -164,7 +166,7 @@ class TrackMode(Mode[UAV, TrackParams]):
                 build = planner().submit(timed_build, self.params.trajectory, hold, yaw)
                 self.planning = (build, hold, yaw)
             build, hold, hold_yaw = self.planning
-            if not build.done():
+            if not build.done() or self.waiting_for_drones():
                 self.vehicle.publish_trajectory_setpoint(hold, np.zeros(3), np.zeros(3), hold_yaw)
                 self.step_stop(state)
                 return
@@ -204,7 +206,24 @@ class TrackMode(Mode[UAV, TrackParams]):
         if drones is None:
             self.trigger.fire("drone_loss", "no GPS origin, can't place other drones")
             return []
+        lost = [
+            name
+            for name in self.share.lost(self.params.lost_min_height)
+            if name in self.params.avoid
+        ]
+        if lost:
+            self.trigger.fire("drone_loss", f"{', '.join(lost)} went silent while flying")
+            return []
         return drones
+
+    def waiting_for_drones(self) -> bool:
+        """True while a drone in avoid has never been heard; fires drone_loss after avoid_wait s."""
+        unheard = self.share.unheard(self.params.avoid)
+        if not unheard:
+            return False
+        if time.perf_counter() - self.plan_start > self.params.avoid_wait:
+            self.trigger.fire("drone_loss", f"{', '.join(unheard)} never heard")
+        return True
 
     def log_plan(self) -> None:
         held = time.perf_counter() - self.plan_start

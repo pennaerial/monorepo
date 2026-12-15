@@ -66,15 +66,35 @@ class DroneShare:
         now = self.node.get_clock().now().nanoseconds * 1e-9
         self.tracker.update(msg, now)
 
-    def predictions(self, dt: float, horizon: int, max_drones: int) -> list[np.ndarray] | None:
-        """Other drones' predicted positions in our local NED for controller.step(drones=...)."""
+    def _frame(self) -> tuple[tuple[float, float, float], np.ndarray, float] | None:
+        """(our EKF origin, our position, now) for the tracker, or None without a valid GPS origin."""
         lpos = self.vehicle.local_position
         if lpos is None or not (lpos.xy_global and lpos.z_global):
             self.node.get_logger().warning(
                 "No GPS origin yet: can't place other drones", throttle_duration_sec=1.0
             )
-            return None  # Can't place other drones in our frame: unknown, not "nobody"
+            return None
         origin = (lpos.ref_lat, lpos.ref_lon, lpos.ref_alt)
         p_now = np.array([lpos.x, lpos.y, lpos.z])
         now = self.node.get_clock().now().nanoseconds * 1e-9
+        return origin, p_now, now
+
+    def predictions(self, dt: float, horizon: int, max_drones: int) -> list[np.ndarray] | None:
+        """Other drones' predicted positions in our local NED for controller.step(drones=...)."""
+        frame = self._frame()
+        if frame is None:
+            return None  # Can't place other drones in our frame: unknown, not "nobody"
+        origin, p_now, now = frame
         return self.tracker.predictions(now, origin, p_now, dt, horizon, max_drones)
+
+    def lost(self, min_height: float) -> list[str]:
+        """Drones that went silent while last seen above min_height; empty without a GPS origin."""
+        frame = self._frame()
+        if frame is None:
+            return []  # predictions() already returned None and fired the stop
+        origin, _, now = frame
+        return self.tracker.lost(now, origin, min_height)
+
+    def unheard(self, names: list[str]) -> list[str]:
+        """Drones in names (other than us) we have never heard from."""
+        return self.tracker.unheard([name for name in names if name != self.vehicle.name])
