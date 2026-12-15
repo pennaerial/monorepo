@@ -30,6 +30,9 @@ class DroneTracker:
         self.latest: dict[str, tuple[Any, float]] = {}  # name -> (message, receive time)
 
     def update(self, msg: Any, now: float) -> None:
+        values = [msg.lat, msg.lon, msg.alt, *msg.velocity_ned]
+        if not np.all(np.isfinite(values)):
+            return  # A NaN reaching the controller makes every solve raise
         self.latest[msg.vehicle_name] = (msg, now)
 
     def fresh(self, now: float) -> list[tuple[Any, float]]:
