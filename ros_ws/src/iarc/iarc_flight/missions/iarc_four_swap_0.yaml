@@ -29,7 +29,7 @@ modes:
         jerk_weight: 0.2 # cost of changing acceleration between steps, smooths swerves while passing
         d_safe: 1.5 # m, plan this far apart so real drones (lagging their plans) stay over 1 m
         position_weights: [10, 10, 40] # x, y, z: height errors cost more, so drones pass beside each other, not over
-      stop_on: [drone_loss]
+      stop_on: [drone_loss] # on hardware add rtk_loss, so drones stop when GPS drops out of RTK fixed (SITL has no RTK)
       avoid: [uav_0, uav_1, uav_2, uav_3] # each drone skips its own name
     transitions:
       complete: land
