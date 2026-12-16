@@ -27,6 +27,7 @@ modes:
         drone_alpha: 2.0 # 1/s, start slowing for other drones earlier and more gently
         accel_weight: 2.0 # gentler accelerations, so passing drones don't sway
         d_safe: 1.5 # m, plan this far apart so real drones (lagging their plans) stay over 1 m
+        position_weights: [10, 10, 40] # x, y, z: height errors cost more, so drones pass beside each other, not over
       stop_on: [drone_loss]
       avoid: [uav_0, uav_1] # each drone skips its own name
       time_scaling: true # slow the path while behind it instead of sprinting to catch up
