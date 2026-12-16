@@ -13,6 +13,7 @@ from uav.vehicles.UAV import UAV
 from vehicle_common.mode import Mode
 from vehicle_common.mode_loader import ParamsBase, register_mode
 
+from iarc_flight.controllers.base import DronePrediction
 from iarc_flight.controllers.cbf_mpc import CBFMPCConfig
 from iarc_flight.controllers.feedforward import FeedforwardConfig
 from iarc_flight.controllers.mpc import MPCConfig
@@ -197,7 +198,7 @@ class TrackMode(Mode[UAV, TrackParams]):
         if self.stop_planner is not None:
             self.stop_planner.step(state)
 
-    def other_drones(self) -> list[np.ndarray]:
+    def other_drones(self) -> list[DronePrediction]:
         """Other drones' predicted paths for the controller. Fires drone_loss if they can't be placed."""
         c = self.params.controller
         if not self.params.avoid or not isinstance(c, CBFMPCConfig):

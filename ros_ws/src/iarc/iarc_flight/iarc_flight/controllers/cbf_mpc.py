@@ -6,6 +6,7 @@ from typing import Literal
 import numpy as np
 from pydantic import ConfigDict, Field, model_validator
 
+from iarc_flight.controllers.base import DronePrediction
 from iarc_flight.controllers.mpc import MPCConfig, MPCController
 from iarc_flight.trajectories.base import Trajectory, TrajectoryPoint
 
@@ -26,24 +27,36 @@ def predict_constant_velocity(q, w, dt: float, horizon: int) -> np.ndarray:
 
 
 def linearize_drone_cbf(
-    p_nom, q_pred, p_now, d_safe: float, rotation: float = 0.0
+    p_nom,
+    drone: DronePrediction,
+    p_now,
+    d_safe: float,
+    rotation: float = 0.0,
+    gps_error_scale: float = 0.0,
+    max_accel: tuple[float, float] = (0.0, 0.0),
 ) -> tuple[np.ndarray, np.ndarray]:
     """Linearize the drone CBF constraint.
     Tangent-plane walls, one per plan step, linearized at the nominal plan.
     p_nom: (3, N+1) nominal planned positions for this drone
-    q_pred: (3, N+1) other drone's predicted positions
+    drone: the other drone's predicted positions q (3, N+1), position errors and message age
     p_now: (3,) current position of this drone
     d_safe: minimum allowed distance between the drones
     rotation: angle in rad to turn each wall toward this drone's right (right-hand rule)
-    returns: (n, c) such that n^T x >= c is a linear approximation of ||x - q_pred|| >= d_safe
+    gps_error_scale: how many of the drone's position errors (standard deviations) to stay clear of
+    max_accel: (horizontal, vertical) m/s^2 it may have accelerated since its last message
+    returns: (n, c) such that n^T x >= c is a linear approximation of ||x - q|| >= d_safe
+
+    Margin: the other drone may really be anywhere in an ellipsoid around q, u_h wide and u_v
+    tall, from its GPS error and from accelerating since its message. Each wall moves out by the
+    farthest that ellipsoid reaches along n, so the guarantee below holds for all of it.
 
     Guaranteed: n stays a unit vector, so n.(p - q) <= ||p - q|| and any p behind a wall is at
-    least d_safe from the other drone, whatever the rotation.
+    least d_safe from the other drone, wherever in its ellipsoid it is, whatever the rotation.
     Typical: the rotation tilts n away from the direction to p_nom, so at p_nom
     n.(p - q) = cos(rotation) * ||p - q||. A plan resting on the wall there passes at
     d_safe / cos(rotation)."""
     p_nom = np.asarray(p_nom, dtype=float)
-    q_pred = np.asarray(q_pred, dtype=float)
+    q_pred = np.asarray(drone.q, dtype=float)
     p_now = np.asarray(p_now, dtype=float)
 
     diff = p_nom - q_pred
@@ -66,8 +79,16 @@ def linearize_drone_cbf(
     r_len = np.linalg.norm(r, axis=0)
     turn = r_len > 1e-3  # Other drone straight above or below: no "right", leave n as is
     n[:, turn] = np.cos(rotation) * n[:, turn] + np.sin(rotation) * r[:, turn] / r_len[turn]
-    # Wall per step: n_k . p_k >= c_k keeps p_k at least d_safe from q_k on n_k's side
-    c = np.sum(n * q_pred, axis=0) + d_safe
+    # Uncertainty half-widths: GPS error, plus the most it can have moved off its predicted path
+    # by accelerating since the message was sent (the tracker already moved it by age * velocity)
+    drift = 0.5 * drone.age**2
+    u_h = gps_error_scale * drone.err_h + drift * max_accel[0]
+    u_v = gps_error_scale * drone.err_v + drift * max_accel[1]
+    # Farthest the ellipsoid reaches along each wall's normal (its support function)
+    margin = np.hypot(u_h * np.hypot(n[0], n[1]), u_v * n[2])
+
+    # Wall per step: n_k . p_k >= c_k keeps p_k at least d_safe from anywhere in the ellipsoid
+    c = np.sum(n * q_pred, axis=0) + d_safe + margin
 
     return n, c
 
@@ -96,6 +117,10 @@ class CBFMPCConfig(MPCConfig):
     max_drones: int = 3  # Maximum number of drones to consider in the CBF constraints
     # rad, turns each drone wall toward our right so drones pass on the same side instead of stalling
     rotation_angle: float = Field(0.5, ge=0.0, le=0.785)
+    # Standard deviations of each drone's GPS error (eph/epv, ours and theirs) to keep clear of,
+    # added to d_safe. 2 covers about 95%. With RTK fixed this adds only a few cm, and it grows
+    # as the GPS gets worse. SITL reports eph about 0.15 m and epv about 0.17 m
+    gps_error_scale: float = Field(default=2.0, ge=0.0)
 
     @property
     def gamma_g(self) -> float:
@@ -130,7 +155,9 @@ class CBFMPCController(MPCController):
 
     def __init__(self, c: CBFMPCConfig) -> None:
         self._last_plan: np.ndarray | None = None  # (6, N+1) states from the last good solve
-        self._drones: list[np.ndarray] = []
+        self._drones: list[DronePrediction] = []
+        # (horizontal, vertical) m/s^2 another drone may accelerate, as every drone flies this config
+        self._max_accel = (9.81 * np.tan(np.deg2rad(c.max_tilt_deg)), c.max_vertical_accel)
         super().__init__(c)
         self._last_pos: np.ndarray | None = None  # Forget the warm-up's fake zero state
         self._last_plan = None  # Forget the warm-up's fake zero plan
@@ -197,7 +224,13 @@ class CBFMPCController(MPCController):
         for j in range(self.c.max_drones):
             if j < len(self._drones):
                 n_d, c_d = linearize_drone_cbf(
-                    p_nom, self._drones[j], state[:3], self.c.d_safe, rotation=self.c.rotation_angle
+                    p_nom,
+                    self._drones[j],
+                    state[:3],
+                    self.c.d_safe,
+                    rotation=self.c.rotation_angle,
+                    gps_error_scale=self.c.gps_error_scale,
+                    max_accel=self._max_accel,
                 )
             else:
                 n_d, c_d = np.zeros((3, self.c.horizon + 1)), np.full(self.c.horizon + 1, PARKED_C)
@@ -224,7 +257,7 @@ class CBFMPCController(MPCController):
         trajectory: Trajectory,
         t: float,
         *,
-        drones: Sequence[np.ndarray] = (),
+        drones: Sequence[DronePrediction] = (),
     ) -> TrajectoryPoint:
         self._drones = list(drones)  # _solve reads them, it only gets state and ref
         return super().step(state, trajectory, t, drones=drones)

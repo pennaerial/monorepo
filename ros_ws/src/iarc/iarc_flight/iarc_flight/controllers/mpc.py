@@ -6,7 +6,7 @@ from typing import Literal
 import numpy as np
 from pydantic import BaseModel, Field
 
-from iarc_flight.controllers.base import Controller
+from iarc_flight.controllers.base import Controller, DronePrediction
 from iarc_flight.trajectories.base import Trajectory, TrajectoryPoint
 
 
@@ -112,7 +112,7 @@ class MPCController(Controller):
         trajectory: Trajectory,
         t: float,
         *,
-        drones: Sequence[np.ndarray] = (),
+        drones: Sequence[DronePrediction] = (),
     ) -> TrajectoryPoint:
         points = [trajectory.sample(t + k * self.c.dt) for k in range(self.c.horizon + 1)]
         ref = np.array([np.concatenate([p.position, p.velocity]) for p in points]).T

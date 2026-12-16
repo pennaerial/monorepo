@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 
+from iarc_flight.controllers.base import DronePrediction
 from iarc_flight.controllers.cbf_mpc import predict_constant_velocity
 
 R_EARTH = 6378137.0  # m, WGS84 equatorial radius, the same as uav.utils.R_earth
@@ -30,7 +31,7 @@ class DroneTracker:
         self.latest: dict[str, tuple[Any, float]] = {}  # name -> (message, receive time)
 
     def update(self, msg: Any, now: float) -> None:
-        values = [msg.lat, msg.lon, msg.alt, *msg.velocity_ned]
+        values = [msg.lat, msg.lon, msg.alt, msg.eph, msg.epv, *msg.velocity_ned]
         if not np.all(np.isfinite(values)):
             return  # A NaN reaching the controller makes every solve raise
         self.latest[msg.vehicle_name] = (msg, now)
@@ -56,15 +57,25 @@ class DroneTracker:
         dt: float,
         horizon: int,
         max_drones: int,
-    ) -> list[np.ndarray]:
-        """Fresh drones' predicted positions in our NED, (3, horizon+1) each, closest first."""
+        own_error: tuple[float, float],
+    ) -> list[DronePrediction]:
+        """Fresh drones' predictions in our NED, closest first.
+        own_error is our (eph, epv): their position relative to us carries both GPS errors."""
         preds = []
         for msg, age in self.fresh(now):
             w = np.asarray(msg.velocity_ned, dtype=float)
             # Where it is now, not when it sent
             q = to_local(msg.lat, msg.lon, msg.alt, origin) + age * w
-            preds.append(predict_constant_velocity(q, w, dt, horizon))
-        preds.sort(key=lambda qp: np.linalg.norm(qp[:, 0] - p_now))
+            preds.append(
+                DronePrediction(
+                    q=predict_constant_velocity(q, w, dt, horizon),
+                    # Independent errors add in quadrature
+                    err_h=math.hypot(msg.eph, own_error[0]),
+                    err_v=math.hypot(msg.epv, own_error[1]),
+                    age=age,
+                )
+            )
+        preds.sort(key=lambda d: np.linalg.norm(d.q[:, 0] - p_now))
         return preds[:max_drones]
 
     def unheard(self, names: list[str]) -> list[str]:

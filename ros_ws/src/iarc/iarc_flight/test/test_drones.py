@@ -73,7 +73,7 @@ class FakeNode:
 # PX4 VehicleLocalPosition fields DroneShare reads, for a drone at (0, 0, -2)
 def local_position(origin=ORIGIN, valid=True, vel=(0.0, 0.0, 0.0)):
     return SimpleNamespace(
-        x=0.0, y=0.0, z=-2.0, vx=vel[0], vy=vel[1], vz=vel[2],
+        x=0.0, y=0.0, z=-2.0, vx=vel[0], vy=vel[1], vz=vel[2], eph=0.02, epv=0.03,
         xy_global=valid, z_global=valid,
         ref_lat=origin[0] if valid else 0.0, ref_lon=origin[1] if valid else 0.0,
         ref_alt=origin[2] if valid else 0.0,
@@ -191,8 +191,8 @@ class TestDroneShare:
         b.publish()
         node_a.subscriptions[0].callback(node_b.publishers[0].sent[0])
         node_a.t += 0.1  # 0.1 s old at 1 m/s north, so 0.1 m further north by now
-        (q,) = a.predictions(0.1, 20, 3)
-        np.testing.assert_allclose(q[:, 0], [2.1, 5.0, -3.0], atol=1e-3)
+        (d,) = a.predictions(0.1, 20, 3)
+        np.testing.assert_allclose(d.q[:, 0], [2.1, 5.0, -3.0], atol=1e-3)
 
 
 # TrackParams avoiding uav_1 with cbf_mpc and drone_loss, with any fields overridden

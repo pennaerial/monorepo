@@ -6,7 +6,7 @@ from typing import Literal
 import numpy as np
 from pydantic import BaseModel
 
-from iarc_flight.controllers.base import Controller
+from iarc_flight.controllers.base import Controller, DronePrediction
 from iarc_flight.trajectories.base import Trajectory, TrajectoryPoint
 
 
@@ -26,6 +26,6 @@ class FeedforwardController(Controller):
         trajectory: Trajectory,
         t: float,
         *,
-        drones: Sequence[np.ndarray] = (),
+        drones: Sequence[DronePrediction] = (),
     ) -> TrajectoryPoint:
         return trajectory.sample(t)

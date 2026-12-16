@@ -28,14 +28,16 @@ def at(north: float, east: float, up: float) -> tuple[float, float, float]:
 
 
 # Stand-in DroneState (same field names) for a drone north/east/up of ORIGIN
-def state(name="uav_1", north=0.0, east=0.0, up=2.0, vel=(0.0, 0.0, 0.0)):
+def state(name="uav_1", north=0.0, east=0.0, up=2.0, vel=(0.0, 0.0, 0.0), eph=0.0, epv=0.0):
     lat, lon, alt = at(north, east, up)
-    return SimpleNamespace(vehicle_name=name, lat=lat, lon=lon, alt=alt, velocity_ned=list(vel))
+    return SimpleNamespace(
+        vehicle_name=name, lat=lat, lon=lon, alt=alt, eph=eph, epv=epv, velocity_ned=list(vel)
+    )
 
 
 # Predictions at time now for us at p_now, with the controller's dt and horizon
-def predictions(tracker, now, p_now=(0.0, 0.0, -2.0), max_drones=3):
-    return tracker.predictions(now, ORIGIN, np.array(p_now), 0.1, 20, max_drones)
+def predictions(tracker, now, p_now=(0.0, 0.0, -2.0), max_drones=3, own_error=(0.0, 0.0)):
+    return tracker.predictions(now, ORIGIN, np.array(p_now), 0.1, 20, max_drones, own_error)
 
 
 # drone_tracker.py must not import ROS, so it can be tested without it. Checked in a fresh
@@ -79,8 +81,8 @@ class TestTracker:
         t = DroneTracker(timeout=0.5)
         t.update(state("uav_1", north=1.0), now=1.0)
         t.update(state("uav_1", north=2.0), now=1.0)
-        (q,) = predictions(t, now=1.0)
-        np.testing.assert_allclose(q[:, 0], [2.0, 0.0, -2.0], atol=1e-6)
+        (d,) = predictions(t, now=1.0)
+        np.testing.assert_allclose(d.q[:, 0], [2.0, 0.0, -2.0], atol=1e-6)
 
     # A drone is fresh up to exactly timeout seconds after its last message and lost after that
     def test_fresh_and_lost_split_at_the_timeout(self):
@@ -112,17 +114,17 @@ class TestPredictions:
     def test_position_and_velocity_in_our_frame(self):
         t = DroneTracker(timeout=0.5)
         t.update(state(north=4.0, east=1.0, up=3.0, vel=(0.0, 1.0, -0.5)), now=1.0)
-        (q,) = predictions(t, now=1.0)
-        assert q.shape == (3, 21)
-        np.testing.assert_allclose(q[:, 0], [4.0, 1.0, -3.0], atol=1e-6)
-        np.testing.assert_allclose(q[:, 20], [4.0, 3.0, -4.0], atol=1e-6)
+        (d,) = predictions(t, now=1.0)
+        assert d.q.shape == (3, 21)
+        np.testing.assert_allclose(d.q[:, 0], [4.0, 1.0, -3.0], atol=1e-6)
+        np.testing.assert_allclose(d.q[:, 20], [4.0, 3.0, -4.0], atol=1e-6)
 
     # A message 0.4 s old from a drone flying 2 m/s east puts it 0.8 m further east now
     def test_message_age_moves_the_drone_forward(self):
         t = DroneTracker(timeout=0.5)
         t.update(state(east=3.0, vel=(0.0, 2.0, 0.0)), now=5.0)
-        (q,) = predictions(t, now=5.4)
-        np.testing.assert_allclose(q[:, 0], [0.0, 3.8, -2.0], atol=1e-6)
+        (d,) = predictions(t, now=5.4)
+        np.testing.assert_allclose(d.q[:, 0], [0.0, 3.8, -2.0], atol=1e-6)
 
     # Predictions come closest first and stop at max_drones
     def test_closest_first_up_to_max_drones(self):
@@ -130,19 +132,27 @@ class TestPredictions:
         for i, east in enumerate([9.0, 3.0, 6.0, 12.0]):
             t.update(state(f"uav_{i + 1}", east=east), now=1.0)
         preds = predictions(t, now=1.0, max_drones=3)
-        assert [round(float(q[1, 0])) for q in preds] == [3, 6, 9]
+        assert [round(float(d.q[1, 0])) for d in preds] == [3, 6, 9]
+
+    # Their position relative to ours carries both GPS errors, which add in quadrature, and the
+    # message age goes along for the controller's drift margin
+    def test_errors_combine_and_age_is_kept(self):
+        t = DroneTracker(timeout=0.5)
+        t.update(state(eph=0.3, epv=0.6), now=1.0)
+        (d,) = predictions(t, now=1.25, own_error=(0.4, 0.8))
+        assert (d.err_h, d.err_v, d.age) == pytest.approx((0.5, 1.0, 0.25))
 
     # A drone not heard from within the timeout gets no prediction
     def test_stale_drones_are_left_out(self):
         t = DroneTracker(timeout=0.5)
         t.update(state("uav_1", east=1.0), now=0.0)
         t.update(state("uav_2", east=4.0), now=0.9)
-        (q,) = predictions(t, now=1.0)
-        np.testing.assert_allclose(q[:, 0], [0.0, 4.0, -2.0], atol=1e-6)
+        (d,) = predictions(t, now=1.0)
+        np.testing.assert_allclose(d.q[:, 0], [0.0, 4.0, -2.0], atol=1e-6)
 
     # A message with NaN or inf in any field is dropped, so the drone counts as unheard or silent.
     # One NaN reaching the controller would make every solve raise
-    @pytest.mark.parametrize("field", ["lat", "lon", "alt", "velocity_ned"])
+    @pytest.mark.parametrize("field", ["lat", "lon", "alt", "eph", "epv", "velocity_ned"])
     def test_non_finite_message_is_ignored(self, field):
         t = DroneTracker(timeout=0.5)
         bad = state("uav_1")

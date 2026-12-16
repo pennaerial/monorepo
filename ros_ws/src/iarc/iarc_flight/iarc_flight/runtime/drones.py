@@ -8,6 +8,7 @@ import numpy as np
 from iarc_interfaces.msg import DroneState
 from rclpy.qos import QoSDurabilityPolicy, QoSHistoryPolicy, QoSProfile, QoSReliabilityPolicy
 
+from iarc_flight.controllers.base import DronePrediction
 from iarc_flight.runtime import per_node
 from iarc_flight.runtime.drone_tracker import DroneTracker
 
@@ -79,13 +80,15 @@ class DroneShare:
         now = self.node.get_clock().now().nanoseconds * 1e-9
         return origin, p_now, now
 
-    def predictions(self, dt: float, horizon: int, max_drones: int) -> list[np.ndarray] | None:
+    def predictions(self, dt: float, horizon: int, max_drones: int) -> list[DronePrediction] | None:
         """Other drones' predicted positions in our local NED for controller.step(drones=...)."""
         frame = self._frame()
         if frame is None:
             return None  # Can't place other drones in our frame: unknown, not "nobody"
         origin, p_now, now = frame
-        return self.tracker.predictions(now, origin, p_now, dt, horizon, max_drones)
+        lpos = self.vehicle.local_position  # _frame checked it, and it carries our GPS error
+        own_error = (lpos.eph, lpos.epv)
+        return self.tracker.predictions(now, origin, p_now, dt, horizon, max_drones, own_error)
 
     def lost(self, min_height: float) -> list[str]:
         """Drones that went silent while last seen above min_height; empty without a GPS origin."""
