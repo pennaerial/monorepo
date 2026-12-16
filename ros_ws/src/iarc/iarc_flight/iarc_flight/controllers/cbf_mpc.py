@@ -78,6 +78,8 @@ class CBFMPCConfig(MPCConfig):
     type: Literal["cbf_mpc"] = "cbf_mpc"
     # Tuned in SITL drone crossings: gentler accelerations so passing drones don't sway
     accel_weight: float = 2.0
+    # Tuned in sim crossings and swaps: halves jerk while passing, same closest approach and time
+    jerk_weight: float = 0.2
     max_vertical_accel: float = 3.0  # m/s^2
 
     # Floor CBF parameters in addition to the MPC parameters

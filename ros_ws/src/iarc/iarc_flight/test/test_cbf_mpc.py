@@ -44,7 +44,11 @@ def build(**overrides):
 # Plain MPC with cbf_mpc's default MPC settings, so only the barriers differ
 def plain_mpc():
     c = CBFMPCConfig()
-    return MPCConfig(accel_weight=c.accel_weight, max_vertical_accel=c.max_vertical_accel).build()
+    return MPCConfig(
+        accel_weight=c.accel_weight,
+        max_vertical_accel=c.max_vertical_accel,
+        jerk_weight=c.jerk_weight,
+    ).build()
 
 
 # State [x, y, z, vx, vy, vz] at a height above the takeoff point (z = -height)
@@ -455,6 +459,17 @@ class TestCrossingDrone:
         dist, path = simulate_crossing(build())
         assert dist.min() >= 1.0 - 0.02, f"closest {dist.min():.3f} m"
         assert np.linalg.norm(path[-1] - np.array([10.0, 0.0, -2.0])) < 0.3
+
+    # jerk_weight smooths the dodge: the same crossing with clearly less peak jerk (third
+    # difference of the 10 ms path), still d_safe apart
+    def test_jerk_weight_smooths_the_dodge(self):
+        _, rough = simulate_crossing(build(jerk_weight=0.0))
+        dist, smooth = simulate_crossing(build())
+        jerk = [
+            np.linalg.norm(np.diff(p[::10], n=3, axis=0), axis=1).max() for p in (rough, smooth)
+        ]
+        assert dist.min() >= 1.0 - 0.02, f"closest {dist.min():.3f} m"
+        assert jerk[1] < 0.75 * jerk[0]
 
     # Right-hand rule in closed loop: a drone parked on our path is passed on our right (east
     # when flying north), at about d_safe / cos(rotation_angle) since the turned wall leans away

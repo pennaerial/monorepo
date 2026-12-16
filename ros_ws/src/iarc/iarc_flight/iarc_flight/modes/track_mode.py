@@ -22,7 +22,6 @@ from iarc_flight.runtime.stop import StopPlanner, StopTrigger
 from iarc_flight.trajectories.base import Trajectory
 from iarc_flight.trajectories.circle import CircleConfig
 from iarc_flight.trajectories.min_snap import MinSnapConfig
-from iarc_flight.trajectories.time_scaled import TimeScaled
 
 ControllerConfig = Annotated[
     FeedforwardConfig | MPCConfig | CBFMPCConfig, Field(discriminator="type")
@@ -31,7 +30,6 @@ TrajectoryConfig = Annotated[CircleConfig | MinSnapConfig, Field(discriminator="
 
 
 _planner: ProcessPoolExecutor | None = None  # shared by every trackmode in the mission
-SCALE_RATE = 1.0  # per s, fastest the path's speed fraction may change when time scaling
 
 
 def planner() -> ProcessPoolExecutor:
@@ -83,13 +81,6 @@ class TrackParams(ParamsBase):
     lost_min_height: float = Field(default=0.3, ge=0)
     # s, max hold at the start for every drone in avoid to be heard, then drone_loss
     avoid_wait: float = Field(default=5.0, gt=0)
-    # Slow the path while we are behind it (e.g. dodging a drone) instead of sprinting to catch up
-    time_scaling: bool = False
-    # m behind the path along it: full speed up to slow_lag, slowest from slowest_lag on
-    slow_lag: float = Field(default=0.1, ge=0)
-    slowest_lag: float = Field(default=0.5, gt=0)
-    # Slowest the path runs, as a fraction of its planned speed
-    min_time_scale: float = Field(default=0.2, gt=0, le=1)
 
     @model_validator(mode="after")
     def _avoid_needs_drone_loss(self) -> "TrackParams":
@@ -99,12 +90,6 @@ class TrackParams(ParamsBase):
             )
         if self.avoid and not isinstance(self.controller, CBFMPCConfig):
             raise ValueError("avoid needs controller type cbf_mpc, the only one that avoids drones")
-        return self
-
-    @model_validator(mode="after")
-    def _check_time_scaling(self) -> "TrackParams":
-        if self.slowest_lag <= self.slow_lag:
-            raise ValueError("slowest_lag must be greater than slow_lag")
         return self
 
 
@@ -132,11 +117,9 @@ class TrackMode(Mode[UAV, TrackParams]):
         self.plan_start = 0.0  # perf_counter when planning began
         self.plan_time = 0.0  # s spent building the trajectory
         self.t = 0.0
-        self.s = 1.0  # rate the path's clock runs at, 1 = planned speed
         self.errors: list[float] = []
         self.step_ms: list[float] = []
         self.speeds: list[float] = []
-        self.scales: list[float] = []
         self.trigger = StopTrigger.get(node) if params.stop_on else None
         if "rtk_loss" in params.stop_on:
             self.rtk = RtkMonitor.get(node, vehicle, params.gps_topic, params.gps_timeout)
@@ -190,8 +173,7 @@ class TrackMode(Mode[UAV, TrackParams]):
             self.trajectory, self.plan_time = build.result()  # re-raises a planning error
             self.log_plan()
         else:
-            self.s = self.time_scale(state, time_delta)
-            self.t += self.s * time_delta
+            self.t += time_delta
 
         # Ask the controller for a setpoint, timing it and recording distance from the ideal path
         drones = self.other_drones()
@@ -199,15 +181,11 @@ class TrackMode(Mode[UAV, TrackParams]):
             self.stop_planner.publish(self.stop_planner.step(state))
             return
         start = time.perf_counter()
-        path = self.trajectory
-        if self.params.time_scaling:  # the MPC's whole horizon runs at the slowed rate
-            path = TimeScaled(self.trajectory, self.t, self.s)
-        setpoint = self.controller.step(state, path, self.t, drones=drones)
+        setpoint = self.controller.step(state, self.trajectory, self.t, drones=drones)
         self.step_ms.append((time.perf_counter() - start) * 1000.0)
         planned = self.trajectory.sample(self.t).position
         self.errors.append(np.linalg.norm(state[:3] - planned))
         self.speeds.append(float(np.linalg.norm(state[3:])))
-        self.scales.append(self.s)
 
         self.vehicle.publish_trajectory_setpoint(
             setpoint.position, setpoint.velocity, setpoint.acceleration, setpoint.yaw
@@ -218,20 +196,6 @@ class TrackMode(Mode[UAV, TrackParams]):
         """Keep a stop setpoint from this state ready for a trigger to send immediately."""
         if self.stop_planner is not None:
             self.stop_planner.step(state)
-
-    def time_scale(self, state: np.ndarray, time_delta: float) -> float:
-        """Rate for the path's clock: below 1 while we are behind the path, changing smoothly."""
-        p = self.params
-        if not p.time_scaling:
-            return 1.0
-        ref = self.trajectory.sample(self.t)
-        speed = np.linalg.norm(ref.velocity)
-        # How far the path is ahead of us along its direction of travel (0 while it is stopped)
-        lag = (ref.position - state[:3]) @ ref.velocity / speed if speed > 0.1 else 0.0
-        frac = np.clip((lag - p.slow_lag) / (p.slowest_lag - p.slow_lag), 0.0, 1.0)
-        target = 1.0 - frac * (1.0 - p.min_time_scale)
-        step = SCALE_RATE * time_delta
-        return float(np.clip(target, self.s - step, self.s + step))
 
     def other_drones(self) -> list[np.ndarray]:
         """Other drones' predicted paths for the controller. Fires drone_loss if they can't be placed."""
@@ -292,10 +256,6 @@ class TrackMode(Mode[UAV, TrackParams]):
                 f"Tracking error rms {np.sqrt(np.mean(e**2)):.2f} m, max {e.max():.2f} m, "
                 f"controller step max {max(self.step_ms):.1f} ms, flown max speed {max(self.speeds):.2f} m/s"
             )
-            if self.params.time_scaling:
-                self.log(
-                    f"Time scaling: path ran at {min(self.scales):.2f} of planned speed at slowest"
-                )
 
     @override
     def check_status(self) -> str:

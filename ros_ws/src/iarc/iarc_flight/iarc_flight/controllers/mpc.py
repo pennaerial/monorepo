@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from typing import Literal
 
 import numpy as np
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from iarc_flight.controllers.base import Controller
 from iarc_flight.trajectories.base import Trajectory, TrajectoryPoint
@@ -22,6 +22,9 @@ class MPCConfig(BaseModel):
     position_weights: tuple[float, float, float] | None = None
     velocity_weight: float = 1.0
     accel_weight: float = 0.5
+    # Cost of changing the acceleration command between steps ((m/s^3)^2), smooths sudden swerves.
+    # 0 leaves the problem exactly as without it
+    jerk_weight: float = Field(default=0.0, ge=0.0)
 
     def build(self) -> MPCController:
         return MPCController(self)
@@ -43,6 +46,7 @@ class MPCController(Controller):
         self.ref = cp.Parameter((6, n + 1))
         self.x = cp.Variable((6, n + 1))
         self.u = cp.Variable((3, n))
+        self.u_prev = cp.Parameter(3, value=np.zeros(3))  # Last acceleration command sent
 
         cost, constraints = self._cost_and_constraints()
         self.problem = cp.Problem(cp.Minimize(cost), constraints)
@@ -50,6 +54,7 @@ class MPCController(Controller):
 
         # The first solve compiles the problem and is slow, so do it before flight
         self._solve(np.zeros(6), np.zeros((6, n + 1)))
+        self.u_prev.value = np.zeros(3)  # Forget the warm-up's command, no command has been sent
 
     def _cost_and_constraints(self):
         """Build the tracking cost and constraints, allowing subclasses to extend this and add their own."""
@@ -65,6 +70,12 @@ class MPCController(Controller):
         w = np.sqrt([*position] + [c.velocity_weight] * 3).reshape(6, 1)
         tracking = cp.sum_squares(cp.multiply(w, self.x - self.ref))
         cost = tracking + c.accel_weight * cp.sum_squares(self.u)
+        if c.jerk_weight > 0:
+            # Jerk ~ change in acceleration per step / dt, starting from the command already sent
+            jerk = cp.sum_squares(self.u[:, 0] - self.u_prev) + cp.sum_squares(
+                cp.diff(self.u, axis=1)
+            )
+            cost += c.jerk_weight / dt**2 * jerk
         a_xy_max = 9.81 * np.tan(np.deg2rad(c.max_tilt_deg))
         constraints = [self.x[:, 0] == self.x0]
         for k in range(n):
@@ -90,7 +101,10 @@ class MPCController(Controller):
     def _solve(self, state: np.ndarray, ref: np.ndarray) -> bool:
         self.x0.value, self.ref.value = state, ref
         self.problem.solve(solver=self.solver, warm_start=True)
-        return self.problem.status in ("optimal", "optimal_inaccurate")
+        solve_ok = self.problem.status in ("optimal", "optimal_inaccurate")
+        if solve_ok:
+            self.u_prev.value = self.u.value[:, 0].copy()  # The command step() sends
+        return solve_ok
 
     def step(
         self,
