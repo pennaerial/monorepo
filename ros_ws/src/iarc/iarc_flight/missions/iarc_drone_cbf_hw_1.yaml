@@ -31,7 +31,7 @@ modes:
         rotation_angle: 0.5 # rad, right-hand rule: drones pass on the same side
         drone_alpha: 2.0 # 1/s, start slowing for other drones earlier and more gently
         accel_weight: 2.0 # gentler accelerations, so passing drones don't sway
-        jerk_weight: 0.2 # cost of changing acceleration between steps, smooths swerves while passing
+        jerk_weight: 3.0 # cost of changing acceleration between steps, smooths swerves while passing
         d_safe: 3.0 # m, large for the first real flights; step it down after reviewing each run
         position_weights: [10, 10, 40] # x, y, z: height errors cost more, so drones pass beside each other, not over
       avoid: [uav_0, uav_1] # each drone skips its own name
