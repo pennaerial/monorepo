@@ -10,7 +10,7 @@ import numpy as np
 from iarc_flight.controllers.base import DronePrediction
 from iarc_flight.controllers.cbf_mpc import predict_constant_velocity
 
-R_EARTH = 6378137.0  # m, WGS84 equatorial radius, the same as uav.utils.R_earth
+R_EARTH = 6371000.0  # m, matches PX4's local frame (geo.h CONSTANTS_RADIUS_OF_EARTH)
 
 
 def to_local(lat: float, lon: float, alt: float, origin: tuple[float, float, float]) -> np.ndarray:
