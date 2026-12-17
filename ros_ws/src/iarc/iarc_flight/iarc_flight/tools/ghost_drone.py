@@ -2,11 +2,13 @@
 with nothing to hit. The ghost is placed in metres (NED) from a real drone's PX4 GPS origin, read
 once when that origin is first valid, then stays fixed in the world like a real drone would.
 
-Stationary on uav_0's path, run on uav_0's Pi:
+Parked on uav_0's path, run on uav_0's Pi:
     ros2 run iarc_flight ghost_drone --ros-args -p vehicle:=uav_0 -p start:="[5.0, 3.0, -3.0]"
-Flying start to end at speed once uav_0 climbs past trigger_height:
-    ros2 run iarc_flight ghost_drone --ros-args -p vehicle:=uav_0 -p wait_for:=uav_0 \
-        -p start:="[0.0, 6.0, -3.0]" -p end:="[10.0, 0.0, -3.0]" -p speed:=0.5
+Mirroring uav_0: as far along start -> end as uav_0 is along its own path, so the two meet in the
+middle like two drones flying matching paths:
+    ros2 run iarc_flight ghost_drone --ros-args -p vehicle:=uav_0 -p mirror:=uav_0 \
+        -p mirror_start:="[0.0, 0.0, -3.0]" -p mirror_end:="[10.0, 6.0, -3.0]" \
+        -p start:="[0.0, 6.0, -3.0]" -p end:="[10.0, 0.0, -3.0]"
 """
 
 from __future__ import annotations
@@ -26,53 +28,50 @@ from iarc_flight.runtime.gps import PX4_QOS
 
 
 @dataclass
-class GhostPath:
-    """Straight line from start to end (NED, m) at speed, then hovering at end. Stationary at
-    start if end is start or speed is 0."""
+class Mirror:
+    """Puts the ghost as far along its line (start -> end) as another drone is along its own line
+    (their_start -> their_end), all NED metres. Sideways dodges barely move the ghost: only
+    progress along the line counts."""
 
+    their_start: np.ndarray
+    their_end: np.ndarray
     start: np.ndarray
     end: np.ndarray
-    speed: float  # m/s
 
-    @property
-    def duration(self) -> float:
-        """s from start to end, 0 when stationary."""
-        length = float(np.linalg.norm(self.end - self.start))
-        return length / self.speed if length > 0.0 and self.speed > 0.0 else 0.0
-
-    def at(self, t: float) -> tuple[np.ndarray, np.ndarray]:
-        """(position, velocity) in NED t seconds after it started moving."""
-        if self.duration == 0.0 or t <= 0.0:
-            return self.start.copy(), np.zeros(3)
-        if t >= self.duration:
-            return self.end.copy(), np.zeros(3)
-        velocity = (self.end - self.start) / self.duration
-        return self.start + velocity * t, velocity
+    def at(self, p: np.ndarray, w: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+        """(ghost position, ghost velocity, fraction along) for the other drone at p moving at w."""
+        theirs = self.their_end - self.their_start
+        length_sq = float(theirs @ theirs)
+        f = float((p - self.their_start) @ theirs) / length_sq
+        if f <= 0.0 or f >= 1.0:  # Not started or finished: park at that end
+            f = min(max(f, 0.0), 1.0)
+            return self.start + f * (self.end - self.start), np.zeros(3), f
+        f_dot = float(w @ theirs) / length_sq  # 1/s, how fast the fraction grows
+        return self.start + f * (self.end - self.start), f_dot * (self.end - self.start), f
 
 
 class GhostDrone(Node):
     def __init__(self) -> None:
         super().__init__("ghost_drone")
         self.name = self.declare_parameter("name", "uav_9").value
-        # Real drone whose PX4 GPS origin the offsets are measured from
+        # Real drone whose PX4 GPS origin the metres are measured from
         self.vehicle = self.declare_parameter("vehicle", "uav_0").value
         start = self.declare_parameter("start", [0.0, 0.0, -3.0]).value  # m, NED from the origin
-        end = self.declare_parameter("end", list(start)).value  # m, NED; same as start: stationary
-        self.path = GhostPath(
-            np.array(start, dtype=float),
-            np.array(end, dtype=float),
-            self.declare_parameter("speed", 0.5).value,
+        end = self.declare_parameter("end", list(start)).value  # m, NED
+        # Drone to mirror; empty parks the ghost at start. Its path is in the same frame
+        self.mirror_name = self.declare_parameter("mirror", "").value
+        their_start = self.declare_parameter("mirror_start", [0.0, 0.0, -3.0]).value  # m, NED
+        their_end = self.declare_parameter("mirror_end", [10.0, 0.0, -3.0]).value  # m, NED
+        self.mirror = Mirror(
+            *(np.array(v, dtype=float) for v in (their_start, their_end, start, end))
         )
-        # Drone whose climb past trigger_height starts the ghost moving; empty starts at once
-        self.wait_for = self.declare_parameter("wait_for", "").value
-        self.trigger_height = self.declare_parameter("trigger_height", 2.5).value  # m above origin
         # GPS errors to report, RTK fixed by default; the avoiding drone's margin grows with them
         self.eph = self.declare_parameter("eph", 0.02).value  # m
         self.epv = self.declare_parameter("epv", 0.03).value  # m
 
         self.origin: tuple[float, float, float] | None = None  # latched once, see module docstring
-        self.started: float | None = None  # s, when it started moving
-        self.arrived = False
+        self.theirs: DroneState | None = None  # latest state of the drone we mirror
+        self.moving = self.arrived = False
         self.seq = 0
 
         self.pub = self.create_publisher(DroneState, f"/{self.name}/shared/state", SHARED_QOS)
@@ -82,36 +81,41 @@ class GhostDrone(Node):
             self.on_local_position,
             PX4_QOS,
         )
-        if self.wait_for:
+        if self.mirror_name:
             self.create_subscription(
-                DroneState, f"/{self.wait_for}/shared/state", self.on_trigger_state, SHARED_QOS
+                DroneState, f"/{self.mirror_name}/shared/state", self.on_mirror_state, SHARED_QOS
             )
         self.timer = self.create_timer(SEND_PERIOD, self.publish)
-
-    def now(self) -> float:
-        return self.get_clock().now().nanoseconds * 1e-9
 
     def on_local_position(self, msg: VehicleLocalPosition) -> None:
         if self.origin is not None or not (msg.xy_global and msg.z_global):
             return
         self.origin = (msg.ref_lat, msg.ref_lon, msg.ref_alt)
         self.destroy_subscription(self.lpos_sub)
-        if not self.wait_for:
-            self.started = self.now()  # nothing to wait for: start moving now
         self.get_logger().info(
             f"Ghost {self.name}: anchored to {self.vehicle}'s origin {self.origin}, "
-            f"start {self.path.start.tolist()}, end {self.path.end.tolist()} m NED"
+            f"start {self.mirror.start.tolist()}, end {self.mirror.end.tolist()} m NED"
         )
 
-    def on_trigger_state(self, msg: DroneState) -> None:
-        if self.started is not None or self.origin is None:
-            return
-        height = -to_local(msg.lat, msg.lon, msg.alt, self.origin)[2]
-        if height > self.trigger_height:
-            self.started = self.now()
+    def on_mirror_state(self, msg: DroneState) -> None:
+        self.theirs = msg
+
+    def place(self) -> tuple[np.ndarray, np.ndarray]:
+        """Where the ghost is now and how fast it moves, in NED from the origin."""
+        if self.theirs is None:  # Parked, or not heard the drone we mirror yet
+            return self.mirror.start.copy(), np.zeros(3)
+        m = self.theirs
+        p = to_local(m.lat, m.lon, m.alt, self.origin)
+        position, velocity, f = self.mirror.at(p, np.asarray(m.velocity_ned, dtype=float))
+        if not self.moving and f > 0.02:  # past hover drift at its start
+            self.moving = True
             self.get_logger().info(
-                f"Ghost {self.name}: {msg.vehicle_name} at {height:.1f} m, moving"
+                f"Ghost {self.name}: {self.mirror_name} started its path, mirroring"
             )
+        if not self.arrived and f >= 1.0:
+            self.arrived = True
+            self.get_logger().info(f"Ghost {self.name}: at its end, hovering")
+        return position, velocity
 
     def publish(self) -> None:
         if self.origin is None:
@@ -120,11 +124,7 @@ class GhostDrone(Node):
                 throttle_duration_sec=1.0,
             )
             return
-        t = self.now() - self.started if self.started is not None else 0.0
-        position, velocity = self.path.at(t)
-        if not self.arrived and 0.0 < self.path.duration <= t:
-            self.arrived = True
-            self.get_logger().info(f"Ghost {self.name}: at its end, hovering")
+        position, velocity = self.place()
         msg = DroneState()
         msg.stamp = self.get_clock().now().to_msg()
         msg.vehicle_name = self.name
