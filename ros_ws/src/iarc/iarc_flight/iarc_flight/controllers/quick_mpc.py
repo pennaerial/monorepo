@@ -18,8 +18,7 @@ class QuickMPCConfig(MPCConfig):
 
 
 class QuickMPCController(Controller):
-    """MPCController's problem (same model, cost and limits), solved in tens of microseconds.
-
+    """MPCController's problem (same model, cost and limits)
     - The planned states are linear in the planned accelerations U, so the MPC is a QP in U
       alone. Only its linear term and bounds change between steps, so the QP is set up once
       and DAQP re-solves it, warm-started.
