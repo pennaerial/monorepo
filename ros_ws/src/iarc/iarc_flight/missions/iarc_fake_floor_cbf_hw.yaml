@@ -22,7 +22,6 @@ modes:
         a_max: # max acceleration
           standard: 0.5
         keyframes: # points the curve must pass through, mode defines constraints for the preceeding leg to that point
-          - {x: 0, y: 0, z: -5, yaw: 0.0, mode: standard}
           - {x: 3, y: 0, z: -1.5, yaw: 0.0, mode: standard} # below the fake floor, above the ground
           - {x: 6, y: 0, z: -5, yaw: 0.0, mode: standard}
       controller:
