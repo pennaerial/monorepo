@@ -41,6 +41,7 @@ class FakeNode:
     def __init__(self) -> None:
         self.t = 100.0
         self.publishers, self.subscriptions, self.timers = [], [], []
+        self.logs: list[str] = []
 
     # Clock whose now() is self.t, with to_msg() for message stamps
     def get_clock(self):
@@ -48,9 +49,10 @@ class FakeNode:
         stamp.to_msg = lambda: Time(sec=int(self.t))
         return SimpleNamespace(now=lambda: stamp)
 
-    # Logger that drops warnings
+    # Logger that keeps every info and warning line in .logs
     def get_logger(self):
-        return SimpleNamespace(warning=lambda *a, **k: None)
+        keep = lambda line, **kwargs: self.logs.append(line)  # noqa: E731
+        return SimpleNamespace(warning=keep, info=keep)
 
     # Publisher that keeps everything published in .sent
     def create_publisher(self, msg_type, topic, qos):
@@ -114,11 +116,11 @@ class TestDroneShare:
     # We publish on the absolute /uav_<n>/shared/state at 10 Hz. Only /uav_<n>/shared/ topics cross
     # the Zenoh bridge between drones
     def test_publisher(self):
-        _, node, _ = share("uav_3")
+        drones, node, _ = share("uav_3")
         (pub,) = node.publishers
         assert pub.topic == "/uav_3/shared/state"
         assert pub.qos is SHARED_QOS
-        assert [t.period for t in node.timers] == [0.1]
+        assert [t.period for t in node.timers if t.callback == drones.publish] == [0.1]
 
     # Best effort, volatile, depth 1: lost positions are not resent, and old ones are not replayed
     # to a drone that joins late
@@ -292,6 +294,23 @@ class TestDroneLoss:
         mode.plan_start -= 61.0
         assert mode.waiting_for_drones()
         assert mode.reasons == ["uav_1 never heard"]
+
+
+class TestLinkLog:
+    # Hearing a drone, losing it and hearing it again each log one line, in that order
+    def test_first_heard_silent_and_back(self):
+        drones, node, _ = share("uav_0")
+        drones.follow(["uav_1"])
+        drones.on_state(message())
+        node.t += 1.0
+        drones.check_links()
+        drones.check_links()  # still silent: no second line
+        drones.on_state(message())
+        assert node.logs == [
+            "Drone link: uav_1 first heard",
+            "Drone link: uav_1 silent for 0.5 s",
+            "Drone link: uav_1 back after 1.0 s silent (1 dropouts so far)",
+        ]
 
 
 # TrackMode avoiding uav_1 without drone_loss: no stop trigger, so firing one would raise

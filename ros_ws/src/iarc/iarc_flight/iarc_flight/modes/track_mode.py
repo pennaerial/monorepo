@@ -261,6 +261,8 @@ class TrackMode(Mode[UAV, TrackParams]):
             self.trigger.disarm()
         if "rtk_loss" in self.params.stop_on:
             self.rtk.watch(False)
+        if self.params.avoid:
+            self.share.log_links()
         if self.errors:
             e = np.array(self.errors)
             self.log(

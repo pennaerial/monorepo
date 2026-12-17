@@ -12,6 +12,8 @@ from iarc_flight.controllers.base import DronePrediction
 from iarc_flight.runtime import per_node
 from iarc_flight.runtime.drone_tracker import DroneTracker
 
+SEND_PERIOD = 0.1  # s, between our DroneStates: the MPC's rate
+
 # Only the newest position matters: drop lost ones, never replay old ones to a late joiner
 SHARED_QOS = QoSProfile(
     reliability=QoSReliabilityPolicy.BEST_EFFORT,
@@ -33,12 +35,15 @@ class DroneShare:
         self.vehicle = vehicle
         self.seq = 0  # Counts our messages, so receivers can spot gaps
 
-        self.tracker = DroneTracker(timeout=0.5)  # s, a drone silent this long is ignored
+        # A drone silent for timeout s is ignored. Gaps over 1.5 send periods mean a missed
+        # message: halfway between a normal gap and a gap with one message lost
+        self.tracker = DroneTracker(timeout=0.5, gap_warn=1.5 * SEND_PERIOD)
         self.subs: dict[str, Any] = {}  # name -> subscription, one per drone we listen to
 
         self.pub = node.create_publisher(DroneState, f"/{vehicle.name}/shared/state", SHARED_QOS)
 
-        self.timer = node.create_timer(0.1, self.publish)  # 10 Hz, the MPC's rate
+        self.timer = node.create_timer(SEND_PERIOD, self.publish)
+        self.link_timer = node.create_timer(SEND_PERIOD, self.check_links)
 
     def publish(self) -> None:
         gpos, lpos = self.vehicle.global_position, self.vehicle.local_position
@@ -65,7 +70,42 @@ class DroneShare:
 
     def on_state(self, msg: DroneState) -> None:
         now = self.node.get_clock().now().nanoseconds * 1e-9
-        self.tracker.update(msg, now)
+        name = msg.vehicle_name
+        link = self.tracker.update(msg, now)
+        if link is None:
+            self.node.get_logger().warning(
+                f"Drone link: {name} sent a non-finite DroneState, ignored",
+                throttle_duration_sec=1.0,
+            )
+        elif link.count == 1:
+            self.node.get_logger().info(f"Drone link: {name} first heard")
+        elif link.gap > self.tracker.timeout:
+            self.node.get_logger().info(
+                f"Drone link: {name} back after {link.gap:.1f} s silent "
+                f"({link.dropouts} dropouts so far)"
+            )
+        elif link.gap > self.tracker.gap_warn:
+            # Throttled, so the running totals carry what the dropped lines would have said
+            self.node.get_logger().warning(
+                f"Drone link: {name} gap {link.gap * 1000:.0f} ms ({link.gaps} gaps over "
+                f"{self.tracker.gap_warn * 1000:.0f} ms, worst {link.worst_gap * 1000:.0f} ms)",
+                throttle_duration_sec=1.0,
+            )
+
+    def check_links(self) -> None:
+        """Logs each drone that just went silent, once per dropout."""
+        now = self.node.get_clock().now().nanoseconds * 1e-9
+        for name in self.tracker.went_silent(now):
+            self.node.get_logger().warning(
+                f"Drone link: {name} silent for {self.tracker.timeout:.1f} s"
+            )
+
+    def log_links(self) -> None:
+        """Logs how well each drone we follow was heard, and which never were."""
+        for line in self.tracker.summary():
+            self.node.get_logger().info(f"Drone link: {line}")
+        for name in self.tracker.unheard(list(self.subs)):
+            self.node.get_logger().info(f"Drone link: {name} never heard")
 
     def _frame(self) -> tuple[tuple[float, float, float], np.ndarray, float] | None:
         """(our EKF origin, our position, now) for the tracker, or None without a valid GPS origin."""
