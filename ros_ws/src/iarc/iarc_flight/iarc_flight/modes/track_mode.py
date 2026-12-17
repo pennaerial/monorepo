@@ -7,16 +7,18 @@ from concurrent.futures import Future, ProcessPoolExecutor
 from typing import Annotated, Literal, override
 
 import numpy as np
-from pydantic import Field
+from pydantic import Field, model_validator
 from rclpy.node import Node
 from uav.vehicles.UAV import UAV
 from vehicle_common.mode import Mode
 from vehicle_common.mode_loader import ParamsBase, register_mode
 
+from iarc_flight.controllers.base import DronePrediction
 from iarc_flight.controllers.cbf_mpc import CBFMPCConfig
 from iarc_flight.controllers.feedforward import FeedforwardConfig
 from iarc_flight.controllers.mpc import MPCConfig
 from iarc_flight.controllers.quick_mpc import QuickMPCConfig
+from iarc_flight.runtime.drones import DroneShare
 from iarc_flight.runtime.gps import RtkMonitor
 from iarc_flight.runtime.stop import StopPlanner, StopTrigger
 from iarc_flight.trajectories.base import Trajectory
@@ -72,9 +74,25 @@ class TrackParams(ParamsBase):
     trajectory: TrajectoryConfig
     controller: ControllerConfig = FeedforwardConfig()
     # What brakes it at once and returns `stop` (map it to an iarc_flight.StopMode)
-    stop_on: list[Literal["service", "rtk_loss"]] = []
+    stop_on: list[Literal["service", "rtk_loss", "drone_loss"]] = []
     gps_topic: str | None = None  # None = PX4's vehicle_gps_position
     gps_timeout: float = Field(default=1.0, gt=0)  # s
+    # Other drones to avoid, e.g. [uav_0, uav_1, uav_2]; our own name is skipped
+    avoid: list[str] = []
+    # m, drone_loss only for drones last seen above this (one on the ground can't hit us)
+    lost_min_height: float = Field(default=0.3, ge=0)
+    # s, max hold at the start for every drone in avoid to be heard, then drone_loss
+    avoid_wait: float = Field(default=5.0, gt=0)
+
+    @model_validator(mode="after")
+    def _avoid_needs_drone_loss(self) -> "TrackParams":
+        if self.avoid and "drone_loss" not in self.stop_on:
+            raise ValueError(
+                "avoid needs drone_loss in stop_on, to stop when other drones can't be seen"
+            )
+        if self.avoid and not isinstance(self.controller, CBFMPCConfig):
+            raise ValueError("avoid needs controller type cbf_mpc, the only one that avoids drones")
+        return self
 
 
 @register_mode(
@@ -107,6 +125,9 @@ class TrackMode(Mode[UAV, TrackParams]):
         self.trigger = StopTrigger.get(node) if params.stop_on else None
         if "rtk_loss" in params.stop_on:
             self.rtk = RtkMonitor.get(node, vehicle, params.gps_topic, params.gps_timeout)
+        # Always share our state so others can avoid us, even if we avoid nobody
+        self.share = DroneShare.get(node, vehicle)
+        self.share.follow(params.avoid)
 
     @override
     def on_enter(self) -> None:
@@ -147,7 +168,7 @@ class TrackMode(Mode[UAV, TrackParams]):
                 build = planner().submit(timed_build, self.params.trajectory, hold, yaw)
                 self.planning = (build, hold, yaw)
             build, hold, hold_yaw = self.planning
-            if not build.done():
+            if not build.done() or self.waiting_for_drones():
                 self.vehicle.publish_trajectory_setpoint(hold, np.zeros(3), np.zeros(3), hold_yaw)
                 self.step_stop(state)
                 return
@@ -157,8 +178,12 @@ class TrackMode(Mode[UAV, TrackParams]):
             self.t += time_delta
 
         # Ask the controller for a setpoint, timing it and recording distance from the ideal path
+        drones = self.other_drones()
+        if self.stopping:  # drone_loss just fired -> brake now, not on the next update
+            self.stop_planner.publish(self.stop_planner.step(state))
+            return
         start = time.perf_counter()
-        setpoint = self.controller.step(state, self.trajectory, self.t)
+        setpoint = self.controller.step(state, self.trajectory, self.t, drones=drones)
         self.step_ms.append((time.perf_counter() - start) * 1000.0)
         planned = self.trajectory.sample(self.t).position
         self.errors.append(np.linalg.norm(state[:3] - planned))
@@ -173,6 +198,34 @@ class TrackMode(Mode[UAV, TrackParams]):
         """Keep a stop setpoint from this state ready for a trigger to send immediately."""
         if self.stop_planner is not None:
             self.stop_planner.step(state)
+
+    def other_drones(self) -> list[DronePrediction]:
+        """Other drones' predicted paths for the controller. Fires drone_loss if they can't be placed."""
+        c = self.params.controller
+        if not self.params.avoid or not isinstance(c, CBFMPCConfig):
+            return []
+        drones = self.share.predictions(c.dt, c.horizon, c.max_drones)
+        if drones is None:
+            self.trigger.fire("drone_loss", "no GPS origin, can't place other drones")
+            return []
+        lost = [
+            name
+            for name in self.share.lost(self.params.lost_min_height)
+            if name in self.params.avoid
+        ]
+        if lost:
+            self.trigger.fire("drone_loss", f"{', '.join(lost)} went silent while flying")
+            return []
+        return drones
+
+    def waiting_for_drones(self) -> bool:
+        """True while a drone in avoid has never been heard; fires drone_loss after avoid_wait s."""
+        unheard = self.share.unheard(self.params.avoid)
+        if not unheard:
+            return False
+        if time.perf_counter() - self.plan_start > self.params.avoid_wait:
+            self.trigger.fire("drone_loss", f"{', '.join(unheard)} never heard")
+        return True
 
     def log_plan(self) -> None:
         held = time.perf_counter() - self.plan_start
