@@ -7,7 +7,7 @@ modes:
   start:
     mode: uav.VerticalTakeoffMode
     params:
-      takeoff_height: 5.0
+      takeoff_height: 6.0
     transitions:
       complete: dive
       
@@ -22,13 +22,13 @@ modes:
         a_max: # max acceleration
           standard: 0.5
         keyframes: # points the curve must pass through, mode defines constraints for the preceeding leg to that point
-          - {x: 3, y: 0, z: -1.5, yaw: 0.0, mode: standard} # below the fake floor, above the ground
-          - {x: 6, y: 0, z: -5, yaw: 0.0, mode: standard}
+          - {x: 3, y: 0, z: -2, yaw: 0.0, mode: standard} # below the fake floor, above the ground
+          - {x: 6, y: 0, z: -6, yaw: 0.0, mode: standard}
       controller:
         type: cbf_mpc # MPC limits should be set higher than trajectory constraints to avoid saturating the controller
         max_speed: 1.0
         max_vertical_accel: 3.0
-        h_min: 3.0 # m, the fake floor
+        h_min: 4.0 # m, the fake floor
     transitions:
       complete: land
 
