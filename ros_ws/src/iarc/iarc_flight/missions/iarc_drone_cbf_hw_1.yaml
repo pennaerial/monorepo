@@ -1,0 +1,42 @@
+# HW crossing, air-06 as uav_1 taped 6 m due east of air-04 as uav_0 (hw_0), ~15x15 m clear. No stop_on: pilots take over (RC to Position) if not avoiding.
+# Power on at the marks, RTK fixed, wait ~2 min. laptop: pennair push penn@air-04.local --no-restart && pennair push penn@air-06.local --no-restart
+# air-06 t1: ros2 launch uav uav_hardware.launch.py mission:=iarc_drone_cbf_hw_1 mission_package:=iarc_flight ns_id:=1 check_dds:=true flight_bag:=true ulog:=true peers:=4
+# air-06 t2: ros2 bag record -s mcap -o ~/bags/hw_cross_1_$(date +%H%M%S) /uav_0/shared/state /uav_1/shared/state /rosout
+# air-06 t3: ros2 service call /uav_1/mode_manager/start_mission std_srvs/srv/Trigger  # both drones within a few seconds
+modes:
+  start:
+    mode: uav.VerticalTakeoffMode
+    params:
+      takeoff_height: 3.0
+    transitions:
+      complete: cross
+      
+  cross:
+    mode: iarc_flight.TrackMode
+    params:
+      trajectory:
+        type: min_snap
+        time_optimal: true # chooses leg durations to minimize total time within limits
+        v_max: # max speed for each leg in given mode
+          standard: 0.5
+        a_max: # max acceleration
+          standard: 0.5
+        keyframes: # points the curve must pass through, mode defines constraints for the preceeding leg to that point
+          - {x: 10, y: -6, z: -3, yaw: 0.0, mode: standard}
+      controller:
+        type: cbf_mpc # MPC limits should be set higher than trajectory constraints to avoid saturating the controller
+        max_speed: 1.0
+        max_vertical_accel: 3.0
+        h_min: 0.5
+        rotation_angle: 0.5 # rad, right-hand rule: drones pass on the same side
+        drone_alpha: 2.0 # 1/s, start slowing for other drones earlier and more gently
+        accel_weight: 2.0 # gentler accelerations, so passing drones don't sway
+        jerk_weight: 0.2 # cost of changing acceleration between steps, smooths swerves while passing
+        d_safe: 3.0 # m, large for the first real flights; step it down after reviewing each run
+        position_weights: [10, 10, 40] # x, y, z: height errors cost more, so drones pass beside each other, not over
+      avoid: [uav_0, uav_1] # each drone skips its own name
+    transitions:
+      complete: land
+
+  land:
+    mode: uav.LandingMode

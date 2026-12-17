@@ -1,0 +1,37 @@
+# HW fake floor, air-04 as uav_0: floor 3 m above takeoff, dive aims at 1.5 m. Pass: stays above ~2.7 m, else take over (RC to Position).
+# Power on at the takeoff spot, RTK fixed, wait ~2 min (again if check_dds reboots PX4). Bags: ~/.pennair/<date>/
+# laptop: pennair push penn@air-04.local --no-restart
+# air-04 t1: ros2 launch uav uav_hardware.launch.py mission:=iarc_fake_floor_cbf_hw mission_package:=iarc_flight ns_id:=0 check_dds:=true flight_bag:=true ulog:=true
+# air-04 t2: ros2 service call /uav_0/mode_manager/start_mission std_srvs/srv/Trigger
+modes:
+  start:
+    mode: uav.VerticalTakeoffMode
+    params:
+      takeoff_height: 5.0
+    transitions:
+      complete: dive
+      
+  dive:
+    mode: iarc_flight.TrackMode
+    params:
+      trajectory:
+        type: min_snap
+        time_optimal: true # chooses leg durations to minimize total time within limits
+        v_max: # max speed for each leg in given mode
+          standard: 0.5
+        a_max: # max acceleration
+          standard: 0.5
+        keyframes: # points the curve must pass through, mode defines constraints for the preceeding leg to that point
+          - {x: 0, y: 0, z: -5, yaw: 0.0, mode: standard}
+          - {x: 3, y: 0, z: -1.5, yaw: 0.0, mode: standard} # below the fake floor, above the ground
+          - {x: 6, y: 0, z: -5, yaw: 0.0, mode: standard}
+      controller:
+        type: cbf_mpc # MPC limits should be set higher than trajectory constraints to avoid saturating the controller
+        max_speed: 1.0
+        max_vertical_accel: 3.0
+        h_min: 3.0 # m, the fake floor
+    transitions:
+      complete: land
+
+  land:
+    mode: uav.LandingMode
