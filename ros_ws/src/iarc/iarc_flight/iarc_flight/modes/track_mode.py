@@ -205,8 +205,9 @@ class TrackMode(Mode[UAV, TrackParams]):
         stops = "drone_loss" in self.params.stop_on
         drones = self.share.predictions(c.dt, c.horizon, c.max_drones)
         if drones is None:
-            # Without drone_loss this flies on avoiding nobody (DroneShare warns). Hovering in
-            # place instead waits on whether PX4's GPS origin is ever lost in flight
+            # Only reachable in flight: waiting_for_drones holds at the start until there is an
+            # origin, and flight logs never showed PX4 losing it. Without drone_loss this flies on
+            # avoiding nobody (DroneShare warns)
             if stops:
                 self.trigger.fire("drone_loss", "no GPS origin, can't place other drones")
             return []
@@ -223,17 +224,22 @@ class TrackMode(Mode[UAV, TrackParams]):
         return drones
 
     def waiting_for_drones(self) -> bool:
-        """True while a drone in avoid has never been heard; fires drone_loss (or warns) after avoid_wait s."""
+        """True while other drones can't be avoided yet: no GPS origin to place them, or a drone in
+        avoid never heard. After avoid_wait s fires drone_loss, or without it keeps holding."""
+        if not self.params.avoid:
+            return False
         unheard = self.share.unheard(self.params.avoid)
-        if not unheard:
+        if not self.share.has_origin():
+            why = "no GPS origin, can't place other drones"
+        elif unheard:
+            why = f"{', '.join(unheard)} never heard"
+        else:
             return False
         if time.perf_counter() - self.plan_start > self.params.avoid_wait:
             if "drone_loss" in self.params.stop_on:
-                self.trigger.fire("drone_loss", f"{', '.join(unheard)} never heard")
+                self.trigger.fire("drone_loss", why)
             else:
-                self.node.get_logger().warning(
-                    f"Holding: {', '.join(unheard)} never heard", throttle_duration_sec=1.0
-                )
+                self.node.get_logger().warning(f"Holding: {why}", throttle_duration_sec=1.0)
         return True
 
     def log_plan(self) -> None:

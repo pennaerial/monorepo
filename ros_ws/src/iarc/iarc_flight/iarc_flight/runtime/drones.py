@@ -130,6 +130,10 @@ class DroneShare:
         own_error = (lpos.eph, lpos.epv)
         return self.tracker.predictions(now, origin, p_now, dt, horizon, max_drones, own_error)
 
+    def has_origin(self) -> bool:
+        """True once PX4 has a valid GPS origin to place other drones with (warns while it hasn't)."""
+        return self._frame() is not None
+
     def lost(self, min_height: float) -> list[str]:
         """Drones that went silent while last seen above min_height; empty without a GPS origin."""
         frame = self._frame()

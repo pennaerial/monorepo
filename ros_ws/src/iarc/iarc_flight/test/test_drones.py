@@ -336,8 +336,12 @@ class TestWithoutDroneLoss:
         mode.plan_start -= 61.0
         assert mode.waiting_for_drones()
 
-    # No GPS origin means nobody can be placed: avoid nobody rather than stop
-    def test_no_gps_origin_does_not_stop(self):
-        mode = track_mode_no_stop()
+    # No GPS origin means nobody can be placed: hold at the start, and in flight avoid nobody
+    # rather than stop
+    def test_no_gps_origin_holds_without_stopping(self):
+        mode = track_mode_no_stop(wait=60.0)
+        mode.share.on_state(message())
         mode.vehicle.local_position = local_position(valid=False)
+        mode.plan_start -= 61.0
+        assert mode.waiting_for_drones()
         assert mode.other_drones() == []
