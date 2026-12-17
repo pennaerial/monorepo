@@ -1,34 +1,33 @@
-"""Tests for tools/ghost_drone.py's Mirror, where the ghost is for a given drone it mirrors."""
+"""Tests for tools/ghost_drone.py: when the ghost starts and the path it flies."""
+
+from pathlib import Path
 
 import numpy as np
-from iarc_flight.tools.ghost_drone import Mirror
+import yaml
+from iarc_flight.tools.ghost_drone import ghost_trajectory, progress, time_at
+
+MISSIONS = Path(__file__).resolve().parents[1] / "missions"
+UAV_0 = (np.array([0.0, 0.0, -3.0]), np.array([10.0, 6.0, -3.0]))  # uav_0's crossing path
+GHOST = (np.array([0.0, 6.0, -3.0]), np.array([10.0, 0.0, -3.0]))  # uav_1's, in uav_0's frame
 
 
-# uav_0's path (0, 0) to (10, 6) and the ghost's (0, 6) to (10, 0), as in the crossing missions
-def crossing() -> Mirror:
-    return Mirror(
-        *(np.array(v, dtype=float) for v in ([0, 0, -3], [10, 6, -3], [0, 6, -3], [10, 0, -3]))
-    )
+# Progress is the fraction along the line: a sideways dodge doesn't change it, and it is clamped
+# to 0 before the start and 1 past the end
+def test_progress_ignores_dodges_and_clamps():
+    across = np.array([-6.0, 10.0, 0.0]) / np.hypot(6, 10)  # 1 m across uav_0's path
+    assert progress(np.array([5.0, 3.0, -3.0]) + across, *UAV_0) == 0.5
+    assert progress(np.array([-1.0, 0.0, -2.4]), *UAV_0) == 0.0
+    assert progress(np.array([11.0, 7.0, -3.0]), *UAV_0) == 1.0
 
 
-# The ghost is as far along its path as the drone is along its own; a sideways dodge doesn't move
-# it, and before the start or past the end it parks there, still
-def test_progress_matches_and_clamps():
-    m, still = crossing(), np.zeros(3)
-    dodge = np.array([-3.0, 5.0, 0.0]) / np.hypot(3, 5)  # 1 m across uav_0's path
-    position, _, f = m.at(np.array([5.0, 3.0, -3.0]) + dodge, still)
-    np.testing.assert_allclose(position, [5.0, 3.0, -3.0], atol=1e-9)
-    assert f == 0.5
-    for p, parked in (
-        ([-1.0, 0.0, -2.4], [0.0, 6.0, -3.0]),
-        ([11.0, 7.0, -3.0], [10.0, 0.0, -3.0]),
-    ):
-        position, velocity, _ = m.at(np.array(p), np.array([0.5, 0.3, 0.0]))
-        np.testing.assert_allclose(position, parked)
-        np.testing.assert_allclose(velocity, 0.0)
-
-
-# Mid-path, the ghost moves along its own path as fast as the drone progresses along its own
-def test_velocity_follows_progress():
-    _, velocity, _ = crossing().at(np.array([5.0, 3.0, -3.0]), np.array([0.5, 0.3, 0.0]))
-    np.testing.assert_allclose(velocity, [0.5, -0.3, 0.0], atol=1e-9)
+# The ghost plans uav_1's crossing like TrackMode would: from start to end, as long as uav_0's
+# mirror-image path, and starting level with uav_0 lands it at the matching fraction
+def test_ghost_flies_the_missions_path():
+    mission = yaml.safe_load((MISSIONS / "iarc_drone_cbf_hw_1.yaml").read_text())
+    ghost = ghost_trajectory(mission, *GHOST)
+    theirs = ghost_trajectory(mission, *UAV_0)
+    np.testing.assert_allclose(ghost.sample(0.0).position, GHOST[0], atol=1e-9)
+    np.testing.assert_allclose(ghost.sample(ghost.total_time).position, GHOST[1], atol=1e-6)
+    assert abs(ghost.total_time - theirs.total_time) < 0.1
+    t = time_at(ghost, *GHOST, 0.5)
+    assert abs(progress(ghost.sample(t).position, *GHOST) - 0.5) < 0.02

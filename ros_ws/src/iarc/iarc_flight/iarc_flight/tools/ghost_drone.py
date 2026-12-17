@@ -4,50 +4,59 @@ once when that origin is first valid, then stays fixed in the world like a real 
 
 Parked on uav_0's path, run on uav_0's Pi:
     ros2 run iarc_flight ghost_drone --ros-args -p vehicle:=uav_0 -p start:="[5.0, 3.0, -3.0]"
-Mirroring uav_0: as far along start -> end as uav_0 is along its own path, so the two meet in the
-middle like two drones flying matching paths:
-    ros2 run iarc_flight ghost_drone --ros-args -p vehicle:=uav_0 -p mirror:=uav_0 \
-        -p mirror_start:="[0.0, 0.0, -3.0]" -p mirror_end:="[10.0, 6.0, -3.0]" \
+Flying start -> end the way a mission's TrackMode would plan it, starting when uav_0 starts along
+its own path (mirror_start -> mirror_end), so the two meet mid-path like two real drones:
+    ros2 run iarc_flight ghost_drone --ros-args -p vehicle:=uav_0 -p mission:=iarc_drone_cbf_hw_1 \
+        -p mirror:=uav_0 -p mirror_start:="[0.0, 0.0, -3.0]" -p mirror_end:="[10.0, 6.0, -3.0]" \
         -p start:="[0.0, 6.0, -3.0]" -p end:="[10.0, 0.0, -3.0]"
+Once moving it ignores uav_0 and never dodges, so uav_0 does all the avoiding.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import numpy as np
 import rclpy
+import yaml
 from iarc_interfaces.msg import DroneState
 from px4_msgs.msg import VehicleLocalPosition
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from vehicle_common.mission_loader import get_mission_path
 
 from iarc_flight.runtime.drone_tracker import from_local, to_local
 from iarc_flight.runtime.drones import SEND_PERIOD, SHARED_QOS
 from iarc_flight.runtime.gps import PX4_QOS
+from iarc_flight.trajectories.base import Trajectory
+from iarc_flight.trajectories.min_snap import MinSnapConfig
+
+STARTED = 0.02  # fraction along its path past which the mirrored drone has started (not drift)
 
 
-@dataclass
-class Mirror:
-    """Puts the ghost as far along its line (start -> end) as another drone is along its own line
-    (their_start -> their_end), all NED metres. Sideways dodges barely move the ghost: only
-    progress along the line counts."""
+def progress(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
+    """How far along the line a -> b the point p is: 0 at a, 1 at b, clamped. Moving across the
+    line (a dodge) doesn't change it."""
+    leg = b - a
+    return float(np.clip((p - a) @ leg / (leg @ leg), 0.0, 1.0))
 
-    their_start: np.ndarray
-    their_end: np.ndarray
-    start: np.ndarray
-    end: np.ndarray
 
-    def at(self, p: np.ndarray, w: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
-        """(ghost position, ghost velocity, fraction along) for the other drone at p moving at w."""
-        theirs = self.their_end - self.their_start
-        length_sq = float(theirs @ theirs)
-        f = float((p - self.their_start) @ theirs) / length_sq
-        if f <= 0.0 or f >= 1.0:  # Not started or finished: park at that end
-            f = min(max(f, 0.0), 1.0)
-            return self.start + f * (self.end - self.start), np.zeros(3), f
-        f_dot = float(w @ theirs) / length_sq  # 1/s, how fast the fraction grows
-        return self.start + f * (self.end - self.start), f_dot * (self.end - self.start), f
+def ghost_trajectory(mission: dict, start: np.ndarray, end: np.ndarray) -> Trajectory:
+    """The path the mission's TrackMode would plan from start, with its keyframes replaced by end:
+    same speed and acceleration limits, so the same timing as a real drone flying it."""
+    modes = mission["modes"].values()
+    params = next(m["params"] for m in modes if m["mode"] == "iarc_flight.TrackMode")
+    config = dict(params["trajectory"])
+    last = config["keyframes"][-1]
+    config["keyframes"] = [{**last, "x": end[0], "y": end[1], "z": end[2]}]
+    return MinSnapConfig.model_validate(config).build(np.asarray(start, dtype=float), last["yaw"])
+
+
+def time_at(trajectory: Trajectory, start: np.ndarray, end: np.ndarray, f: float) -> float:
+    """First time the trajectory is a fraction f along start -> end, to start the ghost level with
+    the drone it mirrors."""
+    for t in np.arange(0.0, trajectory.total_time, 0.05):
+        if progress(trajectory.sample(t).position, start, end) >= f:
+            return float(t)
+    return trajectory.total_time
 
 
 class GhostDrone(Node):
@@ -56,22 +65,36 @@ class GhostDrone(Node):
         self.name = self.declare_parameter("name", "uav_9").value
         # Real drone whose PX4 GPS origin the metres are measured from
         self.vehicle = self.declare_parameter("vehicle", "uav_0").value
-        start = self.declare_parameter("start", [0.0, 0.0, -3.0]).value  # m, NED from the origin
-        end = self.declare_parameter("end", list(start)).value  # m, NED
-        # Drone to mirror; empty parks the ghost at start. Its path is in the same frame
-        self.mirror_name = self.declare_parameter("mirror", "").value
-        their_start = self.declare_parameter("mirror_start", [0.0, 0.0, -3.0]).value  # m, NED
-        their_end = self.declare_parameter("mirror_end", [10.0, 0.0, -3.0]).value  # m, NED
-        self.mirror = Mirror(
-            *(np.array(v, dtype=float) for v in (their_start, their_end, start, end))
+        self.start = np.array(self.declare_parameter("start", [0.0, 0.0, -3.0]).value, dtype=float)
+        self.end = np.array(self.declare_parameter("end", self.start.tolist()).value, dtype=float)
+        # Drone whose start along mirror_start -> mirror_end starts the ghost; empty parks it
+        self.mirror = self.declare_parameter("mirror", "").value
+        self.mirror_start, self.mirror_end = (
+            np.array(self.declare_parameter(name, default).value, dtype=float)
+            for name, default in (
+                ("mirror_start", [0.0, 0.0, -3.0]),
+                ("mirror_end", [10.0, 0.0, -3.0]),
+            )
         )
+        # Mission whose TrackMode trajectory settings (limits, timing) the ghost flies with
+        mission = self.declare_parameter("mission", "").value
         # GPS errors to report, RTK fixed by default; the avoiding drone's margin grows with them
         self.eph = self.declare_parameter("eph", 0.02).value  # m
         self.epv = self.declare_parameter("epv", 0.03).value  # m
 
+        self.trajectory: Trajectory | None = None
+        if self.mirror:
+            if not mission:
+                raise ValueError("mirror needs mission, to plan the ghost's path like a real drone")
+            with open(get_mission_path(mission, "iarc_flight")) as f:
+                self.trajectory = ghost_trajectory(yaml.safe_load(f), self.start, self.end)
+            self.get_logger().info(
+                f"Ghost {self.name}: {mission}'s path planned, {self.trajectory.total_time:.1f} s"
+            )
+
         self.origin: tuple[float, float, float] | None = None  # latched once, see module docstring
-        self.theirs: DroneState | None = None  # latest state of the drone we mirror
-        self.moving = self.arrived = False
+        self.t_start: float | None = None  # s, our clock's time at the ghost's path start
+        self.arrived = False
         self.seq = 0
 
         self.pub = self.create_publisher(DroneState, f"/{self.name}/shared/state", SHARED_QOS)
@@ -81,11 +104,14 @@ class GhostDrone(Node):
             self.on_local_position,
             PX4_QOS,
         )
-        if self.mirror_name:
+        if self.mirror:
             self.create_subscription(
-                DroneState, f"/{self.mirror_name}/shared/state", self.on_mirror_state, SHARED_QOS
+                DroneState, f"/{self.mirror}/shared/state", self.on_mirror_state, SHARED_QOS
             )
         self.timer = self.create_timer(SEND_PERIOD, self.publish)
+
+    def now(self) -> float:
+        return self.get_clock().now().nanoseconds * 1e-9
 
     def on_local_position(self, msg: VehicleLocalPosition) -> None:
         if self.origin is not None or not (msg.xy_global and msg.z_global):
@@ -94,28 +120,29 @@ class GhostDrone(Node):
         self.destroy_subscription(self.lpos_sub)
         self.get_logger().info(
             f"Ghost {self.name}: anchored to {self.vehicle}'s origin {self.origin}, "
-            f"start {self.mirror.start.tolist()}, end {self.mirror.end.tolist()} m NED"
+            f"start {self.start.tolist()}, end {self.end.tolist()} m NED"
         )
 
     def on_mirror_state(self, msg: DroneState) -> None:
-        self.theirs = msg
+        """Starts the ghost's clock once the mirrored drone is under way, level with it."""
+        if self.t_start is not None or self.origin is None:
+            return
+        p = to_local(msg.lat, msg.lon, msg.alt, self.origin)
+        f = progress(p, self.mirror_start, self.mirror_end)
+        if f > STARTED:
+            self.t_start = self.now() - time_at(self.trajectory, self.start, self.end, f)
+            self.get_logger().info(f"Ghost {self.name}: {self.mirror} started its path, flying")
 
     def place(self) -> tuple[np.ndarray, np.ndarray]:
         """Where the ghost is now and how fast it moves, in NED from the origin."""
-        if self.theirs is None:  # Parked, or not heard the drone we mirror yet
-            return self.mirror.start.copy(), np.zeros(3)
-        m = self.theirs
-        p = to_local(m.lat, m.lon, m.alt, self.origin)
-        position, velocity, f = self.mirror.at(p, np.asarray(m.velocity_ned, dtype=float))
-        if not self.moving and f > 0.02:  # past hover drift at its start
-            self.moving = True
-            self.get_logger().info(
-                f"Ghost {self.name}: {self.mirror_name} started its path, mirroring"
-            )
-        if not self.arrived and f >= 1.0:
+        if self.t_start is None:  # Parked, or the mirrored drone hasn't started yet
+            return self.start.copy(), np.zeros(3)
+        t = self.now() - self.t_start
+        if not self.arrived and self.trajectory.done(t):
             self.arrived = True
             self.get_logger().info(f"Ghost {self.name}: at its end, hovering")
-        return position, velocity
+        point = self.trajectory.sample(t)
+        return np.asarray(point.position, dtype=float), np.asarray(point.velocity, dtype=float)
 
     def publish(self) -> None:
         if self.origin is None:
