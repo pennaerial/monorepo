@@ -39,6 +39,7 @@ packages = [
 python_packages = [
     "pydantic>=2,<3",
     "cvxpy>=1.6,<1.7",  # MPC controller; compatible with Ubuntu 24.04's NumPy 1.26
+    "daqp>=0.12,<0.13",  # quick_mpc QP solver (needs Model.update)
 ]
 
 [groups.dev]

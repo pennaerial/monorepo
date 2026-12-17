@@ -17,6 +17,7 @@ from iarc_flight.controllers.base import DronePrediction
 from iarc_flight.controllers.cbf_mpc import CBFMPCConfig
 from iarc_flight.controllers.feedforward import FeedforwardConfig
 from iarc_flight.controllers.mpc import MPCConfig
+from iarc_flight.controllers.quick_mpc import QuickMPCConfig
 from iarc_flight.runtime.drones import DroneShare
 from iarc_flight.runtime.gps import RtkMonitor
 from iarc_flight.runtime.stop import StopPlanner, StopTrigger
@@ -25,7 +26,7 @@ from iarc_flight.trajectories.circle import CircleConfig
 from iarc_flight.trajectories.min_snap import MinSnapConfig
 
 ControllerConfig = Annotated[
-    FeedforwardConfig | MPCConfig | CBFMPCConfig, Field(discriminator="type")
+    FeedforwardConfig | MPCConfig | CBFMPCConfig | QuickMPCConfig, Field(discriminator="type")
 ]
 TrajectoryConfig = Annotated[CircleConfig | MinSnapConfig, Field(discriminator="type")]
 
