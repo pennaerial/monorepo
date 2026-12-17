@@ -1,5 +1,5 @@
 # HW ghost, air-04 as uav_0 avoids uav_9 (only DroneState messages) on the hw_0 path; start the ghost first. Pass: stays d_safe from it, else RC to Position.
-# Power on at the mark, RTK fixed, wait ~2 min (the ghost anchors to that origin). laptop: pennair push penn@air-04.local --no-restart (C: also air-06)
+# Power on uav_0 on the crossing's west mark (10 m true north, 3 m west to 9 m east clear), RTK fixed, wait ~2 min (the ghost anchors to that origin). laptop: pennair push penn@air-04.local --no-restart (C: also air-06)
 # air-04 t1: ros2 launch uav uav_hardware.launch.py mission:=iarc_ghost_cbf_hw mission_package:=iarc_flight ns_id:=0 check_dds:=true flight_bag:=true ulog:=true peers:=6
 # air-04 t2: ros2 bag record -s mcap -o ~/bags/hw_ghost_$(date +%H%M%S) /uav_0/shared/state /uav_9/shared/state /rosout
 # A, parked mid-path, air-04 t3: ros2 run iarc_flight ghost_drone --ros-args -p vehicle:=uav_0 -p start:="[5.0, 3.0, -3.0]"
