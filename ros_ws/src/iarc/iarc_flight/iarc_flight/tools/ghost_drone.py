@@ -62,7 +62,7 @@ def time_at(trajectory: Trajectory, start: np.ndarray, end: np.ndarray, f: float
 class GhostDrone(Node):
     def __init__(self) -> None:
         super().__init__("ghost_drone")
-        self.name = self.declare_parameter("name", "uav_9").value
+        self.name = self.declare_parameter("name", "uav_99").value
         # Real drone whose PX4 GPS origin the metres are measured from
         self.vehicle = self.declare_parameter("vehicle", "uav_0").value
         self.start = np.array(self.declare_parameter("start", [0.0, 0.0, -3.0]).value, dtype=float)
