@@ -6,14 +6,14 @@ from typing import Any
 import numpy as np
 from std_srvs.srv import Trigger
 
-from iarc_flight.controllers.mpc import MPCConfig
+from iarc_flight.controllers.quick_mpc import QuickMPCConfig
 from iarc_flight.runtime import per_node
 from iarc_flight.trajectories.base import TrajectoryPoint
 from iarc_flight.trajectories.hold import Hold
 
 
-class StopMPCConfig(MPCConfig):
-    """MPCConfig with defaults for stopping: track zero velocity and hold the altitude, so each
+class StopMPCConfig(QuickMPCConfig):
+    """quick_mpc with defaults for stopping: track zero velocity and hold the altitude, so each
     0.5 s plan brakes as hard as the limits allow. Once braked, it also holds x, y at the point
     where it slowed down, so a constant push (wind, drag) can't keep it drifting."""
 
@@ -46,7 +46,7 @@ class StopPlanner:
     def __init__(self, vehicle: Any, config: StopMPCConfig) -> None:
         self.vehicle = vehicle
         self.config = config
-        self.controller = config.build()  # at mission load, so the slow first solve isn't in flight
+        self.controller = config.build()  # at mission load, so the QP setup isn't in flight
         self.latest: TrajectoryPoint | None = None
         self.hold: tuple[float, float] | None = None  # (z, yaw) once engaged
         self.hold_xy: np.ndarray | None = None  # x, y hold point, set once braked
