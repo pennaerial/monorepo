@@ -5,9 +5,7 @@ from pathlib import Path
 
 from uav.vehicles.AirframeClass import AirframeClass
 
-R_earth = (
-    6371000.0  # Earth's radius in m, matching PX4's local frame (geo.h CONSTANTS_RADIUS_OF_EARTH)
-)
+R_earth = 6371000.0  # m, matching PX4's local frame (geo.h CONSTANTS_RADIUS_OF_EARTH)
 
 pink = ((140, 120, 120), (175, 255, 255))
 green = ((30, 110, 20), (40, 255, 255))
