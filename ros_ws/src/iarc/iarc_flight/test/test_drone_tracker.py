@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from iarc_flight.runtime.drone_tracker import R_EARTH, DroneTracker, to_local
+from iarc_flight.runtime.drone_tracker import R_EARTH, DroneTracker, from_local, to_local
 
 ORIGIN = (39.9522, -75.1932, 10.0)  # our EKF origin: lat, lon (deg), alt AMSL (m)
 
@@ -73,6 +73,12 @@ class TestToLocal:
         target = at(30.0, -20.0, 3.0)
         theirs = uav.UAV.gps_to_local(SimpleNamespace(gps_origin=ORIGIN, node=None), target)
         np.testing.assert_allclose(to_local(*target, ORIGIN), theirs, atol=1e-9)
+
+
+# from_local undoes to_local, so a ghost placed in metres lands where the avoiding drone expects
+def test_from_local_inverts_to_local():
+    ned = np.array([5.0, -3.0, -2.5])
+    np.testing.assert_allclose(to_local(*from_local(ned, ORIGIN), ORIGIN), ned, atol=1e-6)
 
 
 class TestTracker:

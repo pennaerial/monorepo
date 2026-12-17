@@ -24,6 +24,15 @@ def to_local(lat: float, lon: float, alt: float, origin: tuple[float, float, flo
     return np.array([north, east, down])
 
 
+def from_local(ned: np.ndarray, origin: tuple[float, float, float]) -> tuple[float, float, float]:
+    """NED metres relative to origin back to lat/lon/alt, the inverse of to_local."""
+    ref_lat, ref_lon, ref_alt = origin
+    north, east, down = ned
+    lat = ref_lat + math.degrees(north / R_EARTH)
+    lon = ref_lon + math.degrees(east / (R_EARTH * math.cos(math.radians(ref_lat))))
+    return lat, lon, ref_alt - down
+
+
 @dataclass
 class Link:
     """Message timing from one drone, for logging how well we hear it."""
