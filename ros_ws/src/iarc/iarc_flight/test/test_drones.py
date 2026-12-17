@@ -212,11 +212,9 @@ class TestTrackParams:
         p = TrackParams.model_validate({"trajectory": {"type": "circle"}})
         assert p.avoid == [] and p.stop_on == []
 
-    # avoid without drone_loss in stop_on fails at load. Otherwise losing a drone would turn its
-    # barrier off without stopping
-    def test_avoid_needs_drone_loss(self):
-        with pytest.raises(ValidationError):
-            params(stop_on=[])
+    # avoid works without drone_loss in stop_on: losing a drone then only drops it, no stop
+    def test_avoid_without_drone_loss_loads(self):
+        assert params(stop_on=[]).avoid == ["uav_1"]
 
     # avoid with a controller that ignores drones fails at load instead of silently not avoiding
     @pytest.mark.parametrize("controller", ["mpc", "feedforward"])
@@ -294,3 +292,33 @@ class TestDroneLoss:
         mode.plan_start -= 61.0
         assert mode.waiting_for_drones()
         assert mode.reasons == ["uav_1 never heard"]
+
+
+# TrackMode avoiding uav_1 without drone_loss: no stop trigger, so firing one would raise
+def track_mode_no_stop(**extra):
+    mode = track_mode(stop_on=[], **extra)
+    mode.trigger = None
+    return mode
+
+
+class TestWithoutDroneLoss:
+    # A drone going silent while flying is left out, then avoided again once it is heard
+    def test_silent_drone_is_dropped_then_rejoins(self):
+        mode = track_mode_no_stop()
+        mode.share.on_state(message(up=2.0))
+        mode.node.t += 1.0
+        assert mode.other_drones() == []
+        mode.share.on_state(message(up=2.0))
+        assert len(mode.other_drones()) == 1
+
+    # A drone never heard keeps us holding at the start past avoid_wait, without stopping
+    def test_never_heard_keeps_holding(self):
+        mode = track_mode_no_stop(wait=60.0)
+        mode.plan_start -= 61.0
+        assert mode.waiting_for_drones()
+
+    # No GPS origin means nobody can be placed: avoid nobody rather than stop
+    def test_no_gps_origin_does_not_stop(self):
+        mode = track_mode_no_stop()
+        mode.vehicle.local_position = local_position(valid=False)
+        assert mode.other_drones() == []
