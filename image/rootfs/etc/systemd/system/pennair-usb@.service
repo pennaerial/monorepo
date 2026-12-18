@@ -1,0 +1,9 @@
+[Unit]
+Description=USB-C Ethernet gadget address on %i
+BindsTo=sys-subsystem-net-devices-%i.device
+After=sys-subsystem-net-devices-%i.device
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pennair-usb %i
+RemainAfterExit=yes

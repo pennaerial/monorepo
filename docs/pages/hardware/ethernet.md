@@ -1,7 +1,8 @@
 # Ethernet, Wi-Fi, and SSH
 
 Run these commands on your laptop. Each Pi's IP addresses end in its number.
-For example, `air-09` uses `192.168.50.9` on Ethernet and `10.10.0.9` on the mesh.
+For example, `air-09` uses `192.168.50.9` on Ethernet, `192.168.51.9` on USB-C,
+and `10.10.0.9` on the mesh.
 
 ## SSH setup
 
@@ -27,6 +28,22 @@ ssh penn@air-09.local  # or ssh penn@192.168.50.9
 
 If the hostname doesn't resolve, try the IP address. If your laptop didn't get
 an address, set its Ethernet interface to `192.168.50.254/24`.
+
+## USB-C
+
+The Pi's USB-C port also works as a USB Ethernet adapter, so the cable that
+powers it from your laptop can carry SSH too. Tested on a CM5 in a
+CM5-NANO-A carrier board; Pi 4 and Pi 5 are untested. CM4 can't, because its
+carrier board puts the port in host mode. The Pi assigns your laptop
+`192.168.51.254`.
+
+```bash
+ssh penn@192.168.51.9
+```
+
+Your laptop shows a new wired interface named `enx0270656e6efe`. If it didn't get
+an address, set that interface to `192.168.51.254/24`. Plug in one Pi at a time:
+every Pi gives the laptop the same address.
 
 ## Mesh
 
@@ -54,6 +71,6 @@ After exiting SSH, run `pennair mesh down` to return the adapter to NetworkManag
 ## Share internet from the Linux laptop
 
 If the Pi has no internet over Wi-Fi, run `pennair gateway on` on the laptop
-at `.254`. The Pi prefers Ethernet and falls back to the mesh.
+at `.254`. The Pi prefers Ethernet, then USB-C, then the mesh.
 
 Run `pennair gateway off` when you're done sharing.
