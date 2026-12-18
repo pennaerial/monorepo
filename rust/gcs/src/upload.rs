@@ -10,6 +10,7 @@ use std::{ops::Range, time::Duration};
 ///
 /// * `node` - NodeHandle reference for sending chunk upload service call
 /// * `size_bytes` - total size of file being uploaded
+/// * `upload_token` - valid upload token assigned by the agent server
 /// * `max_chunk_bytes` - Max bytes the Agent receives per chunk upload
 /// * `completion_timeout` - Max time to wait for final chunk's acknowledgement
 /// * `read_chunk` - callback that retrieves bytes from a given byte source, and begin/end ranges
@@ -18,6 +19,7 @@ use std::{ops::Range, time::Duration};
 pub async fn upload_chunks(
     node: &NodeHandle,
     size_bytes: u64,
+    upload_token: [u8; 32],
     max_chunk_bytes: u32,
     completion_timeout: Duration,
     mut read_chunk: impl AsyncFnMut(Range<u64>) -> Result<Bytes, String>,
@@ -46,6 +48,7 @@ pub async fn upload_chunks(
 
         // construct service request
         let request = UploadChunk_Request {
+            upload_token,
             chunk_offset,
             chunk_bytes: chunk_bytes.into(),
         };

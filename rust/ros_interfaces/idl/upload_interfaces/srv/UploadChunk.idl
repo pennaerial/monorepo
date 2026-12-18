@@ -5,7 +5,7 @@ module upload_interfaces {
     };
     struct UploadChunk_Request {
       // Token returned by the agent when the upload was accepted.
-      uint8 upload_token[16];
+      uint8 upload_token[32];
       // Byte position of this chunk in the complete file.
       uint64 chunk_offset;
       sequence<uint8, 2097152> chunk_bytes;
