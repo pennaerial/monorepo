@@ -109,6 +109,7 @@ pub mod deployment_interfaces {
 
         #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
         pub struct BeginArchiveUpload_Response {
+            pub upload_token: [u8; 16],
             pub max_chunk_bytes: u32,
         }
 
@@ -392,6 +393,7 @@ pub mod upload_interfaces {
 
         #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
         pub struct UploadChunk_Request {
+            pub upload_token: [u8; 16],
             pub chunk_offset: u64,
             pub chunk_bytes: Vec<u8>,
         }

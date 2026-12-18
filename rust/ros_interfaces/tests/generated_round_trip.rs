@@ -87,7 +87,7 @@ round_trip!(
     test_0003_deployment_interfaces_srv_beginarchiveupload_response,
     ros_interfaces::deployment_interfaces::srv::BeginArchiveUpload_Response,
     "deployment_interfaces/srv/BeginArchiveUpload_Response",
-    [max_chunk_bytes]
+    [upload_token, max_chunk_bytes]
 );
 round_trip!(
     test_0004_example_interfaces_srv_addtwoints_request,
@@ -159,7 +159,7 @@ round_trip!(
     test_0015_upload_interfaces_srv_uploadchunk_request,
     ros_interfaces::upload_interfaces::srv::UploadChunk_Request,
     "upload_interfaces/srv/UploadChunk_Request",
-    [chunk_offset, chunk_bytes]
+    [upload_token, chunk_offset, chunk_bytes]
 );
 round_trip!(
     test_0016_upload_interfaces_srv_uploadchunk_response,
