@@ -63,7 +63,9 @@ pub fn flash(id: u8, device: &str, image: Option<&Path>) -> Result<(), Box<dyn E
         ),
     )?;
 
-    println!("{device} is ready as {name} (mesh 10.10.0.{id}, ethernet 192.168.50.{id})");
+    println!(
+        "{device} is ready as {name} (mesh 10.10.0.{id}, ethernet 192.168.50.{id}, usb-c 192.168.51.{id})"
+    );
     Ok(())
 }
 

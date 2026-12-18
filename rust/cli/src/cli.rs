@@ -54,7 +54,7 @@ pub enum Commands {
         #[arg(long)]
         image: Option<PathBuf>,
     },
-    /// Share this laptop's internet with Pis over Ethernet and the mesh (Linux only)
+    /// Share this laptop's internet with Pis over Ethernet, USB-C and the mesh (Linux only)
     Gateway { state: State },
     /// Join or leave the Pi mesh on this laptop (Linux only)
     #[command(subcommand)]

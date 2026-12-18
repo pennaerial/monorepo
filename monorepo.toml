@@ -121,7 +121,7 @@ packages = [
     # networking
     "network-manager",
     "avahi-daemon",  # air-NN.local names
-    "dnsmasq",  # DHCP for a laptop on eth0
+    "dnsmasq",  # DHCP for a laptop on eth0 or USB-C
     "iw",  # mesh
     "batctl",  # mesh
 ]
