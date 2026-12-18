@@ -1,11 +1,11 @@
-//! Shares this laptop's internet with Pis over Ethernet and the mesh. Linux only.
+//! Shares this laptop's internet with Pis over Ethernet, USB-C and the mesh. Linux only.
 
 use crate::sh;
 use clap::ValueEnum;
 use std::error::Error;
 
-/// The Ethernet and mesh networks. Pis send internet traffic to .254 on each.
-const NETWORKS: [&str; 2] = ["192.168.50.0/24", "10.10.0.0/24"];
+/// The Ethernet, USB-C and mesh networks. Pis send internet traffic to .254 on each.
+const NETWORKS: [&str; 3] = ["192.168.50.0/24", "192.168.51.0/24", "10.10.0.0/24"];
 
 #[derive(Clone, Debug, ValueEnum)]
 pub enum State {
