@@ -35,6 +35,6 @@ impl AgentTransport for ZenohAgentTransport {
         service: &str,
         callback: impl ServiceCallback<T>,
     ) -> transport::Result<Self::Service<T>> {
-        Ok(zenoh_transport::create_queryable::<T>(&self.session, service, callback).await?)
+        Ok(zenoh_transport::create_queryable_async::<T>(&self.session, service, callback).await?)
     }
 }

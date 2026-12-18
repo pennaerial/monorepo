@@ -1,5 +1,5 @@
 mod traits;
-pub use traits::{Client, Publisher, Service, Subscriber};
+pub use traits::{Client, Publisher, Service, ServiceCallback, Subscriber};
 
 mod error;
 pub use error::{Error, Result};

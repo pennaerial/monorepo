@@ -1,3 +1,4 @@
+use crate::ServiceCallback;
 use ros_interfaces::{RosMessage, RosService};
 use std::marker::PhantomData;
 use std::time::Duration;
@@ -6,7 +7,7 @@ use zenoh::{
     Session,
     handlers::FifoChannelHandler,
     pubsub::{Publisher, Subscriber},
-    query::{Querier, Query, Queryable},
+    query::Querier,
     sample::Sample,
 };
 
@@ -54,14 +55,40 @@ pub async fn create_querier<S: RosService>(
     Ok(ZenohQuerier::new(querier))
 }
 
-pub async fn create_queryable<S: RosService>(
+pub async fn create_queryable_async<S: RosService>(
     session: &Session,
     service: &str,
-    callback: impl Fn(S::Request) -> S::Response + Send + Sync + 'static,
+    callback: impl ServiceCallback<S>,
 ) -> zenoh::Result<ZenohQueryable<S>> {
     require_concrete_key(service)?;
     let queryable = session.declare_queryable(service.to_owned()).await?;
-    Ok(ZenohQueryable::new(queryable, Box::new(callback)))
+
+    let task = tokio::spawn(async move {
+        loop {
+            let query = queryable.recv_async().await?;
+
+            let Some(payload) = query.payload() else {
+                continue;
+            };
+
+            let Ok(request) = S::Request::deserialize(&payload.to_bytes()) else {
+                continue;
+            };
+
+            let response = callback(request).await;
+
+            let Ok(bytes) = response.serialize() else {
+                continue;
+            };
+
+            query.reply(queryable.key_expr(), bytes).await?;
+        }
+    });
+
+    Ok(ZenohQueryable {
+        task,
+        _marker: PhantomData,
+    })
 }
 
 /// Struct that adapts zenoh publishers to generated ros interfaces
@@ -145,44 +172,6 @@ impl<T: RosService> crate::Client<T> for ZenohQuerier<T> {
 pub struct ZenohQueryable<T: RosService> {
     task: JoinHandle<crate::Result<()>>,
     _marker: PhantomData<fn() -> T>,
-}
-
-impl<T: RosService> ZenohQueryable<T> {
-    fn new(
-        queryable: Queryable<FifoChannelHandler<Query>>,
-        callback: Box<dyn Fn(T::Request) -> T::Response + Send + Sync>,
-    ) -> Self {
-        let task = tokio::spawn(async move {
-            loop {
-                match Self::handle_next(&queryable, callback.as_ref()).await {
-                    Ok(()) => {}
-                    Err(crate::Error::Codec(_) | crate::Error::InvalidRequest(_)) => continue,
-                    Err(e) => return Err(e),
-                }
-            }
-        });
-
-        Self {
-            task,
-            _marker: PhantomData,
-        }
-    }
-
-    async fn handle_next(
-        queryable: &Queryable<FifoChannelHandler<Query>>,
-        callback: &(dyn Fn(T::Request) -> T::Response + Send + Sync),
-    ) -> crate::Result<()> {
-        let query = queryable.recv_async().await?;
-        let payload = query
-            .payload()
-            .ok_or_else(|| crate::Error::invalid_request("Missing request payload"))?;
-        let request = T::Request::deserialize(&payload.to_bytes())?;
-        let response = (callback)(request);
-        let response_bytes = response.serialize()?;
-
-        query.reply(queryable.key_expr(), response_bytes).await?;
-        Ok(())
-    }
 }
 
 impl<T: RosService> crate::Service for ZenohQueryable<T> {

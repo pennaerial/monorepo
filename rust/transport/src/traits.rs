@@ -1,6 +1,21 @@
 use crate::Result;
 use ros_interfaces::{RosMessage, RosService};
 
+pub trait ServiceCallback<T: RosService>:
+    Fn(T::Request) -> Self::Fut + Send + Sync + 'static
+{
+    type Fut: Future<Output = T::Response> + Send + 'static;
+}
+
+impl<S, F, Fut> ServiceCallback<S> for F
+where
+    S: RosService,
+    F: Fn(S::Request) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = S::Response> + Send + 'static,
+{
+    type Fut = Fut;
+}
+
 pub trait Publisher<T: RosMessage>: Send + Sync {
     /// send a message asynchronously to topic
     fn publish_async(&self, msg: T) -> impl Future<Output = Result<()>>;

@@ -101,10 +101,14 @@ impl AgentTransport for FoxgloveAgentTransport {
         callback: impl super::ServiceCallback<T>,
     ) -> transport::Result<Self::Service<T>> {
         let schema = ServiceSchema::new(T::TYPE_NAME);
+        let callback = Arc::new(callback);
         let service_server =
-            Service::builder(service, schema).handler_fn(move |request: Request| {
-                let request = T::Request::deserialize(request.payload())?;
-                callback(request).serialize()
+            Service::builder(service, schema).async_handler_fn(move |request: Request| {
+                let callback = Arc::clone(&callback);
+                async move {
+                    let request = T::Request::deserialize(request.payload())?;
+                    callback(request).await.serialize()
+                }
             });
 
         self.server

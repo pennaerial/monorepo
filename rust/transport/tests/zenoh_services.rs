@@ -12,7 +12,7 @@ use ros_interfaces::example_interfaces::srv::{
 };
 use ros_interfaces::std_srvs::srv::Trigger;
 use tokio::time::timeout;
-use transport::zenoh_transport::{create_querier, create_queryable};
+use transport::zenoh_transport::{create_querier, create_queryable_async};
 use transport::{Client, Service};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
@@ -24,11 +24,9 @@ async fn typed_service_factories_reject_wildcard_keys() -> zenoh::Result<()> {
 
     for key in ["agents/*/trigger", "agents/**", "agents/uav$*/trigger"] {
         let querier = create_querier::<Trigger>(&session, key, None).await.err();
-        let queryable = create_queryable::<Trigger>(
-            &session,
-            key,
-            Box::new(|_| unreachable!("wildcard queryable should not receive requests")),
-        )
+        let queryable = create_queryable_async::<Trigger>(&session, key, |_| async {
+            unreachable!("wildcard queryable should not receive requests")
+        })
         .await
         .err();
         let expected = format!("typed ROS operations require a concrete Zenoh key, got `{key}`");
@@ -53,24 +51,21 @@ async fn add_two_ints_round_trips_request_and_response() -> zenoh::Result<()> {
     let session = zenoh::open(config).await?;
 
     let key = "tests/zenoh_transport/add_two_ints";
-    let queryable = create_queryable::<AddTwoInts>(
-        &session,
-        key,
-        Box::new(|request| AddTwoInts_Response {
+    let queryable = create_queryable_async::<AddTwoInts>(&session, key, |request| async move {
+        AddTwoInts_Response {
             sum: request.a + request.b,
-        }),
-    )
+        }
+    })
     .await?;
     let querier = create_querier::<AddTwoInts>(&session, key, None).await?;
 
     let request = AddTwoInts_Request { a: 2, b: 3 };
-    let ((), response) = timeout(Duration::from_secs(5), async {
-        tokio::try_join!(queryable.handle_next(), querier.send_req_async(request))
-    })
-    .await
-    .expect("timed out waiting for the AddTwoInts round trip")?;
+    let response = timeout(Duration::from_secs(5), querier.send_req_async(request))
+        .await
+        .expect("timed out waiting for the AddTwoInts round trip")?;
 
     assert_eq!(response, AddTwoInts_Response { sum: 5 });
+    queryable.stop().await?;
     Ok(())
 }
 
@@ -98,36 +93,33 @@ async fn queryable_recovers_after_a_malformed_request() -> zenoh::Result<()> {
     let key = "tests/zenoh_transport/malformed_request";
     let callback_count = Arc::new(AtomicUsize::new(0));
     let handler_count = Arc::clone(&callback_count);
-    let queryable = create_queryable::<AddTwoInts>(
-        &session,
-        key,
-        Box::new(move |request| {
+    let queryable = create_queryable_async::<AddTwoInts>(&session, key, move |request| {
+        let handler_count = Arc::clone(&handler_count);
+        async move {
             handler_count.fetch_add(1, Ordering::Relaxed);
             AddTwoInts_Response {
                 sum: request.a + request.b,
             }
-        }),
-    )
+        }
+    })
     .await?;
 
-    let _replies = session.get(key).payload(CDR_HEADER_ONLY.to_vec()).await?;
-    let error = timeout(Duration::from_secs(5), queryable.handle_next())
+    let replies = session.get(key).payload(CDR_HEADER_ONLY.to_vec()).await?;
+    timeout(Duration::from_secs(5), replies.recv_async())
         .await
         .expect("timed out waiting for the malformed request")
-        .expect_err("the queryable should reject a request with no CDR body");
-    assert_unexpected_eof(&error);
+        .expect_err("malformed requests should receive no reply");
     assert_eq!(callback_count.load(Ordering::Relaxed), 0);
 
     let querier = create_querier::<AddTwoInts>(&session, key, None).await?;
     let request = AddTwoInts_Request { a: 2, b: 3 };
-    let ((), response) = timeout(Duration::from_secs(5), async {
-        tokio::try_join!(queryable.handle_next(), querier.send_req_async(request))
-    })
-    .await
-    .expect("timed out waiting for the valid request and reply")?;
+    let response = timeout(Duration::from_secs(5), querier.send_req_async(request))
+        .await
+        .expect("timed out waiting for the valid request and reply")?;
 
     assert_eq!(response, AddTwoInts_Response { sum: 5 });
     assert_eq!(callback_count.load(Ordering::Relaxed), 1);
+    queryable.stop().await?;
     Ok(())
 }
 
