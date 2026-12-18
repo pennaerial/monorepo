@@ -67,8 +67,14 @@ async fn subscription_receives_log() {
     .await
     .expect("log delivery timed out");
 
-    // Stop the callback, then close the command channel so the node exits.
+    // Dropping the subscription stops the callback while the node is still running.
     drop(subscription);
+    assert!(timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("callback didn't stop after dropping the subscription")
+        .is_none());
+
+    // Close the command channel so the node exits.
     drop(handle);
     timeout(Duration::from_secs(2), task)
         .await

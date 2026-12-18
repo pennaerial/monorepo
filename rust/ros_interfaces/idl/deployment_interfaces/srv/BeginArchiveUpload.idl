@@ -1,0 +1,15 @@
+module deployment_interfaces {
+  module srv {
+    module BeginArchiveUpload_Request_Constants {
+      const uint64 MAX_ARCHIVE_SIZE = 268435456;
+    };
+    struct BeginArchiveUpload_Request {
+      string<128> filename;
+      uint64 archive_size_bytes;
+    };
+    struct BeginArchiveUpload_Response {
+      // Maximum number of file bytes the Pi accepts in each chunk.
+      uint32 max_chunk_bytes;
+    };
+  };
+};

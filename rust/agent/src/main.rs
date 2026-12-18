@@ -1,16 +1,12 @@
+use agent::agent_transport;
+use agent::config::AgentConfig;
+use agent::server::AgentServer;
 use agent_transport::{
     AgentTransport, FoxgloveAgentTransport, TransportConfig, ZenohAgentTransport,
 };
-use config::AgentConfig;
-use server::AgentServer;
 use std::error::Error;
 
-mod agent_transport;
-mod config;
-mod heartbeat;
 mod logging;
-mod server;
-mod timer;
 
 // zenoh needs multi_thread runtime
 #[tokio::main(flavor = "multi_thread", worker_threads = 1)]

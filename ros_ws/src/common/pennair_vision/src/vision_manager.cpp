@@ -1,12 +1,8 @@
 #include "pennair_vision/vision_manager.hpp"
 
-#include <optional>
-#include <string>
+#include <utility>
 
 #include "rclcpp_components/register_node_macro.hpp"
-#include "std_msgs/msg/string.hpp"
-
-using namespace std::chrono_literals;
 
 namespace pennair_vision
 {
@@ -20,30 +16,22 @@ VisionManager::VisionManager(const rclcpp::NodeOptions& options)
 
 void VisionManager::init_plugins()
 {
-  // Translate the ROS parameter's unlimited value into an absent rate for the plugin API.
-  std::optional<double> debug_image_rate;
-  if (params_.debug_image_rate != 0.0) {
-    debug_image_rate = params_.debug_image_rate;
+  if (params_.plugin_names.empty()) {
+    RCLCPP_WARN(get_logger(), "No plugins specified at startup!");
   }
 
-  // initialize a single plugin by name (e.g. pennair_vision::BasicVision) and add it to the plugin_map_
-  auto initialize_plugin = [this, debug_image_rate](const std::string& plugin_name) {
+  // initialize each plugin using their unique params
+  for (const auto& name : params_.plugin_names) {
+    const auto& type = params_.plugins.plugin_names_map.at(name).type;
     try {
-      RCLCPP_DEBUG(this->get_logger(), "Initializing plugin: %s", plugin_name.c_str());
-      plugin_map_[plugin_name].plugin_instance_ = plugin_loader_.createUniqueInstance(plugin_name);
-      plugin_map_[plugin_name].plugin_instance_->initialize(*this, params_.camera_topic, debug_image_rate);
-      // TODO: add better error handling for plugins that don't exist or fail to initialize
+      RCLCPP_DEBUG(get_logger(), "Initializing plugin %s (%s)", name.c_str(), type.c_str());
+      auto plugin = plugin_loader_.createUniqueInstance(type);
+      plugin->initialize(*this, params_.camera_topic, name);
+      plugin_map_[name].plugin_instance_ = std::move(plugin);
     } catch (const pluginlib::PluginlibException& ex) {
-      RCLCPP_ERROR(get_logger(), "Failed to create plugin: %s", ex.what());
+      // TODO: add better error handling for plugins that don't exist or fail to initialize
+      RCLCPP_ERROR(get_logger(), "Failed to create plugin %s (%s): %s", name.c_str(), type.c_str(), ex.what());
     }
-  };
-
-  if (params_.plugins.empty()) {
-    RCLCPP_WARN(this->get_logger(), "No plugins specified at startup!");
-  }
-
-  for (const std::string& plugin_name : params_.plugins) {
-    initialize_plugin(plugin_name);
   }
 }
 

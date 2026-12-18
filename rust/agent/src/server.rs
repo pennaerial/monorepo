@@ -1,10 +1,13 @@
 use crate::agent_transport::AgentTransport;
 use crate::timer::Timer;
-use ros_interfaces::agent_msgs::msg::AgentState;
+use foxglove::websocket::service::{ClientId, Service, ServiceSchema};
+use ros_interfaces::{RosMessage, RosService, agent_msgs::msg::AgentState};
 use std::error::Error;
 use sysinfo;
 use tokio::time::Duration;
 use transport::Publisher;
+
+pub use crate::deployment::ArchiveDeploymentConfig;
 
 pub struct AgentServer<A: AgentTransport> {
     system: sysinfo::System,
@@ -70,6 +73,21 @@ impl<A: AgentTransport> AgentServer<A> {
         drop(self.state_publisher);
         self.transport.stop().await
     }
+}
+
+/// Decodes each Foxglove request, passes it and the caller's connection ID to the handler,
+/// and encodes the reply. The handler runs on a separate thread so it can do file I/O.
+pub(crate) fn ros_service<S: RosService>(
+    name: &str,
+    handler: impl Fn(ClientId, S::Request) -> Result<S::Response, String> + Send + Sync + 'static,
+) -> Service {
+    Service::builder(name, ServiceSchema::new(S::TYPE_NAME)).blocking_handler_fn(move |request| {
+        let decoded =
+            S::Request::deserialize(request.payload()).map_err(|error| error.to_string())?;
+        handler(request.client_id(), decoded)?
+            .serialize()
+            .map_err(|error| error.to_string())
+    })
 }
 
 async fn read_soc_temperature() -> Option<f32> {

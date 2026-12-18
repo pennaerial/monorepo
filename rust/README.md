@@ -4,11 +4,11 @@ Each package declares its own dependencies. The workspace shares `Cargo.lock` an
 
 ## GCS development
 
-Install the Dioxus CLI (`dx`) and the system dependencies required by Dioxus desktop before building. The current project uses Dioxus 0.7; use a compatible CLI version.
+The GCS defaults to the desktop target. Install a Dioxus 0.7 CLI (`dx`) and the system dependencies required by Dioxus desktop. Run these commands from `rust/`.
 
 ```bash
-# Build and launch GCS with file watching and hot reload
-dx serve -p gcs
+# Run GCS in desktop mode and hot-patch Rust edits during development
+dx serve -p gcs --hot-patch
 
 # Build GCS and process its assets without starting the development server
 dx build -p gcs
@@ -17,8 +17,9 @@ dx build -p gcs
 dx build -p gcs --release
 ```
 
-Alternatively, run `dx serve` directly from `rust/gcs/`.
-
+From `rust/gcs/`, run `dx serve --hot-patch`. The first run builds
+the app. Supported edits patch the running process. Changes to dependencies or
+type layouts can still require a restart.
 
 ## CLI
 
