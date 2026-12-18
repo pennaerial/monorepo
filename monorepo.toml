@@ -48,6 +48,7 @@ packages = [
     "iw",
     "iproute2",
     "kmod",
+    "netcat-openbsd",
 
     # ROS 2 trace analysis
     "ros-jazzy-tracetools-analysis",

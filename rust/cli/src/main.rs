@@ -14,6 +14,7 @@ mod push;
 mod python;
 mod rootfs;
 mod sh;
+mod ssh_config;
 
 fn main() -> ExitCode {
     let cli = PennairCli::parse();

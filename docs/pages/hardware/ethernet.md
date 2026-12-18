@@ -17,6 +17,26 @@ ssh-add ~/.ssh/pennair_pi_ed25519    # once per SSH agent session
 
 Run `pennair auth status` to check the installed key without connecting to a Pi.
 
+### Short ssh names
+
+`pennair ssh-config` adds ssh aliases for every drone, `air-01` to `air-99`, so
+you can type the number instead of an address. It writes `~/.ssh/pennair.conf`
+and adds one `Include` line to the top of `~/.ssh/config`. Run it again after
+updating `pennair`, and run `pennair ssh-config --remove` to undo it.
+
+```bash
+pennair ssh-config
+ssh 9      # Ethernet if it answers, else USB-C, else the mesh
+ssh 9eth   # 192.168.50.9 only
+ssh 9usb   # 192.168.51.9 only
+ssh 9mesh  # 10.10.0.9 only
+```
+
+`ssh 9` waits up to a second for each of Ethernet and USB-C that has a route but
+no answer. The aliases also work as targets for other commands, e.g.
+`pennair push 9`. All four share one host key entry, `air-09`, so ssh asks you to
+confirm the key once per drone, not once per network.
+
 ## Ethernet
 
 **Connect directly to your laptop or an isolated Pi switch.** The Pi runs a
