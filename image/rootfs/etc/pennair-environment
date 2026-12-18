@@ -1,0 +1,28 @@
+# STATIC VARIABLES
+
+export PENNAIR_MONOREPO_PATH="/home/penn/monorepo"
+export PENNAIR_ROS_WS_PATH="$PENNAIR_MONOREPO_PATH/ros_ws"
+
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+
+## Agent
+
+# TODO
+
+
+
+# HOSTNAME DEPENDENT VARIABLES
+
+case "$(hostname)" in
+    air-0[1-9]|air-[1-9][0-9])
+        id=$(hostname | cut -d- -f2)
+        export PENNAIR_PI_ID="${id#0}"
+        unset id
+        ;;
+    *)
+        echo "WARNING: Invalid hostname '$(hostname)'. Expected air-01 through air-99." >&2
+        return 0
+        ;;
+esac
+
+export ROS_DOMAIN_ID="$PENNAIR_PI_ID"
