@@ -81,15 +81,12 @@ class TrackParams(ParamsBase):
     avoid: list[str] = []
     # m, drone_loss only for drones last seen above this (one on the ground can't hit us)
     lost_min_height: float = Field(default=0.3, ge=0)
-    # s, max hold at the start for every drone in avoid to be heard, then drone_loss
+    # s, hold at the start for every drone in avoid to be heard, then drone_loss. Without
+    # drone_loss in stop_on it keeps holding, warning which drones are missing
     avoid_wait: float = Field(default=5.0, gt=0)
 
     @model_validator(mode="after")
-    def _avoid_needs_drone_loss(self) -> "TrackParams":
-        if self.avoid and "drone_loss" not in self.stop_on:
-            raise ValueError(
-                "avoid needs drone_loss in stop_on, to stop when other drones can't be seen"
-            )
+    def _avoid_needs_cbf_mpc(self) -> "TrackParams":
         if self.avoid and not isinstance(self.controller, CBFMPCConfig):
             raise ValueError("avoid needs controller type cbf_mpc, the only one that avoids drones")
         return self
@@ -200,14 +197,22 @@ class TrackMode(Mode[UAV, TrackParams]):
             self.stop_planner.step(state)
 
     def other_drones(self) -> list[DronePrediction]:
-        """Other drones' predicted paths for the controller. Fires drone_loss if they can't be placed."""
+        """Other drones' predicted paths for the controller. With drone_loss in stop_on, fires it if
+        they can't be placed; without it, silent drones are left out until they are heard again."""
         c = self.params.controller
         if not self.params.avoid or not isinstance(c, CBFMPCConfig):
             return []
+        stops = "drone_loss" in self.params.stop_on
         drones = self.share.predictions(c.dt, c.horizon, c.max_drones)
         if drones is None:
-            self.trigger.fire("drone_loss", "no GPS origin, can't place other drones")
+            # Only reachable in flight: waiting_for_drones holds at the start until there is an
+            # origin, and flight logs never showed PX4 losing it. Without drone_loss this flies on
+            # avoiding nobody (DroneShare warns)
+            if stops:
+                self.trigger.fire("drone_loss", "no GPS origin, can't place other drones")
             return []
+        if not stops:
+            return drones
         lost = [
             name
             for name in self.share.lost(self.params.lost_min_height)
@@ -219,12 +224,22 @@ class TrackMode(Mode[UAV, TrackParams]):
         return drones
 
     def waiting_for_drones(self) -> bool:
-        """True while a drone in avoid has never been heard; fires drone_loss after avoid_wait s."""
+        """True while other drones can't be avoided yet: no GPS origin to place them, or a drone in
+        avoid never heard. After avoid_wait s fires drone_loss, or without it keeps holding."""
+        if not self.params.avoid:
+            return False
         unheard = self.share.unheard(self.params.avoid)
-        if not unheard:
+        if not self.share.has_origin():
+            why = "no GPS origin, can't place other drones"
+        elif unheard:
+            why = f"{', '.join(unheard)} never heard"
+        else:
             return False
         if time.perf_counter() - self.plan_start > self.params.avoid_wait:
-            self.trigger.fire("drone_loss", f"{', '.join(unheard)} never heard")
+            if "drone_loss" in self.params.stop_on:
+                self.trigger.fire("drone_loss", why)
+            else:
+                self.node.get_logger().warning(f"Holding: {why}", throttle_duration_sec=1.0)
         return True
 
     def log_plan(self) -> None:
@@ -252,6 +267,8 @@ class TrackMode(Mode[UAV, TrackParams]):
             self.trigger.disarm()
         if "rtk_loss" in self.params.stop_on:
             self.rtk.watch(False)
+        if self.params.avoid:
+            self.share.log_links()
         if self.errors:
             e = np.array(self.errors)
             self.log(
