@@ -14,3 +14,4 @@ sysinfo = "0.40.5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter"] }
 zenoh = "1.10.2"
+getrandom = "0.4.4"

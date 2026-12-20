@@ -109,6 +109,8 @@ pub mod deployment_interfaces {
 
         #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
         pub struct BeginArchiveUpload_Response {
+            pub success: bool,
+            pub message: std::string::String,
             pub upload_token: [u8; 32],
             pub max_chunk_bytes: u32,
         }
@@ -416,6 +418,8 @@ pub mod upload_interfaces {
 
         #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
         pub struct UploadChunk_Response {
+            pub success: bool,
+            pub message: std::string::String,
             pub bytes_received: u64,
         }
 

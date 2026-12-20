@@ -1,7 +1,10 @@
 use crate::agent_transport::AgentTransport;
+use crate::deployment::archive_upload_callback;
 use crate::timer::Timer;
-use foxglove::websocket::service::{ClientId, Service, ServiceSchema};
-use ros_interfaces::{RosMessage, RosService, agent_msgs::msg::AgentState};
+use crate::upload::UploadManager;
+use ros_interfaces::agent_msgs::msg::AgentState;
+use ros_interfaces::deployment_interfaces::srv::BeginArchiveUpload;
+use ros_interfaces::upload_interfaces::srv::UploadChunk;
 use std::error::Error;
 use sysinfo;
 use tokio::time::Duration;
@@ -14,32 +17,68 @@ pub struct AgentServer<A: AgentTransport> {
     transport: A,
     state_publisher: A::Publisher<AgentState>,
     state_timer: Timer,
+    _begin_deployment_service: A::Service<BeginArchiveUpload>,
+    _deployment_upload_service: A::Service<UploadChunk>,
+    uploads: UploadManager,
+    upload_cleanup_timer: Timer,
 }
 
 impl<A: AgentTransport> AgentServer<A> {
-    pub async fn start(namespace_id: u8, transport: A) -> Result<Self, Box<dyn Error>> {
-        tracing::info!("Namespace ID: {namespace_id}");
+    pub async fn start(transport: A) -> Result<Self, Box<dyn Error>> {
+        tracing::info!(namespace = transport.namespace(), "Starting agent");
         let system = sysinfo::System::new()?;
 
         // Publish agent state every 500 ms.
-        let state_publisher = transport
-            .create_publisher::<AgentState>(&format!("/agent_{namespace_id}/state"))
-            .await?;
+        let state_publisher = transport.create_publisher::<AgentState>("state").await?;
+
+        let uploads = UploadManager::default();
+        let archive_config = ArchiveDeploymentConfig::from_env()?;
+        let begin_deployment_service = {
+            let uploads = uploads.clone();
+
+            transport
+                .create_service("begin_archive_deployment", move |request| {
+                    archive_upload_callback(request, uploads.clone(), archive_config.clone())
+                })
+                .await?
+        };
+
+        let deployment_upload_service = {
+            let uploads = uploads.clone();
+            transport
+                .create_service("upload_archive", move |request| {
+                    uploads.clone().upload_chunk_callback(request)
+                })
+                .await?
+        };
+
         let state_timer = Timer::new(Duration::from_millis(500));
+        let upload_cleanup_timer = Timer::new(Duration::from_secs(3));
 
         Ok(Self {
             system,
             transport,
             state_publisher,
+            _begin_deployment_service: begin_deployment_service,
+            _deployment_upload_service: deployment_upload_service,
             state_timer,
+            uploads,
+            upload_cleanup_timer,
         })
     }
 
     pub async fn spin(&mut self) {
         loop {
-            self.state_timer.tick().await;
-            if let Err(e) = self.publish_state().await {
-                tracing::error!(error = %e, "Failed to publish agent state");
+            tokio::select! {
+                _ = self.state_timer.tick() => {
+                    if let Err(e) = self.publish_state().await {
+                        tracing::error!(error = %e, "Failed to publish agent state");
+                    }
+                },
+                // periodically clean up file upload state
+                _ = self.upload_cleanup_timer.tick() => {
+                    self.uploads.discard_idle_upload();
+                }
             }
         }
     }
@@ -70,24 +109,11 @@ impl<A: AgentTransport> AgentServer<A> {
     }
 
     pub async fn stop(self) -> transport::Result<()> {
+        drop(self._begin_deployment_service);
+        drop(self._deployment_upload_service);
         drop(self.state_publisher);
         self.transport.stop().await
     }
-}
-
-/// Decodes each Foxglove request, passes it and the caller's connection ID to the handler,
-/// and encodes the reply. The handler runs on a separate thread so it can do file I/O.
-pub(crate) fn ros_service<S: RosService>(
-    name: &str,
-    handler: impl Fn(ClientId, S::Request) -> Result<S::Response, String> + Send + Sync + 'static,
-) -> Service {
-    Service::builder(name, ServiceSchema::new(S::TYPE_NAME)).blocking_handler_fn(move |request| {
-        let decoded =
-            S::Request::deserialize(request.payload()).map_err(|error| error.to_string())?;
-        handler(request.client_id(), decoded)?
-            .serialize()
-            .map_err(|error| error.to_string())
-    })
 }
 
 async fn read_soc_temperature() -> Option<f32> {

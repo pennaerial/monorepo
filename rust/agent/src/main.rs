@@ -24,21 +24,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
             );
             let transport =
                 FoxgloveAgentTransport::connect(settings, agent_config.namespace_id).await?;
-            run(agent_config.namespace_id, transport).await
+            run(transport).await
         }
         TransportConfig::Zenoh(settings) => {
             tracing::debug!(
                 mode = %settings.get_json("mode").unwrap_or_else(|_| "unknown".into()),
                 "Zenoh config"
             );
-            let transport = ZenohAgentTransport::connect(settings).await?;
-            run(agent_config.namespace_id, transport).await
+            let transport =
+                ZenohAgentTransport::connect(settings, agent_config.namespace_id).await?;
+            run(transport).await
         }
     }
 }
 
-async fn run<A: AgentTransport>(namespace_id: u8, transport: A) -> Result<(), Box<dyn Error>> {
-    let mut agent = AgentServer::start(namespace_id, transport).await?;
+async fn run<A: AgentTransport>(transport: A) -> Result<(), Box<dyn Error>> {
+    let mut agent = AgentServer::start(transport).await?;
     let shutdown = tokio::select! {
         _ = agent.spin() => Ok(()),
         result = tokio::signal::ctrl_c() => result,

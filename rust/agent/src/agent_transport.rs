@@ -18,6 +18,14 @@ pub trait AgentTransport {
     type Publisher<T: RosMessage>: transport::Publisher<T>;
     type Service<T: RosService>: transport::Service;
 
+    /// Namespace prefix for this agent's topics and services.
+    fn namespace(&self) -> &str;
+
+    /// Resolve a relative topic or service name within this agent's namespace.
+    fn resolve_name(&self, name: &str) -> String {
+        format!("{}/{}", self.namespace(), name.trim_start_matches('/'))
+    }
+
     /// Shut down the transport after releasing its service handles.
     fn stop(self) -> impl Future<Output = transport::Result<()>> + Send;
 

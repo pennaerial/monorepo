@@ -18,6 +18,7 @@ pub struct FoxgloveConfig {
 }
 
 pub struct FoxgloveAgentTransport {
+    namespace: String,
     server: Arc<WebSocketServerHandle>,
     _context: Arc<Context>,
     discovery: JoinSet<()>,
@@ -59,6 +60,7 @@ impl FoxgloveAgentTransport {
         });
 
         Ok(Self {
+            namespace: format!("/agent_{namespace_id}"),
             server: Arc::new(server),
             _context: context,
             discovery,
@@ -69,6 +71,10 @@ impl FoxgloveAgentTransport {
 impl AgentTransport for FoxgloveAgentTransport {
     type Publisher<T: RosMessage> = FoxglovePublisher<T>;
     type Service<T: RosService> = FoxgloveService<T>;
+
+    fn namespace(&self) -> &str {
+        &self.namespace
+    }
 
     async fn stop(mut self) -> transport::Result<()> {
         self.discovery.shutdown().await;
@@ -82,12 +88,15 @@ impl AgentTransport for FoxgloveAgentTransport {
         &self,
         topic: &str,
     ) -> transport::Result<Self::Publisher<T>> {
-        let raw_channel = ChannelBuilder::new(topic)
+        let topic = self.resolve_name(topic);
+        let raw_channel = ChannelBuilder::new(topic.as_str())
             .context(&self._context)
             .message_encoding("cdr")
             .schema(Schema::new(T::TYPE_NAME, "ros2msg", &b""[..]))
             .build_raw()
             .map_err(transport::Error::backend)?;
+
+        tracing::debug!(%topic, type_name = T::TYPE_NAME, "Publisher registered");
 
         Ok(FoxglovePublisher {
             raw_channel,
@@ -100,10 +109,11 @@ impl AgentTransport for FoxgloveAgentTransport {
         service: &str,
         callback: impl super::ServiceCallback<T>,
     ) -> transport::Result<Self::Service<T>> {
+        let service = self.resolve_name(service);
         let schema = ServiceSchema::new(T::TYPE_NAME);
         let callback = Arc::new(callback);
         let service_server =
-            Service::builder(service, schema).async_handler_fn(move |request: Request| {
+            Service::builder(service.as_str(), schema).async_handler_fn(move |request: Request| {
                 let callback = Arc::clone(&callback);
                 async move {
                     let request = T::Request::deserialize(request.payload())?;
@@ -115,9 +125,11 @@ impl AgentTransport for FoxgloveAgentTransport {
             .add_services([service_server])
             .map_err(transport::Error::backend)?;
 
+        tracing::debug!(%service, type_name = T::TYPE_NAME, "Service registered");
+
         Ok(FoxgloveService {
             server: Arc::clone(&self.server),
-            name: service.to_owned(),
+            name: service,
             message_type: PhantomData,
         })
     }

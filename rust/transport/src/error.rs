@@ -1,4 +1,3 @@
-use cdr;
 use thiserror::Error;
 
 #[derive(Debug, Error)]

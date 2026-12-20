@@ -11,6 +11,10 @@ module upload_interfaces {
       sequence<uint8, 2097152> chunk_bytes;
     };
     struct UploadChunk_Response {
+      // true if uploaded chunk was received successfully
+      boolean success;
+      // Associated message with successful/failed chunk upload
+      string message;
       // Total bytes the Pi has written for this upload.
       uint64 bytes_received;
     };

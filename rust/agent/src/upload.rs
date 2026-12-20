@@ -1,8 +1,4 @@
-use crate::server::ros_service;
-use foxglove::websocket::service::Service;
-use ros_interfaces::upload_interfaces::srv::{
-    UploadChunk, UploadChunk_Request, UploadChunk_Response,
-};
+use ros_interfaces::upload_interfaces::srv::{UploadChunk_Request, UploadChunk_Response};
 use std::{
     fs::{self, File},
     io::Write,
@@ -15,6 +11,8 @@ use tempfile::TempDir;
 
 const UPLOAD_IDLE_LIMIT: Duration = Duration::from_secs(120);
 
+pub(crate) type UploadToken = [u8; 32];
+
 #[derive(Clone, Default)]
 pub(crate) struct UploadManager {
     state: Arc<Mutex<UploadState>>,
@@ -25,21 +23,20 @@ pub(crate) struct UploadManager {
 enum UploadState {
     #[default]
     Idle,
-    /// The connection that started this upload can send more chunks.
+    /// Only chunks carrying the active upload token are accepted.
     Receiving(IncomingFile),
     /// The agent is processing the completed file with the mutex unlocked.
     Finishing,
 }
 
 impl UploadState {
-    /// If there is a current IncomingFile and it has been idle past the limit, drop it
+    /// If there is a current IncomingFile and it hasn't been updated recently, reset state to idle
     fn discard_idle_upload(&mut self) {
         let Self::Receiving(upload) = self else {
             return;
         };
         if upload.last_chunk_at.elapsed() >= UPLOAD_IDLE_LIMIT {
             tracing::warn!(
-                connection_id = upload.connection_id,
                 bytes_received = upload.bytes_received,
                 size_bytes = upload.size_bytes,
                 idle_seconds = upload.last_chunk_at.elapsed().as_secs(),
@@ -55,8 +52,8 @@ type OnUploadComplete = Box<dyn FnOnce(&Path) -> Result<(), String> + Send>;
 
 /// Represents state for a single ongoing file transfer
 struct IncomingFile {
-    /// Id's the foxglove connection that initiated the upload
-    connection_id: u32,
+    /// Random token required to submit chunks for this upload.
+    upload_token: UploadToken,
     /// expected total file size
     size_bytes: u64,
     /// Number of bytes successfully written so far
@@ -78,7 +75,7 @@ impl UploadManager {
     /// The file is only available to the completion action and is removed when it returns.
     pub(crate) fn begin(
         &self,
-        connection_id: u32,
+        upload_token: UploadToken,
         staging_root: &Path,
         filename: &str,
         size_bytes: u64,
@@ -91,11 +88,11 @@ impl UploadManager {
                 .chars()
                 .any(|c| matches!(c, '/' | '\\') || c.is_control())
         {
-            tracing::warn!(connection_id, "Invalid upload filename");
+            tracing::warn!("Invalid upload filename");
             return Err("Choose a valid filename.".into());
         }
         if size_bytes == 0 {
-            tracing::warn!(connection_id, "Empty file rejected");
+            tracing::warn!("Empty file rejected");
             return Err("Choose a nonempty file.".into());
         }
 
@@ -105,42 +102,27 @@ impl UploadManager {
 
         match &*state {
             UploadState::Finishing => {
-                tracing::warn!(connection_id, "Upload rejected during postprocessing");
                 return Err("The Pi is processing another upload. Try again shortly.".into());
             }
-            UploadState::Receiving(upload) if upload.connection_id != connection_id => {
-                // TODO: Foxglove's disconnect callback omits the client ID, so an abandoned
-                // upload can block other clients until the idle timeout expires. Consider
-                // reporting the time left until expiry and, if needed, adding an explicit
-                // request to force-cancel the current upload.
-                tracing::warn!(
-                    connection_id,
-                    active_connection_id = upload.connection_id,
-                    "Upload rejected"
-                );
+            UploadState::Receiving(_) => {
                 return Err("Another file is uploading. Try again shortly.".into());
             }
-            // The same connection may restart its upload
-            UploadState::Idle | UploadState::Receiving(_) => {}
+            UploadState::Idle => {}
         }
 
         // setup staging_root dir, and derive path and file handler
         let storage_error = |error| {
-            tracing::error!(connection_id, filename, %error, "Failed to stage upload");
+            tracing::error!(filename, %error, "Failed to stage upload");
             format!("Store upload: {error}")
         };
         fs::create_dir_all(staging_root).map_err(storage_error)?;
         let staging_directory = TempDir::new_in(staging_root).map_err(storage_error)?;
         let path = staging_directory.path().join(filename);
         let file = File::create(&path).map_err(storage_error)?;
-        if matches!(*state, UploadState::Receiving(_)) {
-            tracing::info!(connection_id, filename, size_bytes, "Upload restarted");
-        } else {
-            tracing::info!(connection_id, filename, size_bytes, "Upload started");
-        }
+        tracing::info!(filename, size_bytes, "Upload started");
         // update state to Receiving file state
         *state = UploadState::Receiving(IncomingFile {
-            connection_id,
+            upload_token,
             size_bytes,
             bytes_received: 0,
             last_chunk_at: Instant::now(),
@@ -153,12 +135,23 @@ impl UploadManager {
         Ok(UploadChunk_Request::MAX_CHUNK_SIZE)
     }
 
-    /// Create the chunk receiver service
-    pub(crate) fn chunk_service(&self, name: &str) -> Service {
-        let uploads = self.clone();
-        ros_service::<UploadChunk>(name, move |client_id, request| {
-            uploads.receive_chunk(client_id.into(), request)
-        })
+    /// Receive a chunk and report the result to the uploader.
+    pub(crate) async fn upload_chunk_callback(
+        self,
+        request: UploadChunk_Request,
+    ) -> UploadChunk_Response {
+        let offset = request.chunk_offset;
+        match self.receive_chunk(request) {
+            Ok(response) => response,
+            Err(message) => {
+                tracing::warn!(offset, reason = %message, "Upload chunk rejected");
+                UploadChunk_Response {
+                    success: false,
+                    message,
+                    bytes_received: 0,
+                }
+            }
+        }
     }
 
     /// Called by the agent timer to remove abandoned temporary files.
@@ -174,24 +167,17 @@ impl UploadManager {
         }
     }
 
-    fn receive_chunk(
-        &self,
-        connection_id: u32,
-        request: UploadChunk_Request,
-    ) -> Result<UploadChunk_Response, String> {
+    fn receive_chunk(&self, request: UploadChunk_Request) -> Result<UploadChunk_Response, String> {
         let mut state = self.state.lock().unwrap();
         state.discard_idle_upload();
         let upload = match &mut *state {
-            // only accept chunk if we are in a receiving state with the same connection_id
-            UploadState::Receiving(upload) if upload.connection_id == connection_id => upload,
+            UploadState::Receiving(upload) if upload.upload_token == request.upload_token => upload,
             _ => {
-                tracing::warn!(connection_id, "Chunk rejected without an active upload");
-                return Err("No active upload for this connection. Begin the upload again.".into());
+                return Err("Invalid or expired upload token. Begin the upload again.".into());
             }
         };
         if request.chunk_offset != upload.bytes_received {
             tracing::warn!(
-                connection_id,
                 expected_offset = upload.bytes_received,
                 received_offset = request.chunk_offset,
                 "Out-of-order chunk"
@@ -203,23 +189,17 @@ impl UploadManager {
         let remaining_bytes = upload.size_bytes - upload.bytes_received;
 
         if chunk_size == 0 {
-            tracing::warn!(connection_id, "Empty chunk rejected");
+            tracing::warn!("Empty chunk rejected");
             return Err("Received an empty chunk (0 bytes).".into());
         }
         if chunk_size > max_chunk_size {
-            tracing::warn!(
-                connection_id,
-                chunk_size,
-                max_chunk_size,
-                "Chunk exceeds maximum size"
-            );
+            tracing::warn!(chunk_size, max_chunk_size, "Chunk exceeds maximum size");
             return Err(format!(
                 "Chunk size {chunk_size} bytes exceeds maximum of {max_chunk_size} bytes."
             ));
         }
         if chunk_size > remaining_bytes {
             tracing::warn!(
-                connection_id,
                 chunk_size,
                 remaining_bytes,
                 "Chunk exceeds remaining file size"
@@ -234,7 +214,6 @@ impl UploadManager {
         // on failed write
         if let Err(error) = upload.file.write_all(&request.chunk_bytes) {
             tracing::error!(
-                connection_id,
                 bytes_received = upload.bytes_received,
                 %error,
                 "Failed to write upload chunk"
@@ -245,11 +224,15 @@ impl UploadManager {
         upload.bytes_received += chunk_size;
         upload.last_chunk_at = Instant::now();
         let bytes_received = upload.bytes_received;
-        tracing::trace!(connection_id, chunk_size, bytes_received, "Chunk received");
+        tracing::trace!(chunk_size, bytes_received, "Chunk received");
 
         // file not complete, so return successful upload
         if bytes_received < upload.size_bytes {
-            return Ok(UploadChunk_Response { bytes_received });
+            return Ok(UploadChunk_Response {
+                success: true,
+                message: String::new(),
+                bytes_received,
+            });
         }
 
         // POST PROCESSING AFTER COMPLETED FILE UPLOAD
@@ -265,24 +248,34 @@ impl UploadManager {
         drop(state);
 
         drop(upload.file);
-        tracing::info!(connection_id, bytes_received, "File received");
+        tracing::info!(bytes_received, "File received");
         // Catch callback panics so cleanup and state reset still occur.
         let result = catch_unwind(AssertUnwindSafe(|| (upload.on_complete)(&upload.path)))
             .unwrap_or_else(|_| Err("Upload completion callback panicked.".into()));
         drop(upload.staging_directory);
         *self.state.lock().unwrap() = UploadState::Idle;
         match &result {
-            Ok(()) => tracing::info!(connection_id, "Upload postprocessing completed"),
-            Err(error) => tracing::error!(connection_id, ?error, "Upload postprocessing failed"),
+            Ok(()) => tracing::info!("Upload postprocessing completed"),
+            Err(error) => tracing::error!(?error, "Upload postprocessing failed"),
         }
         result?;
-        Ok(UploadChunk_Response { bytes_received })
+        Ok(UploadChunk_Response {
+            success: true,
+            message: String::new(),
+            bytes_received,
+        })
     }
 }
 
 #[cfg(test)]
-fn chunk(offset: u64, bytes: impl Into<Vec<u8>>) -> UploadChunk_Request {
+const TOKEN_A: UploadToken = [1; 32];
+#[cfg(test)]
+const TOKEN_B: UploadToken = [2; 32];
+
+#[cfg(test)]
+fn chunk(upload_token: UploadToken, offset: u64, bytes: impl Into<Vec<u8>>) -> UploadChunk_Request {
     UploadChunk_Request {
+        upload_token,
         chunk_offset: offset,
         chunk_bytes: bytes.into(),
     }
@@ -293,22 +286,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn receives_a_plain_file_in_order_on_its_own_connection() {
+    fn receives_a_plain_file_in_order_with_matching_token() {
         let staging_root = tempfile::tempdir().unwrap();
         let uploads = UploadManager::default();
         let (completed, result) = std::sync::mpsc::channel();
         uploads
-            .begin(1, staging_root.path(), "example.txt", 4, move |path| {
-                completed.send(fs::read(path).unwrap()).unwrap();
-                Ok(())
-            })
+            .begin(
+                TOKEN_A,
+                staging_root.path(),
+                "example.txt",
+                4,
+                move |path| {
+                    completed.send(fs::read(path).unwrap()).unwrap();
+                    Ok(())
+                },
+            )
             .unwrap();
 
-        assert!(uploads.receive_chunk(2, chunk(0, b"ab")).is_err());
-        assert!(uploads.receive_chunk(1, chunk(2, b"cd")).is_err());
+        assert!(uploads.receive_chunk(chunk(TOKEN_B, 0, b"ab")).is_err());
+        assert!(uploads.receive_chunk(chunk(TOKEN_A, 2, b"cd")).is_err());
         assert_eq!(
             uploads
-                .receive_chunk(1, chunk(0, b"ab"))
+                .receive_chunk(chunk(TOKEN_A, 0, b"ab"))
                 .unwrap()
                 .bytes_received,
             2
@@ -316,7 +315,7 @@ mod tests {
         assert!(result.try_recv().is_err());
         assert_eq!(
             uploads
-                .receive_chunk(1, chunk(2, b"cd"))
+                .receive_chunk(chunk(TOKEN_A, 2, b"cd"))
                 .unwrap()
                 .bytes_received,
             4
@@ -339,7 +338,7 @@ mod validation_tests {
         let uploads = UploadManager::default();
 
         for name in ["", ".", "..", "a/b", "a\\b", "a\nb", "a\0b"] {
-            let result = uploads.begin(1, &staging_root, name, 1, |_| Ok(()));
+            let result = uploads.begin(TOKEN_A, &staging_root, name, 1, |_| Ok(()));
             assert!(result.is_err(), "accepted filename {name:?}");
         }
         assert!(!staging_root.exists());
@@ -353,14 +352,14 @@ mod validation_tests {
 
         assert!(
             uploads
-                .begin(1, &staging_root, "file", 0, |_| Ok(()))
+                .begin(TOKEN_A, &staging_root, "file", 0, |_| Ok(()))
                 .is_err()
         );
         assert!(!staging_root.exists());
-        // Another connection can still begin immediately.
+        // Another upload can still begin immediately.
         assert!(
             uploads
-                .begin(2, &staging_root, "file", 1, |_| Ok(()))
+                .begin(TOKEN_B, &staging_root, "file", 1, |_| Ok(()))
                 .is_ok()
         );
     }
@@ -370,14 +369,14 @@ mod validation_tests {
         let root = tempfile::tempdir().unwrap();
         let uploads = UploadManager::default();
         uploads
-            .begin(1, root.path(), "file", 1, |path| {
+            .begin(TOKEN_A, root.path(), "file", 1, |path| {
                 assert_eq!(fs::read(path).unwrap(), b"a");
                 Ok(())
             })
             .unwrap();
 
-        assert!(uploads.receive_chunk(1, chunk(0, b"")).is_err());
-        let ack = uploads.receive_chunk(1, chunk(0, b"a")).unwrap();
+        assert!(uploads.receive_chunk(chunk(TOKEN_A, 0, b"")).is_err());
+        let ack = uploads.receive_chunk(chunk(TOKEN_A, 0, b"a")).unwrap();
         assert_eq!(ack.bytes_received, 1);
     }
 
@@ -386,15 +385,15 @@ mod validation_tests {
         let root = tempfile::tempdir().unwrap();
         let uploads = UploadManager::default();
         uploads
-            .begin(1, root.path(), "file", 3, |path| {
+            .begin(TOKEN_A, root.path(), "file", 3, |path| {
                 assert_eq!(fs::read(path).unwrap(), b"abc");
                 Ok(())
             })
             .unwrap();
 
-        uploads.receive_chunk(1, chunk(0, b"ab")).unwrap();
-        assert!(uploads.receive_chunk(1, chunk(2, b"xy")).is_err());
-        let ack = uploads.receive_chunk(1, chunk(2, b"c")).unwrap();
+        uploads.receive_chunk(chunk(TOKEN_A, 0, b"ab")).unwrap();
+        assert!(uploads.receive_chunk(chunk(TOKEN_A, 2, b"xy")).is_err());
+        let ack = uploads.receive_chunk(chunk(TOKEN_A, 2, b"c")).unwrap();
         assert_eq!(ack.bytes_received, 3);
     }
 
@@ -406,7 +405,7 @@ mod validation_tests {
         // Both requests fit in the file. Only the per-chunk limit rejects the first.
         let size = limit as u64 + 1;
         uploads
-            .begin(1, root.path(), "file", size, move |path| {
+            .begin(TOKEN_A, root.path(), "file", size, move |path| {
                 let bytes = fs::read(path).unwrap();
                 assert_eq!(bytes.len(), limit + 1);
                 assert!(bytes[..limit].iter().all(|&b| b == 1));
@@ -417,20 +416,22 @@ mod validation_tests {
 
         assert!(
             uploads
-                .receive_chunk(1, chunk(0, vec![0; limit + 1]))
+                .receive_chunk(chunk(TOKEN_A, 0, vec![0; limit + 1]))
                 .is_err()
         );
-        let ack = uploads.receive_chunk(1, chunk(0, vec![1; limit])).unwrap();
+        let ack = uploads
+            .receive_chunk(chunk(TOKEN_A, 0, vec![1; limit]))
+            .unwrap();
         assert_eq!(ack.bytes_received, limit as u64);
         let last = uploads
-            .receive_chunk(1, chunk(ack.bytes_received, vec![2]))
+            .receive_chunk(chunk(TOKEN_A, ack.bytes_received, vec![2]))
             .unwrap();
         assert_eq!(last.bytes_received, size);
     }
 }
 
 // state transition tests. Check how upload requests affect the manager's
-// state and whether the original connection can continue after a rejected request.
+// state and whether the original upload can continue after a rejected request.
 #[cfg(test)]
 mod state_transition_tests {
     use super::*;
@@ -444,7 +445,7 @@ mod state_transition_tests {
     #[track_caller]
     fn assert_receiving(
         uploads: &UploadManager,
-        connection_id: u32,
+        upload_token: UploadToken,
         bytes_received: u64,
         size_bytes: u64,
     ) {
@@ -453,7 +454,7 @@ mod state_transition_tests {
             panic!("Expected Receiving state");
         };
 
-        assert_eq!(upload.connection_id, connection_id);
+        assert_eq!(upload.upload_token, upload_token);
         assert_eq!(upload.bytes_received, bytes_received);
         assert_eq!(upload.size_bytes, size_bytes);
     }
@@ -466,77 +467,72 @@ mod state_transition_tests {
 
         // Valid chunk, but no upload has been initiated.
         let request = UploadChunk_Request {
+            upload_token: TOKEN_A,
             chunk_offset: 0,
             chunk_bytes: b"hello".to_vec(),
         };
 
-        assert!(uploads.receive_chunk(1, request).is_err());
+        assert!(uploads.receive_chunk(request).is_err());
         assert_idle(&uploads);
     }
 
     // A second client tries to upload a file while the first client is still sending data.
     #[test]
-    fn rejects_new_upload_from_another_connection() {
+    fn rejects_new_upload_with_different_token() {
         let root = tempfile::tempdir().unwrap();
         let uploads = UploadManager::default();
 
-        // Connection 1 begins uploading a four-byte file.
+        // Begin uploading a four-byte file.
         uploads
-            .begin(1, root.path(), "first.txt", 4, |path| {
+            .begin(TOKEN_A, root.path(), "first.txt", 4, |path| {
                 assert_eq!(fs::read(path).unwrap(), b"abcd");
                 Ok(())
             })
             .unwrap();
-        assert_receiving(&uploads, 1, 0, 4);
+        assert_receiving(&uploads, TOKEN_A, 0, 4);
 
-        uploads.receive_chunk(1, chunk(0, b"ab")).unwrap();
-        assert_receiving(&uploads, 1, 2, 4);
+        uploads.receive_chunk(chunk(TOKEN_A, 0, b"ab")).unwrap();
+        assert_receiving(&uploads, TOKEN_A, 2, 4);
 
-        // Connection 2 attempts to start a separate upload.
-        let result = uploads.begin(2, root.path(), "second.txt", 4, |_| Ok(()));
+        // Attempt to start a separate upload with a different token.
+        let result = uploads.begin(TOKEN_B, root.path(), "second.txt", 4, |_| Ok(()));
         assert!(result.is_err());
-        assert_receiving(&uploads, 1, 2, 4);
+        assert_receiving(&uploads, TOKEN_A, 2, 4);
 
-        // Connection 1 should still be able to finish its original upload.
-        let ack = uploads.receive_chunk(1, chunk(2, b"cd")).unwrap();
+        // The original upload should still be able to finish.
+        let ack = uploads.receive_chunk(chunk(TOKEN_A, 2, b"cd")).unwrap();
         assert_eq!(ack.bytes_received, 4);
         assert_idle(&uploads);
     }
 
-    // The sender switches files mid-transfer without reconnecting.
+    // A new offer must never overwrite an active upload.
     #[test]
-    fn allows_same_connection_to_restart_upload() {
+    fn rejects_new_upload_with_same_token() {
         let root = tempfile::tempdir().unwrap();
         let uploads = UploadManager::default();
-        let (completed, result) = std::sync::mpsc::channel();
 
         // Partially upload the first file.
         uploads
-            .begin(1, root.path(), "first.txt", 4, |_| {
-                panic!("The abandoned upload should never complete");
-            })
-            .unwrap();
-        assert_receiving(&uploads, 1, 0, 4);
-
-        uploads.receive_chunk(1, chunk(0, b"ab")).unwrap();
-        assert_receiving(&uploads, 1, 2, 4);
-
-        // Restart with a different file on the same connection.
-        uploads
-            .begin(1, root.path(), "second.txt", 3, move |path| {
-                completed.send(fs::read(path).unwrap()).unwrap();
+            .begin(TOKEN_A, root.path(), "first.txt", 4, |path| {
+                assert_eq!(fs::read(path).unwrap(), b"abcd");
                 Ok(())
             })
             .unwrap();
-        assert_receiving(&uploads, 1, 0, 3);
+        assert_receiving(&uploads, TOKEN_A, 0, 4);
 
-        // The new upload should start at offset zero.
-        let ack = uploads.receive_chunk(1, chunk(0, b"xyz")).unwrap();
-        assert_eq!(ack.bytes_received, 3);
+        uploads.receive_chunk(chunk(TOKEN_A, 0, b"ab")).unwrap();
+        assert_receiving(&uploads, TOKEN_A, 2, 4);
+
+        // Reusing the token must not replace the original file.
+        let result = uploads.begin(TOKEN_A, root.path(), "second.txt", 3, |_| Ok(()));
+        assert!(result.is_err());
+        assert_receiving(&uploads, TOKEN_A, 2, 4);
+
+        // The original upload can still finish.
+        let ack = uploads.receive_chunk(chunk(TOKEN_A, 2, b"cd")).unwrap();
+        assert_eq!(ack.bytes_received, 4);
         assert_idle(&uploads);
-        assert_eq!(result.try_recv().unwrap(), b"xyz");
 
-        // Both temporary directories should have been cleaned up.
         assert!(root.path().read_dir().unwrap().next().is_none());
     }
 
@@ -548,15 +544,15 @@ mod state_transition_tests {
 
         // Successfully complete a single-chunk upload.
         uploads
-            .begin(1, root.path(), "file.txt", 3, |_| Ok(()))
+            .begin(TOKEN_A, root.path(), "file.txt", 3, |_| Ok(()))
             .unwrap();
-        assert_receiving(&uploads, 1, 0, 3);
+        assert_receiving(&uploads, TOKEN_A, 0, 3);
 
-        uploads.receive_chunk(1, chunk(0, b"abc")).unwrap();
+        uploads.receive_chunk(chunk(TOKEN_A, 0, b"abc")).unwrap();
         assert_idle(&uploads);
 
         // Simulate retransmission of the final chunk.
-        assert!(uploads.receive_chunk(1, chunk(0, b"abc")).is_err());
+        assert!(uploads.receive_chunk(chunk(TOKEN_A, 0, b"abc")).is_err());
         assert_idle(&uploads);
     }
 
@@ -567,14 +563,16 @@ mod state_transition_tests {
         let uploads = UploadManager::default();
 
         uploads
-            .begin(1, root.path(), "file.tar.gz", 3, |_| {
+            .begin(TOKEN_A, root.path(), "file.tar.gz", 3, |_| {
                 Err("Invalid archive".into())
             })
             .unwrap();
-        assert_receiving(&uploads, 1, 0, 3);
+        assert_receiving(&uploads, TOKEN_A, 0, 3);
 
         // The final chunk should propagate the callback's error.
-        let error = uploads.receive_chunk(1, chunk(0, b"abc")).unwrap_err();
+        let error = uploads
+            .receive_chunk(chunk(TOKEN_A, 0, b"abc"))
+            .unwrap_err();
         assert_eq!(error, "Invalid archive");
 
         // Cleanup should still occur despite the failure.
@@ -591,25 +589,29 @@ mod state_transition_tests {
 
         // Begin the first upload.
         uploads
-            .begin(1, root.path(), "first.txt", 4, |_| Ok(()))
+            .begin(TOKEN_A, root.path(), "first.txt", 4, |_| Ok(()))
             .unwrap();
-        assert_receiving(&uploads, 1, 0, 4);
+        assert_receiving(&uploads, TOKEN_A, 0, 4);
 
         // Partially receive the file.
-        uploads.receive_chunk(1, chunk(0, b"ab")).unwrap();
-        assert_receiving(&uploads, 1, 2, 4);
+        uploads.receive_chunk(chunk(TOKEN_A, 0, b"ab")).unwrap();
+        assert_receiving(&uploads, TOKEN_A, 2, 4);
 
         // Complete the first upload.
-        uploads.receive_chunk(1, chunk(2, b"cd")).unwrap();
+        uploads.receive_chunk(chunk(TOKEN_A, 2, b"cd")).unwrap();
         assert_idle(&uploads);
 
-        // Begin another upload from a different connection.
+        // Begin another upload with a fresh token.
         uploads
-            .begin(2, root.path(), "second.txt", 2, |_| Ok(()))
+            .begin(TOKEN_B, root.path(), "second.txt", 2, |_| Ok(()))
             .unwrap();
-        assert_receiving(&uploads, 2, 0, 2);
+        assert_receiving(&uploads, TOKEN_B, 0, 2);
 
-        uploads.receive_chunk(2, chunk(0, b"xy")).unwrap();
+        // A token from a completed upload must no longer be valid.
+        assert!(uploads.receive_chunk(chunk(TOKEN_A, 0, b"xy")).is_err());
+        assert_receiving(&uploads, TOKEN_B, 0, 2);
+
+        uploads.receive_chunk(chunk(TOKEN_B, 0, b"xy")).unwrap();
         assert_idle(&uploads);
     }
 
@@ -620,16 +622,16 @@ mod state_transition_tests {
         let uploads = UploadManager::default();
 
         uploads
-            .begin(1, root.path(), "file.txt", 4, |_| {
+            .begin(TOKEN_A, root.path(), "file.txt", 4, |_| {
                 panic!("An expired upload should never complete");
             })
             .unwrap();
 
-        uploads.receive_chunk(1, chunk(0, b"ab")).unwrap();
+        uploads.receive_chunk(chunk(TOKEN_A, 0, b"ab")).unwrap();
 
         // A recently active upload should survive cleanup.
         uploads.discard_idle_upload();
-        assert_receiving(&uploads, 1, 2, 4);
+        assert_receiving(&uploads, TOKEN_A, 2, 4);
 
         // Simulate inactivity without actually waiting 120 seconds.
         {
@@ -657,23 +659,23 @@ mod state_transition_tests {
         let staging_root = root.path().to_owned();
 
         uploads
-            .begin(1, root.path(), "first.txt", 3, move |_| {
+            .begin(TOKEN_A, root.path(), "first.txt", 3, move |_| {
                 // Postprocessing should run without holding the mutex.
                 let state = manager.state.try_lock().unwrap();
                 assert!(matches!(*state, UploadState::Finishing));
                 drop(state);
 
                 // The manager should still reject new uploads.
-                let result = manager.begin(2, &staging_root, "second.txt", 3, |_| Ok(()));
+                let result = manager.begin(TOKEN_B, &staging_root, "second.txt", 3, |_| Ok(()));
                 assert!(result.is_err());
 
                 Ok(())
             })
             .unwrap();
 
-        assert_receiving(&uploads, 1, 0, 3);
+        assert_receiving(&uploads, TOKEN_A, 0, 3);
 
-        uploads.receive_chunk(1, chunk(0, b"abc")).unwrap();
+        uploads.receive_chunk(chunk(TOKEN_A, 0, b"abc")).unwrap();
         assert_idle(&uploads);
     }
 
@@ -684,12 +686,12 @@ mod state_transition_tests {
         let uploads = UploadManager::default();
 
         uploads
-            .begin(1, root.path(), "first.txt", 6, |_| {
+            .begin(TOKEN_A, root.path(), "first.txt", 6, |_| {
                 panic!("A failed upload should never complete");
             })
             .unwrap();
-        uploads.receive_chunk(1, chunk(0, b"ab")).unwrap();
-        assert_receiving(&uploads, 1, 2, 6);
+        uploads.receive_chunk(chunk(TOKEN_A, 0, b"ab")).unwrap();
+        assert_receiving(&uploads, TOKEN_A, 2, 6);
 
         // Reopen the staged file read-only to force the next write to fail.
         {
@@ -700,15 +702,15 @@ mod state_transition_tests {
             upload.file = File::open(&upload.path).unwrap();
         }
 
-        assert!(uploads.receive_chunk(1, chunk(2, b"cd")).is_err());
+        assert!(uploads.receive_chunk(chunk(TOKEN_A, 2, b"cd")).is_err());
         assert_idle(&uploads);
         assert!(root.path().read_dir().unwrap().next().is_none());
 
         // Another client can immediately start and complete a fresh upload.
         uploads
-            .begin(2, root.path(), "second.txt", 2, |_| Ok(()))
+            .begin(TOKEN_B, root.path(), "second.txt", 2, |_| Ok(()))
             .unwrap();
-        let ack = uploads.receive_chunk(2, chunk(0, b"xy")).unwrap();
+        let ack = uploads.receive_chunk(chunk(TOKEN_B, 0, b"xy")).unwrap();
         assert_eq!(ack.bytes_received, 2);
         assert_idle(&uploads);
     }
@@ -720,14 +722,16 @@ mod state_transition_tests {
         let uploads = UploadManager::default();
 
         uploads
-            .begin(1, root.path(), "first.txt", 3, |_| {
+            .begin(TOKEN_A, root.path(), "first.txt", 3, |_| {
                 panic!("Simulated postprocessing panic");
             })
             .unwrap();
-        assert_receiving(&uploads, 1, 0, 3);
+        assert_receiving(&uploads, TOKEN_A, 0, 3);
 
         // The panic should be converted into a service error.
-        let error = uploads.receive_chunk(1, chunk(0, b"abc")).unwrap_err();
+        let error = uploads
+            .receive_chunk(chunk(TOKEN_A, 0, b"abc"))
+            .unwrap_err();
         assert!(error.contains("panicked"));
 
         // Normal cleanup should still occur.
@@ -736,9 +740,9 @@ mod state_transition_tests {
 
         // A subsequent upload should succeed.
         uploads
-            .begin(2, root.path(), "second.txt", 2, |_| Ok(()))
+            .begin(TOKEN_B, root.path(), "second.txt", 2, |_| Ok(()))
             .unwrap();
-        uploads.receive_chunk(2, chunk(0, b"xy")).unwrap();
+        uploads.receive_chunk(chunk(TOKEN_B, 0, b"xy")).unwrap();
         assert_idle(&uploads);
     }
 
@@ -752,7 +756,7 @@ mod state_transition_tests {
         // Prevent the staging directory from being created.
         fs::write(&staging_root, b"existing file").unwrap();
 
-        let result = uploads.begin(1, &staging_root, "file.txt", 3, |_| Ok(()));
+        let result = uploads.begin(TOKEN_A, &staging_root, "file.txt", 3, |_| Ok(()));
         assert!(result.is_err());
         assert_idle(&uploads);
 
@@ -762,9 +766,9 @@ mod state_transition_tests {
         // Resolve the filesystem issue and retry.
         fs::remove_file(&staging_root).unwrap();
         uploads
-            .begin(2, &staging_root, "file.txt", 3, |_| Ok(()))
+            .begin(TOKEN_B, &staging_root, "file.txt", 3, |_| Ok(()))
             .unwrap();
-        assert_receiving(&uploads, 2, 0, 3);
+        assert_receiving(&uploads, TOKEN_B, 0, 3);
     }
 
     // Two concurrent requests attempt to complete the same upload.
@@ -775,14 +779,14 @@ mod state_transition_tests {
         let (completed, result) = std::sync::mpsc::channel();
 
         uploads
-            .begin(1, root.path(), "file.txt", 4, move |path| {
+            .begin(TOKEN_A, root.path(), "file.txt", 4, move |path| {
                 completed.send(fs::read(path).unwrap()).unwrap();
                 Ok(())
             })
             .unwrap();
 
-        uploads.receive_chunk(1, chunk(0, b"ab")).unwrap();
-        assert_receiving(&uploads, 1, 2, 4);
+        uploads.receive_chunk(chunk(TOKEN_A, 0, b"ab")).unwrap();
+        assert_receiving(&uploads, TOKEN_A, 2, 4);
 
         // Synchronize both threads before submitting the final chunk.
         let barrier = std::sync::Barrier::new(2);
@@ -790,7 +794,7 @@ mod state_transition_tests {
         std::thread::scope(|scope| {
             let send_final_chunk = || {
                 barrier.wait();
-                uploads.receive_chunk(1, chunk(2, b"cd"))
+                uploads.receive_chunk(chunk(TOKEN_A, 2, b"cd"))
             };
 
             let first = scope.spawn(send_final_chunk);
