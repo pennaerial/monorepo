@@ -1,7 +1,7 @@
 use crate::config::{ConfigArgs, run_config};
 use crate::deps::{DepsArgs, run_deps};
 use crate::gateway::{self, State};
-use crate::{auth, flash, mesh, push, rootfs};
+use crate::{auth, flash, mesh, push, rootfs, ssh_config};
 use clap::{Parser, Subcommand};
 use std::error::Error;
 use std::path::PathBuf;
@@ -54,7 +54,7 @@ pub enum Commands {
         #[arg(long)]
         image: Option<PathBuf>,
     },
-    /// Share this laptop's internet with Pis over Ethernet and the mesh (Linux only)
+    /// Share this laptop's internet with Pis over Ethernet, USB-C and the mesh (Linux only)
     Gateway { state: State },
     /// Join or leave the Pi mesh on this laptop (Linux only)
     #[command(subcommand)]
@@ -64,6 +64,14 @@ pub enum Commands {
 
     /// Manage PennAiR authentication
     Auth(auth::AuthArgs),
+
+    /// Add ssh aliases for every drone: `ssh 9` picks Ethernet, USB-C or the mesh;
+    /// `ssh 9eth`, `ssh 9usb` and `ssh 9mesh` force one
+    SshConfig {
+        /// Remove the aliases and the include from ~/.ssh/config
+        #[arg(long)]
+        remove: bool,
+    },
 }
 
 impl PennairCli {
@@ -80,6 +88,7 @@ impl PennairCli {
             Commands::Mesh(command) => mesh::run(command),
             Commands::Rootfs(args) => rootfs::run(args, manifest),
             Commands::Auth(args) => auth::run(args),
+            Commands::SshConfig { remove } => ssh_config::run(remove),
         }
     }
 }
