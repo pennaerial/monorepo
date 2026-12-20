@@ -4,11 +4,17 @@ module upload_interfaces {
       const uint32 MAX_CHUNK_SIZE = 2097152;
     };
     struct UploadChunk_Request {
+      // Token returned by the agent when the upload was accepted.
+      uint8 upload_token[32];
       // Byte position of this chunk in the complete file.
       uint64 chunk_offset;
       sequence<uint8, 2097152> chunk_bytes;
     };
     struct UploadChunk_Response {
+      // true if uploaded chunk was received successfully
+      boolean success;
+      // Associated message with successful/failed chunk upload
+      string message;
       // Total bytes the Pi has written for this upload.
       uint64 bytes_received;
     };

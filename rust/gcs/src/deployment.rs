@@ -30,12 +30,12 @@ pub async fn upload_archive(
     // wait for service advertisements with a configurable timeout instead
     // of implementing their own polling and retry logic.
     let mut retries = 50;
-    let max_chunk_bytes = loop {
+    let upload_response = loop {
         match node
             .call_service_by_type::<BeginArchiveUpload>(&request, Duration::from_secs(30))
             .await
         {
-            Ok(response) => break response.max_chunk_bytes,
+            Ok(response) => break response,
             Err(NodeError::ServiceNotAdvertised(_)) if retries > 0 => {
                 retries -= 1;
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -47,7 +47,8 @@ pub async fn upload_archive(
     upload_chunks(
         node,
         archive_size_bytes,
-        max_chunk_bytes,
+        upload_response.upload_token,
+        upload_response.max_chunk_bytes,
         Duration::from_secs(15 * 60),
         read_chunk,
         report_progress,

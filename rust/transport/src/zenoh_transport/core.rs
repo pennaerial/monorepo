@@ -1,20 +1,15 @@
+use crate::ServiceCallback;
 use ros_interfaces::{RosMessage, RosService};
 use std::marker::PhantomData;
 use std::time::Duration;
+use tokio::task::JoinHandle;
 use zenoh::{
     Session,
-    config::Config,
     handlers::FifoChannelHandler,
     pubsub::{Publisher, Subscriber},
-    query::{Querier, Query, Queryable},
+    query::Querier,
     sample::Sample,
 };
-
-pub async fn open_peer(config: Option<Config>) -> zenoh::Result<zenoh::Session> {
-    let mut config = config.unwrap_or_default();
-    config.insert_json5("mode", "\"peer\"")?;
-    zenoh::open(config).await
-}
 
 fn require_concrete_key(key: &str) -> zenoh::Result<()> {
     if key.contains('*') {
@@ -60,20 +55,46 @@ pub async fn create_querier<S: RosService>(
     Ok(ZenohQuerier::new(querier))
 }
 
-pub async fn create_queryable<S: RosService>(
+pub async fn create_queryable_async<S: RosService>(
     session: &Session,
     service: &str,
-    callback: Box<dyn Fn(S::Request) -> S::Response + Send + Sync>,
+    callback: impl ServiceCallback<S>,
 ) -> zenoh::Result<ZenohQueryable<S>> {
     require_concrete_key(service)?;
     let queryable = session.declare_queryable(service.to_owned()).await?;
-    Ok(ZenohQueryable::new(queryable, callback))
+
+    let task = tokio::spawn(async move {
+        loop {
+            let query = queryable.recv_async().await?;
+
+            let Some(payload) = query.payload() else {
+                continue;
+            };
+
+            let Ok(request) = S::Request::deserialize(&payload.to_bytes()) else {
+                continue;
+            };
+
+            let response = callback(request).await;
+
+            let Ok(bytes) = response.serialize() else {
+                continue;
+            };
+
+            query.reply(queryable.key_expr(), bytes).await?;
+        }
+    });
+
+    Ok(ZenohQueryable {
+        task,
+        _marker: PhantomData,
+    })
 }
 
 /// Struct that adapts zenoh publishers to generated ros interfaces
 pub struct ZenohPublisher<T: RosMessage> {
     publisher: Publisher<'static>,
-    _marker: PhantomData<T>,
+    _marker: PhantomData<fn() -> T>, // allows for Sync
 }
 
 impl<T: RosMessage> ZenohPublisher<T> {
@@ -83,17 +104,20 @@ impl<T: RosMessage> ZenohPublisher<T> {
             _marker: PhantomData,
         }
     }
+}
 
-    pub async fn publish(&self, message: T) -> zenoh::Result<()> {
+impl<T: RosMessage> crate::Publisher<T> for ZenohPublisher<T> {
+    async fn publish_async(&self, message: T) -> crate::Result<()> {
         let bytes = message.serialize()?;
-        self.publisher.put(bytes).await
+        self.publisher.put(bytes).await?;
+        Ok(())
     }
 }
 
 /// Struct that adapts zenoh subscribers to generated ros interfaces
 pub struct ZenohSubscriber<T: RosMessage> {
     subscriber: Subscriber<FifoChannelHandler<Sample>>,
-    _marker: PhantomData<T>,
+    _marker: PhantomData<fn() -> T>,
 }
 
 impl<T: RosMessage> ZenohSubscriber<T> {
@@ -103,105 +127,67 @@ impl<T: RosMessage> ZenohSubscriber<T> {
             _marker: PhantomData,
         }
     }
+}
 
-    /// waits for next message and tries to deserialize it
-    pub async fn recv(&self) -> zenoh::Result<T> {
+impl<T: RosMessage> crate::Subscriber<T> for ZenohSubscriber<T> {
+    async fn recv_async(&self) -> crate::Result<T> {
         let sample = self.subscriber.recv_async().await?;
         let bytes = sample.payload().to_bytes();
-        Ok(
-            T::deserialize(bytes.as_ref()).map_err(|source| SubscriberDecodeError {
-                key: sample.key_expr().to_string(),
-                expected_type: T::TYPE_NAME,
-                payload_len: bytes.len(),
-                source: source.into(),
-            })?,
-        )
-    }
-}
-
-#[derive(Debug)]
-struct SubscriberDecodeError {
-    key: String,
-    expected_type: &'static str,
-    payload_len: usize,
-    source: zenoh::Error,
-}
-
-impl std::fmt::Display for SubscriberDecodeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "failed to decode {} CDR bytes on `{}` as `{}`: {}",
-            self.payload_len, self.key, self.expected_type, self.source
-        )
-    }
-}
-
-impl std::error::Error for SubscriberDecodeError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(self.source.as_ref())
+        Ok(T::deserialize(bytes.as_ref())?)
     }
 }
 
 /// Struct that adapts zenoh querier to ros interface service clients
-pub struct ZenohQuerier<S: RosService> {
+pub struct ZenohQuerier<T: RosService> {
     querier: Querier<'static>,
-    _marker: PhantomData<S>,
+    _marker: PhantomData<fn() -> T>,
 }
 
-impl<S: RosService> ZenohQuerier<S> {
+impl<T: RosService> ZenohQuerier<T> {
     fn new(querier: Querier<'static>) -> Self {
         ZenohQuerier {
             querier,
             _marker: PhantomData,
         }
     }
+}
 
-    pub async fn send_request(&self, req: S::Request) -> zenoh::Result<S::Response> {
+impl<T: RosService> crate::Client<T> for ZenohQuerier<T> {
+    async fn send_req_async(&self, req: T::Request) -> crate::Result<T::Response> {
         let bytes = req.serialize()?;
         let reply_recv = self.querier.get().payload(bytes).await?;
 
         // to maintain single request single response architecture, return just one response to
         // caller
         let reply = reply_recv.recv_async().await?;
-        let sample = reply.into_result()?;
+        let sample = reply.into_result().map_err(crate::Error::request_failed)?;
 
-        Ok(S::Response::deserialize(
+        Ok(T::Response::deserialize(
             sample.payload().to_bytes().as_ref(),
         )?)
     }
 }
 
 /// Struct that adapts a zenoh queryable to ros interface service servers
-pub struct ZenohQueryable<S: RosService> {
-    queryable: Queryable<FifoChannelHandler<Query>>,
-    callback: Box<dyn Fn(S::Request) -> S::Response + Send + Sync>,
-    _marker: PhantomData<S>,
+pub struct ZenohQueryable<T: RosService> {
+    task: JoinHandle<crate::Result<()>>,
+    _marker: PhantomData<fn() -> T>,
 }
 
-impl<S: RosService> ZenohQueryable<S> {
-    fn new(
-        queryable: Queryable<FifoChannelHandler<Query>>,
-        callback: Box<dyn Fn(S::Request) -> S::Response + Send + Sync>,
-    ) -> Self {
-        ZenohQueryable {
-            queryable,
-            callback,
-            _marker: PhantomData,
+impl<T: RosService> crate::Service for ZenohQueryable<T> {
+    async fn stop(mut self) -> crate::Result<()> {
+        self.task.abort();
+
+        match (&mut self.task).await {
+            Ok(result) => result,
+            Err(e) if e.is_cancelled() => Ok(()),
+            Err(e) => Err(crate::Error::backend(e)),
         }
     }
+}
 
-    /// waits for next query, runs service callback, and returns S::Response to original query
-    pub async fn handle_next(&self) -> zenoh::Result<()> {
-        let query = self.queryable.recv_async().await?;
-        let payload = query.payload().ok_or("Missing request payload")?;
-        let request = S::Request::deserialize(&payload.to_bytes())?;
-        let response = (self.callback)(request);
-        let response_bytes = response.serialize()?;
-
-        query
-            .reply(self.queryable.key_expr(), response_bytes)
-            .await?;
-        Ok(())
+impl<T: RosService> Drop for ZenohQueryable<T> {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }
