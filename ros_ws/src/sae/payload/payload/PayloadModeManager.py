@@ -31,7 +31,7 @@ class PayloadModeManager(ModeManager):
 
     def spin_once(self) -> None:
         current_time = time()
-        if self.active_mode is None:
+        if self.active_mode_label is None:
             self.switch_mode("start")
         self.run_active_mode(current_time)
 
