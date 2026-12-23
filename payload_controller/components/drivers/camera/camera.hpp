@@ -7,7 +7,9 @@
 
 namespace drivers
 {
-// Latest estimated world position in metres (Z-up), with independent reader cursors.
+// Latest world position of the payload's base_link/IMU origin in metres (Z-up), measured by the
+// camera, with independent reader cursors.
+// start() subscribes to the Pi's AprilTag localizer over DDS; its callback is the only producer.
 // Producers only write the cache; the estimator owns all EKF state.
 class Camera
 {

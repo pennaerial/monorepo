@@ -9,6 +9,7 @@
 #include <tuple>
 #include <type_traits>
 
+#include "geometry_msgs/msg/Vector3.h"
 #include "payload_interfaces/msg/MotorState.h"
 #include "sensor_msgs/msg/Imu.h"
 
@@ -138,7 +139,8 @@ enum class TopicId : uint16_t {
   IMU_WRITER = 0x00,
   IMU_READER,
   MOTOR_STATE_WRITER,
-  MOTOR_STATE_READER
+  MOTOR_STATE_READER,
+  CAMERA_POSITION_READER
 };
 
 constexpr uint16_t to_underlying(TopicId topic_id)
@@ -191,6 +193,21 @@ constexpr auto TYPED_TOPICS = std::tuple{
         "Motor State Reader",
         "rt/motor_state",
         "payload_interfaces::msg::dds_::MotorState_",
+        Topic::Direction::READER
+    ),
+    // Payload base_link (IMU origin) world position computed on the Pi from AprilTag detections
+    // (ROS topic /camera_position, published by payload's apriltag_localizer). Plain Vector3, the
+    // same type the camera cache stores; PointStamped is avoided because microxrceddsgen rejects
+    // its `point` field for differing from its type name `Point` only in case.
+    make_topic<
+        geometry_msgs_msg_Vector3,
+        geometry_msgs_msg_Vector3_size_of_topic,
+        geometry_msgs_msg_Vector3_serialize_topic,
+        geometry_msgs_msg_Vector3_deserialize_topic>(
+        TopicId::CAMERA_POSITION_READER,
+        "Camera Position Reader",
+        "rt/camera_position",
+        "geometry_msgs::msg::dds_::Vector3_",
         Topic::Direction::READER
     )
 };
