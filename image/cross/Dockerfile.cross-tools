@@ -1,0 +1,25 @@
+FROM ubuntu:24.04
+
+# Native build tools for an ARM64 sysroot mounted at /sysroot.
+RUN test "$(dpkg --print-architecture)" = amd64 \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates file \
+        gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+        ccache cmake make ninja-build pkg-config protobuf-compiler \
+        colcon python3-colcon-bash python3-colcon-ros python3-colcon-package-selection \
+        python3-colcon-parallel-executor python3-colcon-recursive-crawl \
+        python3 python3-pip python3-setuptools python3-wheel \
+        python3-catkin-pkg python3-empy python3-jinja2 python3-lark \
+        python3-numpy python3-typeguard python3-yaml \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV ROS_DISTRO=jazzy
+ENV PYTHONPATH=/sysroot/opt/ros/${ROS_DISTRO}/lib/python3.12/site-packages
+
+# Keep compiled objects in the persistent colcon build volume.
+ENV CMAKE_C_COMPILER_LAUNCHER=ccache \
+    CMAKE_CXX_COMPILER_LAUNCHER=ccache \
+    CCACHE_DIR=/workspace/build/.ccache
+
+WORKDIR /workspace
