@@ -2,6 +2,8 @@
 
 # Enable colored ROS console logs unless explicitly overridden.
 export RCUTILS_COLORIZED_OUTPUT="${RCUTILS_COLORIZED_OUTPUT:-1}"
+# Cyclone DDS is required for ROS 2 services to pass through zenoh-bridge-ros2dds.
+export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}"
 
 export PENNAIR_MONOREPO_PATH="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)" # current dir of dev_env.sh
 export PENNAIR_ROS_WS_PATH="${PENNAIR_MONOREPO_PATH}/ros_ws"

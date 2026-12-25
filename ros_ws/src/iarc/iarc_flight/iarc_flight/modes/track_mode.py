@@ -77,18 +77,22 @@ class TrackParams(ParamsBase):
     stop_on: list[Literal["service", "rtk_loss", "drone_loss"]] = []
     gps_topic: str | None = None  # None = PX4's vehicle_gps_position
     gps_timeout: float = Field(default=1.0, gt=0)  # s
-    # Other drones to avoid, e.g. [uav_0, uav_1, uav_2]; our own name is skipped
-    avoid: list[str] = []
-    # m, drone_loss only for drones last seen above this (one on the ground can't hit us)
-    lost_min_height: float = Field(default=0.3, ge=0)
-    # s, hold at the start for every drone in avoid to be heard, then drone_loss. Without
-    # drone_loss in stop_on it keeps holding, warning which drones are missing
+    # Avoid any armed drone discovered on /shared/drone_state
+    avoid: bool = False
+    # Number of other drones that must be heard before starting (0 = don't wait)
+    expect_drones: int = Field(default=0, ge=0)
+    # s, hold at the start until we have a GPS origin and expect_drones peers are heard, then fire
+    # drone_loss. Without drone_loss in stop_on it keeps holding and warning
     avoid_wait: float = Field(default=5.0, gt=0)
 
     @model_validator(mode="after")
-    def _avoid_needs_cbf_mpc(self) -> "TrackParams":
+    def _check_avoid(self) -> "TrackParams":
+        if self.expect_drones > 0 and not self.avoid:
+            raise ValueError("expect_drones > 0 needs avoid: true")
         if self.avoid and not isinstance(self.controller, CBFMPCConfig):
             raise ValueError("avoid needs controller type cbf_mpc, the only one that avoids drones")
+        if "drone_loss" in self.stop_on and not self.avoid:
+            raise ValueError("stop_on drone_loss needs avoid: true")
         return self
 
 
@@ -114,6 +118,7 @@ class TrackMode(Mode[UAV, TrackParams]):
         planner()
         self.planning: tuple[Future, np.ndarray, float] | None = None  # (build, hold pos, yaw)
         self.plan_start = 0.0  # perf_counter when planning began
+        self.wait_start: float | None = None  # perf_counter when waiting for peers began
         self.plan_time = 0.0  # s spent building the trajectory
         self.t = 0.0
         self.errors: list[float] = []
@@ -124,7 +129,6 @@ class TrackMode(Mode[UAV, TrackParams]):
             self.rtk = RtkMonitor.get(node, vehicle, params.gps_topic, params.gps_timeout)
         # Always share our state so others can avoid us, even if we avoid nobody
         self.share = DroneShare.get(node, vehicle)
-        self.share.follow(params.avoid)
 
     @override
     def on_enter(self) -> None:
@@ -197,8 +201,9 @@ class TrackMode(Mode[UAV, TrackParams]):
             self.stop_planner.step(state)
 
     def other_drones(self) -> list[DronePrediction]:
-        """Other drones' predicted paths for the controller. With drone_loss in stop_on, fires it if
-        they can't be placed; without it, silent drones are left out until they are heard again."""
+        """Other armed drones' predicted paths for the controller. With drone_loss in stop_on, fires
+        it if they can't be placed or an armed drone goes silent; without it, silent drones drop out
+        until they are heard again."""
         c = self.params.controller
         if not self.params.avoid or not isinstance(c, CBFMPCConfig):
             return []
@@ -213,29 +218,28 @@ class TrackMode(Mode[UAV, TrackParams]):
             return []
         if not stops:
             return drones
-        lost = [
-            name
-            for name in self.share.lost(self.params.lost_min_height)
-            if name in self.params.avoid
-        ]
+        lost = self.share.lost()
         if lost:
-            self.trigger.fire("drone_loss", f"{', '.join(lost)} went silent while flying")
+            self.trigger.fire("drone_loss", f"{', '.join(lost)} went silent while armed")
             return []
         return drones
 
     def waiting_for_drones(self) -> bool:
-        """True while other drones can't be avoided yet: no GPS origin to place them, or a drone in
-        avoid never heard. After avoid_wait s fires drone_loss, or without it keeps holding."""
+        """True while other drones can't be avoided yet: no GPS origin to place them, or fewer than
+        expect_drones other drones are fresh. After avoid_wait s fires drone_loss, or without it
+        keeps holding."""
         if not self.params.avoid:
             return False
-        unheard = self.share.unheard(self.params.avoid)
+        heard = self.share.fresh_names()
         if not self.share.has_origin():
             why = "no GPS origin, can't place other drones"
-        elif unheard:
-            why = f"{', '.join(unheard)} never heard"
+        elif len(heard) < self.params.expect_drones:
+            why = f"only {len(heard)}/{self.params.expect_drones} other drones heard"
         else:
             return False
-        if time.perf_counter() - self.plan_start > self.params.avoid_wait:
+        if self.wait_start is None:
+            self.wait_start = time.perf_counter()
+        if time.perf_counter() - self.wait_start > self.params.avoid_wait:
             if "drone_loss" in self.params.stop_on:
                 self.trigger.fire("drone_loss", why)
             else:

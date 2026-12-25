@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-from time import time
+from time import monotonic
 
 from vehicle_common.mission_loader import RuntimeMission, get_mission_path
 from vehicle_common.mode_manager import ModeManager
@@ -30,7 +30,7 @@ class PayloadModeManager(ModeManager):
         return payload_mission.ParamListener(self).get_params()
 
     def spin_once(self) -> None:
-        current_time = time()
+        current_time = monotonic()
         if self.active_mode is None:
             self.switch_mode("start")
         self.run_active_mode(current_time)

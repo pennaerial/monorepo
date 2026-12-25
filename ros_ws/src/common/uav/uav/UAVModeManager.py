@@ -1,4 +1,4 @@
-from time import time
+from time import monotonic
 
 from px4_msgs.msg import VehicleStatus
 from std_srvs.srv import Trigger
@@ -11,6 +11,8 @@ from uav.vehicles.AirframeClass import AirframeClass
 from uav.vehicles.Multicopter import Multicopter
 from uav.vehicles.UAV import UAV
 from uav.vehicles.VTOL import VTOL
+
+POST_DISARM_GRACE = 1.0  # s, stay up after disarm so DroneShare broadcasts armed=False
 
 
 class UAVModeManager(ModeManager):
@@ -50,6 +52,7 @@ class UAVModeManager(ModeManager):
             self.vehicle = Multicopter(self, **vehicle_kwargs)
 
         self.get_logger().info("Mission Node has started.")
+        self._disarmed_at: float | None = None
         self.setup_modes(mission_spec)
 
     def load_params(self) -> uav_mission.Params:
@@ -77,7 +80,7 @@ class UAVModeManager(ModeManager):
         return response
 
     def spin_once(self) -> None:
-        current_time = time()
+        current_time = monotonic()
         if self.vehicle is None:
             return
 
@@ -106,23 +109,28 @@ class UAVModeManager(ModeManager):
 
         if self.vehicle.arm_state != VehicleStatus.ARMING_STATE_ARMED:
             self.get_logger().info(f"UAV is not armed. Current arm state: {self.vehicle.arm_state}")
-            if (
+            landed = (
                 self.active_mode is not None
                 and isinstance(self.get_active_mode(), LandingMode)
                 and self.vehicle.nav_state != VehicleStatus.NAVIGATION_STATE_AUTO_LAND
-            ):
-                self.get_logger().info("Successfully Landed UAV")
-                self.get_logger().info("Finishing Mission")
-                self.destroy_node()
-                return
-
-            if self.vehicle.attempted_takeoff and self.active_mode is not None:
-                self.get_logger().error(
-                    "UAV disarmed unexpectedly after takeoff attempt. Terminating to prevent infinite cycle."
-                )
-                self.get_logger().error(
-                    "This usually indicates preflight check failures or PX4 safety triggers."
-                )
+            )
+            unexpected = self.vehicle.attempted_takeoff and self.active_mode is not None
+            if self._disarmed_at is not None or landed or unexpected:
+                if self._disarmed_at is None:
+                    self._disarmed_at = current_time
+                    if landed:
+                        self.get_logger().info("Successfully Landed UAV")
+                    else:
+                        self.get_logger().error(
+                            "UAV disarmed unexpectedly after takeoff attempt. Terminating to prevent infinite cycle."
+                        )
+                        self.get_logger().error(
+                            "This usually indicates preflight check failures or PX4 safety triggers."
+                        )
+                if current_time - self._disarmed_at < POST_DISARM_GRACE:
+                    return
+                if landed:
+                    self.get_logger().info("Finishing Mission")
                 self.destroy_node()
                 return
 
@@ -130,6 +138,8 @@ class UAVModeManager(ModeManager):
             self.get_logger().info("Arming UAV")
             self.start_time = current_time
             return
+
+        self._disarmed_at = None
 
         if self.vehicle.local_position is None or self.vehicle.global_position is None:
             return
