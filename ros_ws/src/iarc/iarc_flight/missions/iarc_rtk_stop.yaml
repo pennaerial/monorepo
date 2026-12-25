@@ -31,6 +31,7 @@ modes:
         max_speed: 6.0
         accel_weight: 0.5
         jerk_weight: 0.0
+      avoid: true
       stop_on: [service, rtk_loss]
       gps_topic: spoof/vehicle_gps_position # SITL spoof
     transitions:

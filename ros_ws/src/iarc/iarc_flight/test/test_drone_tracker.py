@@ -14,7 +14,12 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from iarc_flight.runtime.drone_tracker import R_EARTH, DroneTracker, from_local, to_local
+from iarc_flight.runtime.drone_tracker import (
+    R_EARTH,
+    DroneTracker,
+    from_local,
+    to_local,
+)
 
 ORIGIN = (39.9522, -75.1932, 10.0)  # our EKF origin: lat, lon (deg), alt AMSL (m)
 
@@ -37,17 +42,27 @@ def state(
     eph=0.0,
     epv=0.0,
     armed=True,
+    tracking=False,
+    plan_dt=0.0,
+    plan_north=(),
+    plan_east=(),
+    plan_down=(),
 ):
     lat, lon, alt = at(north, east, up)
     return SimpleNamespace(
         vehicle_name=name,
         armed=armed,
+        tracking=tracking,
         lat=lat,
         lon=lon,
         alt=alt,
         eph=eph,
         epv=epv,
         velocity_ned=list(vel),
+        plan_dt=plan_dt,
+        plan_north=list(plan_north),
+        plan_east=list(plan_east),
+        plan_down=list(plan_down),
     )
 
 
@@ -211,3 +226,53 @@ class TestPredictions:
         t.update(bad, now=1.0)
         assert t.fresh_names(now=1.0) == []
         assert predictions(t, now=1.0) == []
+
+    # Shared relative 3D plans are shifted forward by age and hold at the last planned point
+    def test_shared_plan_replaces_constant_velocity_and_shifts_by_age(self):
+        t = DroneTracker(timeout=0.5, gap_warn=0.15, own_name="uav_2")
+        msg = state(
+            "uav_1",
+            north=1.0,
+            east=2.0,
+            up=3.0,
+            tracking=True,
+            plan_dt=0.1,
+            plan_north=[0.0, 1.0, 2.0],
+            plan_east=[0.0, 0.0, 0.0],
+            plan_down=[0.0, 0.0, 0.0],
+        )
+        t.update(msg, now=10.0)
+        (d,) = t.predictions(10.05, ORIGIN, np.zeros(3), 0.1, 2, None, (0.0, 0.0))
+        # At age=0.05 -> 0.5 m north offset; +0.1 -> 1.5 m; +0.2 -> clamped at 2.0 m
+        np.testing.assert_allclose(d.q[0], [1.5, 2.5, 3.0], atol=1e-6)
+        np.testing.assert_allclose(d.q[1], [2.0, 2.0, 2.0], atol=1e-6)
+        np.testing.assert_allclose(d.q[2], [-3.0, -3.0, -3.0], atol=1e-6)
+        assert d.yields is False  # uav_1 has lower ID than uav_2
+
+    # Lowest ID wins: higher-ID tracking drone yields to us, non-tracking drone never yields,
+    # and predictions stay sorted closest first
+    def test_priority_by_drone_id_and_tracking_flag(self):
+        t = DroneTracker(timeout=0.5, gap_warn=0.15, own_name="uav_2")
+        t.update(state("uav_3", east=1.0, tracking=True), now=1.0)  # higher ID, tracking -> yields
+        t.update(state("uav_4", east=2.0, tracking=False), now=1.0)  # not tracking -> must avoid
+        t.update(state("uav_1", east=5.0, tracking=True), now=1.0)  # lower ID -> must avoid
+        preds = t.predictions(1.0, ORIGIN, np.zeros(3), 0.1, 5, None, (0.0, 0.0))
+        assert [(d.name, d.yields) for d in preds] == [
+            ("uav_3", True),
+            ("uav_4", False),
+            ("uav_1", False),
+        ]
+
+    # Malformed or non-finite plans are rejected
+    def test_rejects_malformed_or_nan_plan(self):
+        t = DroneTracker(timeout=0.5, gap_warn=0.15)
+        bad_len = state(
+            "uav_1", plan_dt=0.1, plan_north=[0.0, 1.0], plan_east=[0.0], plan_down=[0.0]
+        )
+        bad_dt = state("uav_1", plan_dt=0.0, plan_north=[0.0], plan_east=[0.0], plan_down=[0.0])
+        bad_nan = state(
+            "uav_1", plan_dt=0.1, plan_north=[float("nan")], plan_east=[0.0], plan_down=[0.0]
+        )
+        for bad in (bad_len, bad_dt, bad_nan):
+            assert t.update(bad, now=1.0) is None
+        assert t.fresh_names(now=1.0) == []
