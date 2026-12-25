@@ -5,14 +5,24 @@ from collections.abc import Sequence
 from typing import Literal
 
 import numpy as np
+from pydantic import Field
 
-from iarc_flight.controllers.base import Controller, DronePrediction
-from iarc_flight.controllers.mpc import MPCConfig
+from iarc_flight.controllers.base import Controller, ControllerConfigBase, DronePrediction
 from iarc_flight.trajectories.base import Trajectory, TrajectoryPoint
 
 
-class QuickMPCConfig(MPCConfig):
-    type: Literal["quick_mpc"] = "quick_mpc"  # type: ignore[assignment]
+class QuickMPCConfig(ControllerConfigBase):
+    type: Literal["quick_mpc"] = "quick_mpc"
+    dt: float = Field(default=0.1, gt=0)  # s, matches the 10 Hz mode update
+    horizon: int = Field(default=20, ge=1)  # steps, so 2 s ahead
+    max_tilt_deg: float = Field(default=30.0, gt=0, lt=90)  # sets the horizontal accel limit
+    max_vertical_accel: float = Field(default=4.0, gt=0)  # m/s^2
+    max_speed: float = Field(default=3.0, gt=0)  # m/s per axis
+    position_weight: float = Field(default=10.0, ge=0)
+    # Per axis (x, y, z), overrides position_weight
+    position_weights: tuple[float, float, float] | None = None
+    velocity_weight: float = Field(default=1.0, ge=0)
+    accel_weight: float = Field(default=0.5, ge=0)
 
     def build(self) -> QuickMPCController:
         return QuickMPCController(self)

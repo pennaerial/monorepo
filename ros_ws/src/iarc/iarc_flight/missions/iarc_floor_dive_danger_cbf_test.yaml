@@ -1,5 +1,5 @@
 # DANGER: SITL only. The reference dives to z = +0.5 (NED), half a metre BELOW the floor.
-# Only the cbf_mpc ground barrier (h_min) keeps the drone in the air: with plain mpc it hits the ground.
+# Only the MPC floor barrier (h_min) keeps the drone in the air: with h_min: null it hits the ground.
 modes:
   start:
     mode: uav.VerticalTakeoffMode
@@ -22,7 +22,7 @@ modes:
           - {x: 3, y: 0, z: 0.5, yaw: 0.0, mode: standard}
           - {x: 6, y: 0, z: -3, yaw: 0.0, mode: standard}
       controller:
-        type: cbf_mpc # MPC limits should be set higher than trajectory constraints to avoid saturating the controller
+        type: mpc # MPC limits should be set higher than trajectory constraints to avoid saturating the controller
         max_speed: 3.0
         max_vertical_accel: 3.0
         h_min: 0.5

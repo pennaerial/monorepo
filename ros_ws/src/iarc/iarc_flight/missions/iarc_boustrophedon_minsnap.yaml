@@ -39,6 +39,8 @@ modes:
         type: mpc
         max_speed: 7.0
         max_vertical_accel: 5.0
+        accel_weight: 0.5
+        jerk_weight: 0.0
     transitions:
       complete: land
 

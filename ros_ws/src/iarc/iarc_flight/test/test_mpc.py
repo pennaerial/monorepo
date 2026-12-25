@@ -1,16 +1,17 @@
-"""Tests for cbf_mpc, the MPC with control barrier functions (CBFs) on the floor and other drones.
+"""Tests for controllers/mpc.py, the unified linear MPC with optional floor and drone CBFs.
 
 The floor margin is h = -z - h_min (local NED, so z is negative above the takeoff point). Each
 plan step must satisfy h[k+1] >= (1 - gamma_g) * h[k] - s[k] with slack s >= 0 costing rho * s,
 which lets the drone approach the floor but only ever slower as it gets close.
 
 Other drones come in through step(..., drones=[...]), one DronePrediction per drone in our local
-NED: (3, N+1) predicted positions plus how far off they may be. Each gets a flat wall per plan step and the same rule, with slack s_d.
+NED: (3, N+1) predicted positions plus how far off they may be. Each gets a flat wall per plan
+step and the same rule, with slack s_d.
 
 The closed-loop tests fly a simulated drone whose acceleration lags the command by 80 ms (a
 stand-in for PX4 and the motors, which the MPC does not model), integrated at 1 kHz.
 
-No ROS needed, except test_mission_yaml_selects_cbf_mpc, which skips itself without it.
+No ROS needed, except test_mission_yaml_selects_mpc, which skips itself without it.
 """
 
 from __future__ import annotations
@@ -23,13 +24,12 @@ import pytest
 cp = pytest.importorskip("cvxpy")
 
 from iarc_flight.controllers.base import DronePrediction  # noqa: E402
-from iarc_flight.controllers.cbf_mpc import (  # noqa: E402
+from iarc_flight.controllers.mpc import (  # noqa: E402
     PARKED_C,
-    CBFMPCConfig,
+    MPCConfig,
     linearize_drone_cbf,
-    predict_constant_velocity,
 )
-from iarc_flight.controllers.mpc import MPCConfig  # noqa: E402
+from iarc_flight.runtime.drone_tracker import predict_constant_velocity  # noqa: E402
 from iarc_flight.trajectories.base import Trajectory, TrajectoryPoint  # noqa: E402
 from iarc_flight.trajectories.hold import Hold  # noqa: E402
 
@@ -37,19 +37,14 @@ from iarc_flight.trajectories.hold import Hold  # noqa: E402
 UNDER_FLOOR = np.array([0.0, 0.0, -0.1])
 
 
-# A cbf_mpc controller, with any config fields overridden
+# An MPC controller, with any config fields overridden
 def build(**overrides):
-    return CBFMPCConfig(**overrides).build()
+    return MPCConfig(**overrides).build()
 
 
-# Plain MPC with cbf_mpc's default MPC settings, so only the barriers differ
+# Plain MPC with barriers disabled, matching MPCConfig's tracking weights
 def plain_mpc():
-    c = CBFMPCConfig()
-    return MPCConfig(
-        accel_weight=c.accel_weight,
-        max_vertical_accel=c.max_vertical_accel,
-        jerk_weight=c.jerk_weight,
-    ).build()
+    return build(h_min=None, max_drones=0)
 
 
 # State [x, y, z, vx, vy, vz] at a height above the takeoff point (z = -height)
@@ -65,16 +60,13 @@ def planned_heights(controller) -> np.ndarray:
 class LevelLine(Trajectory):
     """Constant velocity at a constant height, far from the floor."""
 
-    # Fly at this height with this constant velocity
     def __init__(self, height: float = 3.0, vel=(1.5, 0.5, 0.0)) -> None:
         self.height, self.vel = height, np.asarray(vel, float)
 
-    # Straight line from (0, 0, -height), yaw fixed at 0.25 rad
     def sample(self, t: float) -> TrajectoryPoint:
         p = self.vel * t + np.array([0.0, 0.0, -self.height])
         return TrajectoryPoint(p, self.vel.copy(), np.zeros(3), 0.25)
 
-    # Never finishes
     def done(self, t: float) -> bool:
         return False
 
@@ -83,11 +75,9 @@ class Dive(Trajectory):
     """North at 1 m/s while the height goes 3 m -> 0.1 m -> 3 m over T seconds, like a min-snap
     overshoot or a keyframe placed too low."""
 
-    # Dive from top to bottom and back over T seconds
     def __init__(self, T: float = 6.0, top: float = 3.0, bottom: float = 0.1) -> None:
         self.T, self.top, self.bottom = T, top, bottom
 
-    # Cosine-shaped height while moving north at 1 m/s, then hold the end point
     def sample(self, t: float) -> TrajectoryPoint:
         t = min(max(t, 0.0), self.T)
         w, amp = 2 * math.pi / self.T, 0.5 * (self.top - self.bottom)
@@ -99,7 +89,6 @@ class Dive(Trajectory):
             np.array([t, 0.0, -h]), np.array([moving, 0.0, -hd]), np.array([0.0, 0.0, -hdd]), 0.0
         )
 
-    # Done once the dive is over
     def done(self, t: float) -> bool:
         return t >= self.T
 
@@ -121,7 +110,6 @@ def simulate(controller, trajectory, duration=8.0, start_height=3.0, tau=0.08, s
 
 # Make every solve on this controller raise SolverError
 def break_solver(controller, monkeypatch):
-    # Stand-in for problem.solve that always fails
     def fail(*args, **kwargs):
         raise cp.SolverError("forced failure")
 
@@ -131,8 +119,8 @@ def break_solver(controller, monkeypatch):
 class TestConfig:
     # gamma_g = floor_alpha * dt, so the braking rate in 1/s stays the same if dt changes
     def test_gamma_scales_with_dt(self):
-        assert CBFMPCConfig(floor_alpha=3.0, dt=0.1).gamma_g == pytest.approx(0.3)
-        assert CBFMPCConfig(floor_alpha=3.0, dt=0.05).gamma_g == pytest.approx(0.15)
+        assert MPCConfig(floor_alpha=3.0, dt=0.1).gamma_g == pytest.approx(0.3)
+        assert MPCConfig(floor_alpha=3.0, dt=0.05).gamma_g == pytest.approx(0.15)
 
     # gamma_g must be in (0, 1]: at 0 the drone could never descend toward the floor, above 1 it
     # could cross it
@@ -141,25 +129,62 @@ class TestConfig:
         from pydantic import ValidationError
 
         with pytest.raises(ValidationError):
-            CBFMPCConfig(floor_alpha=alpha)
+            MPCConfig(floor_alpha=alpha)
 
     # A typo like "hmin: 1.0" in a mission must fail at load, not fly with the default floor
     def test_rejects_misspelled_keys(self):
         from pydantic import ValidationError
 
         with pytest.raises(ValidationError):
-            CBFMPCConfig(hmin=1.0)
+            MPCConfig(hmin=1.0)
 
-    # "type: cbf_mpc" in a mission's controller block builds this controller with its settings
-    def test_mission_yaml_selects_cbf_mpc(self):
+    # horizon=1 with jerk_weight > 0 still builds and solves cleanly (no empty cp.diff)
+    def test_horizon_one_with_jerk_weight(self):
+        c = build(horizon=1, jerk_weight=0.5)
+        sp = c.step(ned(3.0), LevelLine(), 0.0)
+        assert c.problem.status == "optimal"
+        assert np.all(np.isfinite(sp.position))
+
+    # StopMPCConfig keeps QuickMPCConfig's bounds on horizon, max_speed and accel_weight
+    def test_stop_mpc_config_preserves_bounds(self):
+        pytest.importorskip("std_srvs")
+        from iarc_flight.runtime.stop import StopMPCConfig
+        from pydantic import ValidationError
+
+        for bad in ({"horizon": 0}, {"max_speed": -1.0}, {"accel_weight": -0.1}):
+            with pytest.raises(ValidationError):
+                StopMPCConfig(**bad)
+
+    # reset() clears per-run memory so re-entering TrackMode starts clean
+    def test_reset_clears_per_run_state(self):
+        c = build()
+        c.step(ned(3.0, vx=1.0), LevelLine(), 0.0)
+        assert c.plan is not None and c._last_pos is not None and c.failed is False
+        c.reset()
+        np.testing.assert_array_equal(c.u_prev.value, np.zeros(3))
+        assert c._last_pos is None and c.plan is None and c.failed is False
+        assert c.slack_used == 0.0
+
+    # A failed solve clears u_prev and sets failed=True so TrackMode won't advance or complete
+    def test_fallback_clears_u_prev(self, monkeypatch):
+        c = build()
+        c.step(ned(3.0, vx=1.0), LevelLine(vel=(2.0, 0.0, 0.0)), 0.0)
+        assert np.linalg.norm(c.u_prev.value) > 0.0
+        break_solver(c, monkeypatch)
+        c.step(ned(3.0, vx=1.0), LevelLine(vel=(2.0, 0.0, 0.0)), 0.1)
+        np.testing.assert_array_equal(c.u_prev.value, np.zeros(3))
+        assert c.failed is True
+
+    # "type: mpc" in a mission's controller block builds this controller with its settings
+    def test_mission_yaml_selects_mpc(self):
         pytest.importorskip("rclpy")
         pytest.importorskip("uav")
         from iarc_flight.modes.track_mode import TrackParams
 
         params = TrackParams.model_validate(
-            {"trajectory": {"type": "circle"}, "controller": {"type": "cbf_mpc", "h_min": 1.0}}
+            {"trajectory": {"type": "circle"}, "controller": {"type": "mpc", "h_min": 1.0}}
         )
-        assert isinstance(params.controller, CBFMPCConfig)
+        assert isinstance(params.controller, MPCConfig)
         assert params.controller.h_min == 1.0
 
 
@@ -167,14 +192,26 @@ class TestProblem:
     # The floor rule and the drone walls are linear, so the problem stays a QP. DPP means CVXPY
     # compiles it once instead of on every solve
     def test_still_a_dpp_qp(self):
-        problem = build().problem
-        assert problem.is_qp()
-        assert problem.is_dpp()
+        for c in (build(), plain_mpc()):
+            assert c.problem.is_qp()
+            assert c.problem.is_dpp()
 
-    # cbf_mpc solves with Clarabel, which handles the slack better; the plain MPC still uses OSQP
-    def test_solver(self):
-        assert build().solver == cp.CLARABEL
-        assert MPCConfig().build().solver == cp.OSQP  # the plain MPC is unchanged
+    # Uses Clarabel consistently and exposes the planned (3, N+1) positions after a good solve
+    def test_solver_and_plan_exposure(self):
+        c = build()
+        assert c.solver == cp.CLARABEL
+        assert c.plan is None  # warmup does not leak a fake zero plan
+        c.step(ned(3.0), LevelLine(), 0.0)
+        assert c.plan is not None
+        assert c.plan.shape == (3, c.c.horizon + 1)
+        np.testing.assert_allclose(c.plan[:, 0], [0.0, 0.0, -3.0], atol=1e-4)
+        assert c.slack_used < 1e-5
+
+    # Barriers can each be disabled independently via h_min=None and max_drones=0
+    def test_barriers_can_be_disabled(self):
+        c = plain_mpc()
+        assert c.s_g is None and c.s_d is None and c.n_d == [] and c.c_d == []
+        assert not c.c.supports_avoidance
 
 
 class TestFloorBarrier:
@@ -199,7 +236,7 @@ class TestFloorBarrier:
     @pytest.mark.parametrize(
         "state", [ned(3.0), ned(2.8, x=0.3, y=-0.2, vx=1.0, vz=0.3)], ids=["hover", "moving"]
     )
-    # Well above the floor the barrier is inactive, so the setpoint matches the plain MPC's
+    # Well above the floor the barrier is inactive, so the setpoint matches plain MPC
     def test_no_effect_far_from_the_floor(self, state):
         a = build().step(state, LevelLine(), 0.0)
         b = plain_mpc().step(state, LevelLine(), 0.0)
@@ -214,14 +251,12 @@ class TestFloorBarrier:
         sp = c.step(ned(0.2), Hold(np.array([0.0, 0.0, -0.2]), 0.0), 0.0)
         assert c.problem.status in ("optimal", "optimal_inaccurate")
         assert -c.c.max_vertical_accel - 1e-6 <= sp.acceleration[2] < 0  # negative z is up
-        assert np.sum(c.s_g.value) > 1e-3
+        assert c.slack_used > 1e-3
 
 
 class TestFallback:
-    # The plain MPC falls back to the raw reference, which can be under the floor. cbf_mpc holds
-    # the last finite position it was given instead, never lower than h_min
-
-    # A failed solve holds the current position with zero velocity, not the raw reference
+    # A failed solve holds the current position with zero velocity, never below h_min, and clears
+    # plan so callers don't broadcast a stale plan
     def test_solver_error_holds_position(self, monkeypatch):
         c = build()
         break_solver(c, monkeypatch)
@@ -230,6 +265,7 @@ class TestFallback:
         np.testing.assert_allclose(sp.velocity, 0.0)
         np.testing.assert_allclose(sp.acceleration, 0.0)
         assert sp.yaw == pytest.approx(0.7)
+        assert c.plan is None
 
     # The held position is raised to h_min if the drone was below it
     def test_hold_is_never_below_the_floor(self, monkeypatch):
@@ -244,6 +280,7 @@ class TestFallback:
         c.step(ned(2.0, x=3.0, y=-1.0), Hold(UNDER_FLOOR, 0.0), 0.0)
         sp = c.step(np.full(6, np.nan), Hold(UNDER_FLOOR, 0.0), 0.1)
         np.testing.assert_allclose(sp.position, [3.0, -1.0, -2.0])
+        assert c.plan is None
 
     # With no finite position yet, it holds the reference raised to h_min. The warm-up solve's fake
     # zero state must not count as a real position
@@ -254,10 +291,9 @@ class TestFallback:
 
 
 class TestClosedLoop:
-    # Control case: the plain MPC follows the dive below 0.3 m, so the dive really tests the
-    # barrier
+    # Control case: without the floor barrier, the drone follows the dive below 0.3 m
     def test_plain_mpc_goes_under_the_floor(self):
-        heights, _ = simulate(MPCConfig().build(), Dive())
+        heights, _ = simulate(plain_mpc(), Dive())
         assert heights.min() < 0.3
 
     # Closed loop with an 80 ms lag: the drone stays above h_min through the dive, then catches up
@@ -269,7 +305,7 @@ class TestClosedLoop:
         assert np.linalg.norm(final[:3] - traj.sample(traj.T).position) < 0.1
         assert np.linalg.norm(final[3:]) < 0.1
 
-    # Far from the floor, a whole flight is the same as with the plain MPC
+    # Far from the floor, a whole flight is the same as without barriers
     def test_level_flight_matches_plain_mpc(self):
         _, a = simulate(build(), LevelLine(), duration=4.0)
         _, b = simulate(plain_mpc(), LevelLine(), duration=4.0)
@@ -322,7 +358,7 @@ def parked(position, **errors) -> DronePrediction:
 class TestDroneConfig:
     # gamma_d = drone_alpha * dt, like gamma_g for the floor
     def test_gamma_scales_with_dt(self):
-        assert CBFMPCConfig(drone_alpha=3.0, dt=0.05).gamma_d == pytest.approx(0.15)
+        assert MPCConfig(drone_alpha=3.0, dt=0.05).gamma_d == pytest.approx(0.15)
 
     # Same (0, 1] limit as the floor's gamma_g
     @pytest.mark.parametrize("alpha", [0.0, -1.0, 11.0])
@@ -330,22 +366,18 @@ class TestDroneConfig:
         from pydantic import ValidationError
 
         with pytest.raises(ValidationError):
-            CBFMPCConfig(drone_alpha=alpha)
+            MPCConfig(drone_alpha=alpha)
 
-    # rotation_angle must be 0 to 45 degrees: negative turns walls left, against every other
-    # drone's rule, and near 90 degrees the wall barely holds the drones apart
+    # rotation_angle must be 0 to 45 degrees
     @pytest.mark.parametrize("angle", [-0.1, 1.0])
     def test_rejects_rotation_outside_0_to_45_degrees(self, angle):
         from pydantic import ValidationError
 
         with pytest.raises(ValidationError):
-            CBFMPCConfig(rotation_angle=angle)
+            MPCConfig(rotation_angle=angle)
 
 
 class TestDroneWalls:
-    # Staying d_safe outside a ball is not convex, so each plan step gets a flat wall instead:
-    # n.p >= c, with n the unit vector from the other drone to our nominal position
-
     # Column k is the drone's position k * dt from now, assuming it keeps its velocity
     def test_constant_velocity_prediction(self):
         q = predict_constant_velocity([1.0, 2.0, -3.0], [0.5, 0.0, -1.0], 0.1, 20)
@@ -353,8 +385,7 @@ class TestDroneWalls:
         np.testing.assert_allclose(q[:, 0], [1.0, 2.0, -3.0])
         np.testing.assert_allclose(q[:, 20], [2.0, 2.0, -5.0])
 
-    # Each flat wall stands in for the d_safe ball around the other drone. Its margin is never
-    # larger than the true one, so a plan behind every wall is safe. At p_nom the two are equal
+    # Each flat wall stands in for the d_safe ball around the other drone
     def test_wall_is_never_less_strict_than_the_ball(self):
         rng = np.random.default_rng(0)
         p_nom, q = rng.normal(size=(3, 21)) * 3, rng.normal(size=(3, 21)) * 3
@@ -366,15 +397,13 @@ class TestDroneWalls:
             np.sum(n * p_nom, axis=0) - c, np.linalg.norm(p_nom - q, axis=0) - 1.0
         )
 
-    # If the plan sits exactly on the other drone the direction is undefined, so the wall faces our
-    # current position instead (2 m east here)
+    # If the plan sits exactly on the other drone, the wall faces our current position instead
     def test_plan_on_the_other_drone_faces_our_position(self):
         q = np.zeros((3, 21))
         n, _ = linearize_drone_cbf(q.copy(), prediction(q), np.array([0.0, 2.0, 0.0]), 1.0)
         np.testing.assert_allclose(n, np.tile([[0.0], [1.0], [0.0]], 21))
 
-    # Plan and current position both on the other drone: the wall still gets a finite unit
-    # direction, since a NaN would make every solve fail
+    # Plan and current position both on the other drone: still gives a finite unit wall
     def test_on_top_of_the_other_drone_still_gives_a_wall(self):
         q = np.zeros((3, 21))
         n, c = linearize_drone_cbf(q.copy(), prediction(q), np.zeros(3), 1.0)
@@ -401,8 +430,7 @@ class TestDroneWalls:
         for p in rng.normal(size=(200, 3, 21)) * 3:
             assert np.all(np.sum(n * p, axis=0) - c <= np.linalg.norm(p - q, axis=0) - 1.0 + 1e-9)
 
-    # A sideways wall moves out by the horizontal uncertainty u_h, an overhead one by u_v. Each is
-    # gps_error_scale errors plus the 1/2 a age^2 the drone may have drifted since its message
+    # A sideways wall moves out by u_h, an overhead one by u_v
     def test_margin_by_wall_direction(self):
         p, age = np.zeros((3, 21)), 0.2
         ahead, above = np.tile([[3.0], [0.0], [0.0]], 21), np.tile([[0.0], [0.0], [-3.0]], 21)
@@ -415,8 +443,7 @@ class TestDroneWalls:
             )
             np.testing.assert_allclose(c - exact, u)
 
-    # The margin covers the whole uncertainty ellipsoid: a plan behind a turned wall is d_safe from
-    # the other drone wherever on the ellipsoid it really is
+    # The margin covers the whole uncertainty ellipsoid
     def test_margin_keeps_d_safe_from_anywhere_in_the_ellipsoid(self):
         rng = np.random.default_rng(2)
         p_nom, q = rng.normal(size=(3, 21)) * 3, rng.normal(size=(3, 21)) * 3
@@ -428,7 +455,7 @@ class TestDroneWalls:
         u[2] = 2.0 * 0.4 + 0.5 * 0.3**2 * 3.0
         for p in rng.normal(size=(200, 3, 21)) * 3:
             e = rng.normal(size=(3, 21))
-            e = u * e / np.linalg.norm(e, axis=0)  # a point on the ellipsoid's surface
+            e = u * e / np.linalg.norm(e, axis=0)
             gap = np.linalg.norm(p - q - e, axis=0) - 1.0
             assert np.all(np.sum(n * p, axis=0) - c <= gap + 1e-9)
 
@@ -441,8 +468,7 @@ class TestDroneBarrier:
         assert c.s_d.shape == (2, c.c.horizon)
         assert c.s_d.is_nonneg()
 
-    # Slots without a drone are parked (n = 0, c = PARKED_C) so they never bind, including slots a
-    # drone used on the previous step
+    # Slots without a drone are parked (n = 0, c = PARKED_C) so they never bind
     def test_unused_slots_are_parked(self):
         c = build()
         three = [parked([10.0, y, -3.0]) for y in (-2.0, 0.0, 2.0)]
@@ -460,8 +486,7 @@ class TestDroneBarrier:
         np.testing.assert_allclose(a.position, b.position, atol=1e-3)
         np.testing.assert_allclose(a.acceleration, b.acceleration, atol=1e-2)
 
-    # With a drone hovering 3 m ahead on our path, every planned position stays d_safe from it,
-    # plus gps_error_scale times its horizontal error, without using slack
+    # With a drone hovering 3 m ahead on our path, every planned position stays d_safe from it
     @pytest.mark.parametrize("err_h", [0.0, 0.2])
     def test_plan_stays_d_safe_from_a_drone_ahead(self, err_h):
         c = build()
@@ -472,8 +497,8 @@ class TestDroneBarrier:
         assert np.all(np.linalg.norm(c.x.value[0:3, :] - q.q, axis=0) >= clear - 1e-4)
         assert np.max(c.s_d.value) < 1e-5
 
-    # The reference runs through a hovering drone. With no previous plan, the walls must face our
-    # position, not the reference beyond the drone, or the barrier pulls the plan through it
+    # The reference runs through a hovering drone. With no previous plan, the walls face our
+    # position, not the reference beyond the drone
     def test_goal_behind_a_parked_drone(self):
         c, s = build(), np.array([0.0, 0.0, -2.0, 1.0, 0.0, 0.0])
         q = parked([2.0, 0.0, -2.0])
@@ -486,21 +511,18 @@ class TestDroneBarrier:
 
 
 class TestCrossingDrone:
-    # Control case: ignoring the crossing drone, they nearly collide, so the crossing really tests
-    # the barrier
+    # Control case: ignoring the crossing drone, they nearly collide
     def test_without_avoidance_they_collide(self):
         dist, _ = simulate_crossing(build(), avoid=False)
         assert dist.min() < 0.3
 
-    # Closed loop with an 80 ms lag: the drones never get closer than d_safe, and ours ends back on
-    # its reference
+    # Closed loop with an 80 ms lag: the drones stay apart and ours rejoins its reference
     def test_keeps_d_safe_then_rejoins(self):
         dist, path = simulate_crossing(build())
         assert dist.min() >= 1.0 - 0.02, f"closest {dist.min():.3f} m"
         assert np.linalg.norm(path[-1] - np.array([10.0, 0.0, -2.0])) < 0.3
 
-    # jerk_weight smooths the dodge: the same crossing with clearly less peak jerk (third
-    # difference of the 10 ms path), still d_safe apart
+    # jerk_weight smooths the dodge while still keeping d_safe
     def test_jerk_weight_smooths_the_dodge(self):
         _, rough = simulate_crossing(build(jerk_weight=0.0))
         dist, smooth = simulate_crossing(build())
@@ -510,9 +532,7 @@ class TestCrossingDrone:
         assert dist.min() >= 1.0 - 0.02, f"closest {dist.min():.3f} m"
         assert jerk[1] < 0.75 * jerk[0]
 
-    # Right-hand rule in closed loop: a drone parked on our path is passed on our right (east
-    # when flying north), at about d_safe / cos(rotation_angle) since the turned wall leans away
-    # from the line between the drones, and we end back on the reference
+    # Right-hand rule in closed loop: a parked drone is passed on our right at d_safe / cos(rot)
     def test_rotation_passes_a_parked_drone_on_the_right(self):
         dist, path = simulate_crossing(build(d_safe=1.5, rotation_angle=0.5), other=parked_drone)
         assert dist.min() == pytest.approx(1.5 / math.cos(0.5), abs=0.05)

@@ -20,14 +20,16 @@ from typing import Literal
 
 import numpy as np
 from numpy.polynomial import polynomial as P
-from pydantic import BaseModel, Field, PositiveFloat, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
 from scipy.linalg import block_diag
 
-from iarc_flight.trajectories.base import Trajectory, TrajectoryPoint
+from iarc_flight.trajectories.base import Trajectory, TrajectoryConfigBase, TrajectoryPoint
 
 
 class Keyframe(BaseModel):
     """Local NED target, T and mode describe the leg flown to reach it."""
+
+    model_config = ConfigDict(extra="forbid")
 
     x: float  # m
     y: float  # m
@@ -37,7 +39,7 @@ class Keyframe(BaseModel):
     mode: str | None = None  # key into v_max / a_max; required if time_optimal
 
 
-class MinSnapConfig(BaseModel):
+class MinSnapConfig(TrajectoryConfigBase):
     type: Literal["min_snap"] = "min_snap"
     keyframes: list[Keyframe] = Field(min_length=1)
     time_optimal: bool = False  # choose T as short as v_max / a_max allow

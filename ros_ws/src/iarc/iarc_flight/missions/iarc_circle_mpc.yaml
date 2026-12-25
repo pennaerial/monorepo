@@ -20,6 +20,8 @@ modes:
       controller:
         type: mpc
         max_speed: 5  # per axis; above the circle's 4 m/s so the MPC can keep up
+        accel_weight: 0.5
+        jerk_weight: 0.0
     transitions:
       complete: land
 

@@ -4,32 +4,22 @@ import signal
 import threading
 import time
 from concurrent.futures import Future, ProcessPoolExecutor
-from typing import Annotated, Literal, override
+from typing import Literal, override
 
 import numpy as np
-from pydantic import Field, model_validator
+from px4_msgs.msg import VehicleStatus
+from pydantic import ConfigDict, Field, model_validator
 from rclpy.node import Node
 from uav.vehicles.UAV import UAV
 from vehicle_common.mode import Mode
 from vehicle_common.mode_loader import ParamsBase, register_mode
 
-from iarc_flight.controllers.base import DronePrediction
-from iarc_flight.controllers.cbf_mpc import CBFMPCConfig
-from iarc_flight.controllers.feedforward import FeedforwardConfig
-from iarc_flight.controllers.mpc import MPCConfig
-from iarc_flight.controllers.quick_mpc import QuickMPCConfig
+from iarc_flight.controllers import ControllerConfig, DronePrediction, FeedforwardConfig
+from iarc_flight.modes.stop_mode import StopMode
 from iarc_flight.runtime.drones import DroneShare
 from iarc_flight.runtime.gps import RtkMonitor
 from iarc_flight.runtime.stop import StopPlanner, StopTrigger
-from iarc_flight.trajectories.base import Trajectory
-from iarc_flight.trajectories.circle import CircleConfig
-from iarc_flight.trajectories.min_snap import MinSnapConfig
-
-ControllerConfig = Annotated[
-    FeedforwardConfig | MPCConfig | CBFMPCConfig | QuickMPCConfig, Field(discriminator="type")
-]
-TrajectoryConfig = Annotated[CircleConfig | MinSnapConfig, Field(discriminator="type")]
-
+from iarc_flight.trajectories import Trajectory, TrajectoryConfig
 
 _planner: ProcessPoolExecutor | None = None  # shared by every trackmode in the mission
 
@@ -71,6 +61,8 @@ def timed_build(
 
 
 class TrackParams(ParamsBase):
+    model_config = ConfigDict(extra="forbid")
+
     trajectory: TrajectoryConfig
     controller: ControllerConfig = FeedforwardConfig()
     # What brakes it at once and returns `stop` (map it to an iarc_flight.StopMode)
@@ -89,8 +81,8 @@ class TrackParams(ParamsBase):
     def _check_avoid(self) -> "TrackParams":
         if self.expect_drones > 0 and not self.avoid:
             raise ValueError("expect_drones > 0 needs avoid: true")
-        if self.avoid and not isinstance(self.controller, CBFMPCConfig):
-            raise ValueError("avoid needs controller type cbf_mpc, the only one that avoids drones")
+        if self.avoid and not self.controller.supports_avoidance:
+            raise ValueError("avoid needs a controller with drone avoidance (mpc, max_drones > 0)")
         if "drone_loss" in self.stop_on and not self.avoid:
             raise ValueError("stop_on drone_loss needs avoid: true")
         return self
@@ -112,29 +104,53 @@ class TrackMode(Mode[UAV, TrackParams]):
         self.params = params
         # Built at startup so the MPC's slow first solve isn't mid-flight
         self.controller = params.controller.build()
-        self.trajectory = None  # placed at the drone on the first update
         # Planning can take a while (time_optimal min snap runs SLSQP), so it runs in another
         # process while the drone holds where tracking started
         planner()
-        self.planning: tuple[Future, np.ndarray, float] | None = None  # (build, hold pos, yaw)
-        self.plan_start = 0.0  # perf_counter when planning began
-        self.wait_start: float | None = None  # perf_counter when waiting for peers began
-        self.plan_time = 0.0  # s spent building the trajectory
-        self.t = 0.0
-        self.errors: list[float] = []
-        self.step_ms: list[float] = []
-        self.speeds: list[float] = []
+        self._reset_run()
         self.trigger = StopTrigger.get(node) if params.stop_on else None
         if "rtk_loss" in params.stop_on:
             self.rtk = RtkMonitor.get(node, vehicle, params.gps_topic, params.gps_timeout)
         # Always share our state so others can avoid us, even if we avoid nobody
         self.share = DroneShare.get(node, vehicle)
 
+    def _reset_run(self) -> None:
+        self.controller.reset()
+        self.trajectory = None  # placed at the drone on the first update
+        self.planning: tuple[Future, np.ndarray, float] | None = None  # (build, hold pos, yaw)
+        self.plan_start = 0.0  # perf_counter when planning began
+        self.wait_start: float | None = None  # perf_counter when waiting for peers began
+        self.plan_time = 0.0  # s spent building the trajectory
+        self.t = 0.0
+        self._seen_offboard = False
+        self._pilot_takeover = False
+        self.errors: list[float] = []
+        self.step_ms: list[float] = []
+        self.speeds: list[float] = []
+
+    @override
+    def validate_mission(
+        self, name: str, modes: dict[str, Mode], transitions: dict[str, dict[str, str]]
+    ) -> None:
+        if not self.params.stop_on:
+            return
+        target = transitions.get(name, {}).get("stop")
+        if target not in modes or not isinstance(modes[target], StopMode):
+            raise ValueError(
+                f"TrackMode '{name}' sets stop_on and must map transition 'stop' to iarc_flight.StopMode"
+            )
+        if StopPlanner.existing(self.node) is None:
+            raise ValueError(f"TrackMode '{name}' sets stop_on without a configured StopPlanner")
+
     @override
     def on_enter(self) -> None:
+        self._reset_run()
         self.stop_planner = None
         if self.trigger is not None:
             self.stop_planner = StopPlanner.existing(self.node)  # configured by the StopMode
+            if self.stop_planner is None:
+                raise RuntimeError("TrackMode with stop_on requires an iarc_flight.StopMode")
+            self.stop_planner.reset()
             self.trigger.arm(self.params.stop_on)
             if "rtk_loss" in self.params.stop_on:
                 self.rtk.watch(True)  # not RTK fixed on entry stops right away
@@ -145,6 +161,23 @@ class TrackMode(Mode[UAV, TrackParams]):
 
     @override
     def on_update(self, time_delta: float) -> None:
+        # Once OFFBOARD has been active, leaving it means a human pilot took over (e.g. RC to
+        # Position). Suspend tracking and disarm stop triggers so we never later transition to
+        # LandingMode and send NAV_LAND over the pilot.
+        if self.vehicle.nav_state == VehicleStatus.NAVIGATION_STATE_OFFBOARD:
+            self._seen_offboard = True
+        elif self._seen_offboard or self._pilot_takeover:
+            if not self._pilot_takeover:
+                self._pilot_takeover = True
+                if self.trigger is not None:
+                    self.trigger.disarm()
+                if "rtk_loss" in self.params.stop_on:
+                    self.rtk.watch(False)
+                self.node.get_logger().warning(
+                    "TrackMode suspended: left OFFBOARD (pilot takeover)"
+                )
+            return
+
         pos = self.vehicle.local_position
         if pos is None:
             self.node.get_logger().warning(
@@ -170,12 +203,14 @@ class TrackMode(Mode[UAV, TrackParams]):
                 self.planning = (build, hold, yaw)
             build, hold, hold_yaw = self.planning
             if not build.done() or self.waiting_for_drones():
+                if self.stopping:  # avoid_wait just fired drone_loss -> StopPlanner already braked
+                    return
                 self.vehicle.publish_trajectory_setpoint(hold, np.zeros(3), np.zeros(3), hold_yaw)
                 self.step_stop(state)
                 return
             self.trajectory, self.plan_time = build.result()  # re-raises a planning error
             self.log_plan()
-        else:
+        elif not self.controller.failed:
             self.t += time_delta
 
         # Ask the controller for a setpoint, timing it and recording distance from the ideal path
@@ -205,7 +240,7 @@ class TrackMode(Mode[UAV, TrackParams]):
         it if they can't be placed or an armed drone goes silent; without it, silent drones drop out
         until they are heard again."""
         c = self.params.controller
-        if not self.params.avoid or not isinstance(c, CBFMPCConfig):
+        if not self.params.avoid or not c.supports_avoidance:
             return []
         stops = "drone_loss" in self.params.stop_on
         drones = self.share.predictions(c.dt, c.horizon, c.max_drones)
@@ -267,6 +302,8 @@ class TrackMode(Mode[UAV, TrackParams]):
 
     @override
     def on_exit(self) -> None:
+        if self.planning is not None:
+            self.planning[0].cancel()
         if self.trigger is not None:
             self.trigger.disarm()
         if "rtk_loss" in self.params.stop_on:
@@ -282,7 +319,13 @@ class TrackMode(Mode[UAV, TrackParams]):
 
     @override
     def check_status(self) -> str:
+        if self._pilot_takeover:
+            return "continue"
         if self.stopping:
             return "stop"
-        done = self.trajectory is not None and self.trajectory.done(self.t)
+        done = (
+            self.trajectory is not None
+            and not self.controller.failed
+            and self.trajectory.done(self.t)
+        )
         return "complete" if done else "continue"

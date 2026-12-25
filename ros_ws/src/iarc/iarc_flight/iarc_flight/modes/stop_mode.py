@@ -1,6 +1,7 @@
 from typing import override
 
 import numpy as np
+from pydantic import ConfigDict
 from rclpy.node import Node
 from uav.vehicles.UAV import UAV
 from vehicle_common.mode import Mode
@@ -10,6 +11,8 @@ from iarc_flight.runtime.stop import StopMPCConfig, StopPlanner, StopTrigger
 
 
 class StopParams(ParamsBase):
+    model_config = ConfigDict(extra="forbid")
+
     controller: StopMPCConfig = StopMPCConfig()
     stopped_speed: float = 0.1  # m/s, counts as stopped below this
     stopped_time: float = 0.5  # s, must stay stopped this long to complete

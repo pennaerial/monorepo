@@ -4,20 +4,20 @@ import math
 from typing import Literal
 
 import numpy as np
-from pydantic import BaseModel
+from pydantic import Field
 
-from iarc_flight.trajectories.base import Trajectory, TrajectoryPoint
+from iarc_flight.trajectories.base import Trajectory, TrajectoryConfigBase, TrajectoryPoint
 
 
-class CircleConfig(BaseModel):
+class CircleConfig(TrajectoryConfigBase):
     type: Literal["circle"] = "circle"
-    radius: float = 5.0  # m
+    radius: float = Field(default=5.0, gt=0)  # m
     initial_speed: float = 1.0  # m/s
     tangential_accel: float = 0.2  # m/s^2, negative slows down
     max_speed: float | None = 5.0  # m/s, None for no cap
     altitude: float | None = None  # m above the origin, None keeps the current height
     center: tuple[float, float] | None = None  # local NED (x, y), None starts at the drone
-    laps: float = 1.0
+    laps: float = Field(default=1.0, gt=0)
     face_velocity: bool = True  # yaw along the path, otherwise hold the starting yaw
 
     def build(self, start: np.ndarray, yaw: float) -> Circle:
