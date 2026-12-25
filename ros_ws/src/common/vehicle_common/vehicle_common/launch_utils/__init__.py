@@ -1,4 +1,5 @@
 from .actions import TraceMode, mission_trace, trace_argument
+from .args import Choices, LaunchModel
 from .launch_utils import (
     LaunchError,
     check_unknown_launch_args,
@@ -18,4 +19,7 @@ __all__ = [
     "mission_trace",
     "TraceMode",
     "trace_argument",
+    # .args
+    "LaunchModel",
+    "Choices",
 ]
