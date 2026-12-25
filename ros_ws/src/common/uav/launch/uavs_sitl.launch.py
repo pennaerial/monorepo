@@ -25,6 +25,7 @@ class Args(StrEnum):
     WORLD = "world"
     SPACING = "spacing"
     POSES = "poses"
+    AUTO_LAUNCH = "auto_launch"
     HEADLESS = "headless"
     DEBUG = "debug"
 
@@ -78,6 +79,7 @@ def launch_setup(context) -> list[Action]:
                     "airframe": config[Args.AIRFRAME],
                     "world": world,
                     "model_pose": poses[i] if poses else f"{i * spacing},0",
+                    "auto_launch": config[Args.AUTO_LAUNCH],
                     "standalone": "false",
                     "run_mw": "false",
                     "launch_sim": "false",
@@ -130,6 +132,13 @@ def generate_launch_description():
                 default_value="",
                 description="Spawn points 'x,y;x,y;...' in Gazebo (x east, y north), one per UAV. "
                 "Empty spawns them in a line, spacing apart.",
+            ),
+            DeclareLaunchArgument(
+                Args.AUTO_LAUNCH,
+                default_value="true",
+                description="If true, each UAV starts its mission as soon as it is ready. If false, "
+                "start them with each UAV's mode_manager/start_mission service, e.g. all at once.",
+                choices=["true", "false", "t", "f", "0", "1"],
             ),
             DeclareLaunchArgument(
                 Args.HEADLESS,

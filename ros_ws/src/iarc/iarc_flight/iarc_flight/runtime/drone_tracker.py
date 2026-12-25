@@ -1,8 +1,9 @@
-"""Latest DroneState from each other drone, turned into predictions for the CBF."""
+"""Latest DroneState from each other drone, turned into predictions for avoidance."""
 
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -11,6 +12,12 @@ import numpy as np
 from iarc_flight.controllers.base import DronePrediction
 
 R_EARTH = 6371000.0  # m, matches PX4's local frame (geo.h CONSTANTS_RADIUS_OF_EARTH)
+
+
+def vehicle_id(name: str) -> int | None:
+    """Trailing integer ID in a vehicle name like 'uav_2', or None if there isn't one."""
+    match = re.search(r"(\d+)$", name)
+    return int(match.group(1)) if match is not None else None
 
 
 def predict_constant_velocity(q, w, dt: float, horizon: int) -> np.ndarray:
@@ -23,6 +30,22 @@ def predict_constant_velocity(q, w, dt: float, horizon: int) -> np.ndarray:
     q = np.asarray(q, dtype=float)
     w = np.asarray(w, dtype=float)
     return np.column_stack([q + k * dt * w for k in range(horizon + 1)])
+
+
+def predict_from_plan(
+    q0: np.ndarray,
+    offsets: np.ndarray,
+    plan_dt: float,
+    age: float,
+    dt: float,
+    horizon: int,
+) -> np.ndarray:
+    """Predict a drone's positions in our local NED by playing its shared relative plan forward
+    by `age`. Past the end of its plan the drone is taken to hold at the last planned point."""
+    sent_times = plan_dt * np.arange(offsets.shape[1])
+    at = age + dt * np.arange(horizon + 1)
+    shifted = np.array([np.interp(at, sent_times, axis) for axis in offsets])
+    return q0[:, None] + shifted
 
 
 def to_local(lat: float, lon: float, alt: float, origin: tuple[float, float, float]) -> np.ndarray:
@@ -59,12 +82,30 @@ class Link:
     silent: bool = False  # silent right now
 
 
+def _plan_offsets(msg: Any) -> tuple[np.ndarray, float] | None:
+    """Extracts (offsets (3, M), plan_dt) if msg carries a plan, None if no plan attached.
+    Raises ValueError if the plan fields are malformed or contain non-finite values."""
+    north = getattr(msg, "plan_north", ())
+    east = getattr(msg, "plan_east", ())
+    down = getattr(msg, "plan_down", ())
+    if len(north) == 0 and len(east) == 0 and len(down) == 0:
+        return None
+    plan_dt = float(getattr(msg, "plan_dt", 0.0))
+    if not (len(north) == len(east) == len(down)) or not (math.isfinite(plan_dt) and plan_dt > 0):
+        raise ValueError("malformed plan")
+    offsets = np.array([north, east, down], dtype=float)
+    if not np.all(np.isfinite(offsets)):
+        raise ValueError("non-finite plan")
+    return offsets, plan_dt
+
+
 class DroneTracker:
     """Keeps the latest message from each other drone, with our time when it arrived."""
 
-    def __init__(self, timeout: float, gap_warn: float) -> None:
+    def __init__(self, timeout: float, gap_warn: float, own_name: str = "") -> None:
         self.timeout = timeout  # s, older than this and a drone is ignored
         self.gap_warn = gap_warn  # s, longer gaps are counted as missed messages
+        self.own_id = vehicle_id(own_name)
         self.latest: dict[str, tuple[Any, float]] = {}  # name -> (message, receive time)
         self.links: dict[str, Link] = {}
 
@@ -74,6 +115,10 @@ class DroneTracker:
         values = [msg.lat, msg.lon, msg.alt, msg.eph, msg.epv, *msg.velocity_ned]
         if not name or not np.all(np.isfinite(values)):
             return None  # A NaN reaching the controller makes every solve raise
+        try:
+            _plan_offsets(msg)
+        except ValueError:
+            return None
         self.latest[name] = (msg, now)
         link = self.links.get(name)
         if link is None:
@@ -136,6 +181,25 @@ class DroneTracker:
                 lost.append(name)
         return lost
 
+    def _predict_one(
+        self, msg: Any, age: float, origin: tuple[float, float, float], dt: float, horizon: int
+    ) -> np.ndarray:
+        q0 = to_local(msg.lat, msg.lon, msg.alt, origin)
+        plan = _plan_offsets(msg)
+        if plan is not None:
+            offsets, plan_dt = plan
+            return predict_from_plan(q0, offsets, plan_dt, age, dt, horizon)
+        w = np.asarray(msg.velocity_ned, dtype=float)
+        return predict_constant_velocity(q0 + age * w, w, dt, horizon)
+
+    def _yields_to_us(self, msg: Any) -> bool:
+        """True when the sender is tracking a path and has a higher ID than ours (lowest ID wins).
+        A drone that isn't tracking (takeoff, landing, hovering, stopped) cannot yield."""
+        if not getattr(msg, "tracking", False) or self.own_id is None:
+            return False
+        other_id = vehicle_id(msg.vehicle_name)
+        return other_id is not None and other_id > self.own_id
+
     def predictions(
         self,
         now: float,
@@ -143,7 +207,7 @@ class DroneTracker:
         p_now: np.ndarray,
         dt: float,
         horizon: int,
-        max_drones: int,
+        max_drones: int | None,
         own_error: tuple[float, float],
     ) -> list[DronePrediction]:
         """Fresh armed drones' predictions in our NED, closest first.
@@ -152,17 +216,16 @@ class DroneTracker:
         for msg, age in self.fresh(now):
             if not msg.armed:
                 continue  # Disarmed drones sit on the ground and cannot collide with us
-            w = np.asarray(msg.velocity_ned, dtype=float)
-            # Where it is now, not when it sent
-            q = to_local(msg.lat, msg.lon, msg.alt, origin) + age * w
             preds.append(
                 DronePrediction(
-                    q=predict_constant_velocity(q, w, dt, horizon),
+                    q=self._predict_one(msg, age, origin, dt, horizon),
                     # Independent errors add in quadrature
                     err_h=math.hypot(msg.eph, own_error[0]),
                     err_v=math.hypot(msg.epv, own_error[1]),
                     age=age,
+                    name=msg.vehicle_name,
+                    yields=self._yields_to_us(msg),
                 )
             )
-        preds.sort(key=lambda d: np.linalg.norm(d.q[:, 0] - p_now))
-        return preds[:max_drones]
+        preds.sort(key=lambda d: float(np.linalg.norm(d.q[:, 0] - p_now)))
+        return preds if max_drones is None else preds[:max_drones]

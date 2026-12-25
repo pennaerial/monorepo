@@ -1,0 +1,43 @@
+# Avoidance test: four drones on figure eights that overlap their neighbours'. Spawned 5 m
+# apart, uav_0 and uav_2 fly iarc_avoid_eight, uav_1 and uav_3 fly iarc_avoid_eight_reverse,
+# so neighbours meet where their loops cross if they start together.
+modes:
+  start:
+    mode: uav.VerticalTakeoffMode
+    params:
+      takeoff_height: 3.0
+    transitions:
+      complete: track
+
+  track:
+    mode: iarc_flight.TrackMode
+    params:
+      trajectory:
+        type: figure_eight
+        length: 12
+        width: 6
+        period: 20
+        laps: 2
+        reverse: true
+      controller:
+        type: mpc
+        max_speed: 5  # per axis, above the trajectory's speed so the MPC can keep up
+        d_safe: 1.0  # backup CBF radius, strictly inside PathClock's clearance
+        drone_alpha: 4.0
+        accel_weight: 0.5
+        jerk_weight: 0.0
+      stop_on: [drone_loss] # on hardware add rtk_loss, so drones stop when GPS drops out of RTK fixed (SITL has no RTK)
+      avoid:
+        clearance: 1.8  # m, horizontal clearance for PathClock slowdown
+      expect_drones: 3
+    transitions:
+      complete: land
+      stop: stop
+
+  stop:
+    mode: iarc_flight.StopMode
+    transitions:
+      complete: land
+
+  land:
+    mode: uav.LandingMode

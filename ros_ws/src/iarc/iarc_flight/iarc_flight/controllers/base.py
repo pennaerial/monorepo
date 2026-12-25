@@ -26,6 +26,8 @@ class DronePrediction:
     err_h: float  # m, horizontal error of its position relative to us (its GPS and ours)
     err_v: float  # m, vertical error of the same
     age: float  # s, how old its last message is
+    name: str = ""  # vehicle_name of the other drone
+    yields: bool = False  # true when other drone is tracking with a higher ID and yields to us
 
 
 class Controller(ABC):

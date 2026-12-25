@@ -148,7 +148,7 @@ class TestDroneShare:
         vehicle.local_position = local_position()
         s.on_state(message("uav_0"))
         assert s.fresh_names() == []
-        assert s.predictions(0.1, 20, 3) == []
+        assert s.predictions(0.1, 20) == []
 
     # Nothing is published until PX4's global position is valid and arm_state is known.
     def test_publishes_nothing_without_valid_position_or_arm_state(self):
@@ -182,6 +182,49 @@ class TestDroneShare:
         assert (first.eph, first.epv) == pytest.approx((0.02, 0.03))
         np.testing.assert_allclose(first.velocity_ned, [1.0, 2.0, -0.5])
         assert first.stamp.sec == 100
+        # Without set_plan, publishes tracking=False with empty plan arrays (constant-velocity fallback)
+        assert first.tracking is False
+        assert first.plan_dt == pytest.approx(0.0)
+        assert list(first.plan_north) == []
+        assert list(first.plan_east) == []
+        assert list(first.plan_down) == []
+
+    # set_plan attaches relative NED offsets anchored at (0,0,0), shifted forward by elapsed time
+    # between set_plan() and publish(); clear_plan omits plan arrays and sets tracking=False
+    def test_plan_sharing_shifts_for_timer_skew_and_clears(self):
+        s, node, vehicle = share("uav_0")
+        vehicle.local_position = local_position(timestamp=10)
+        vehicle.global_position = global_position(timestamp=10)
+        plan = np.array([[10.0, 10.2, 10.4], [0.0, 0.1, 0.2], [-2.0, -2.0, -2.0]])
+        s.set_plan(plan, dt=0.1, tracking=True)
+        # 50 ms passes before publish() runs, and lpos has moved forward by 0.1 m
+        node.mono += 0.05
+        vehicle.local_position.x = 10.1
+        s.publish()
+        msg = node.publishers[0].sent[-1]
+        assert msg.tracking is True and msg.plan_dt == pytest.approx(0.1)
+        # Step 0 is always 0 (anchored to current gpos); future steps reflect the shifted curve
+        np.testing.assert_allclose(msg.plan_north, [0.0, 0.2, 0.3], atol=1e-6)
+        np.testing.assert_allclose(msg.plan_east, [0.0, 0.1, 0.15], atol=1e-6)
+        np.testing.assert_allclose(msg.plan_down, [0.0, 0.0, 0.0], atol=1e-6)
+
+        # Leaving OFFBOARD drops the saved plan immediately on the next publish, even before
+        # TrackMode's next tick calls clear_plan()
+        vehicle.nav_state = VehicleStatus.NAVIGATION_STATE_POSCTL
+        vehicle.local_position = local_position(timestamp=15)
+        vehicle.global_position = global_position(timestamp=15)
+        s.publish()
+        posctl = node.publishers[0].sent[-1]
+        assert posctl.tracking is False and list(posctl.plan_north) == []
+
+        vehicle.nav_state = VehicleStatus.NAVIGATION_STATE_OFFBOARD
+        s.clear_plan()
+        vehicle.local_position = local_position(timestamp=20)
+        vehicle.global_position = global_position(timestamp=20)
+        s.publish()
+        cleared = node.publishers[0].sent[-1]
+        assert cleared.tracking is False
+        assert list(cleared.plan_north) == []
 
     # If PX4 stops updating either global or local position, DroneShare refuses to re-stamp and
     # republish the frozen position
@@ -206,21 +249,21 @@ class TestDroneShare:
         node.t += 600.0  # wall clock jumped 10 minutes
         assert s.fresh_names() == ["uav_1"]
         assert s.lost() == []
-        (d,) = s.predictions(0.1, 20, 3)
+        (d,) = s.predictions(0.1, 20)
         assert d.age == pytest.approx(0.0)
 
     # Without a valid PX4 origin, predictions is None (unknown), not [] (nobody)
     def test_no_predictions_without_a_gps_origin(self):
         s, _, vehicle = share()
         s.on_state(message(east=5.0))
-        assert s.predictions(0.1, 20, 3) is None
+        assert s.predictions(0.1, 20) is None
         vehicle.local_position = local_position(valid=False)
-        assert s.predictions(0.1, 20, 3) is None
+        assert s.predictions(0.1, 20) is None
         vehicle.local_position = local_position()
-        assert len(s.predictions(0.1, 20, 3)) == 1
+        assert len(s.predictions(0.1, 20)) == 1
 
-    # End to end: uav_1's origin is 5 m east of ours. What it publishes must land 5 m east in our
-    # frame, moved forward by the message's 0.1 s age
+    # End to end: uav_1's origin is 5 m east of ours. What it publishes (including its shared plan)
+    # must land 5 m east in our frame, shifted forward by the message's 0.1 s age
     def test_two_drones_with_different_origins(self):
         a, node_a, veh_a = share("uav_0")
         b, node_b, veh_b = share("uav_1")
@@ -228,11 +271,17 @@ class TestDroneShare:
         veh_a.local_position = local_position()
         veh_b.local_position = local_position(origin=origin_b, vel=(1.0, 0.0, 0.0))
         veh_b.global_position = global_position(north=2.0, up=3.0, origin=origin_b)
+        b.set_plan(
+            np.array([[0.1 * k for k in range(21)], [0.0] * 21, [-2.0] * 21]),
+            dt=0.1,
+            tracking=True,
+        )
         b.publish()
         node_a.subscriptions[0].callback(node_b.publishers[0].sent[0])
         node_a.mono += 0.1  # 0.1 s old at 1 m/s north, so 0.1 m further north by now
-        (d,) = a.predictions(0.1, 20, 3)
+        (d,) = a.predictions(0.1, 20)
         np.testing.assert_allclose(d.q[:, 0], [2.1, 5.0, -3.0], atol=1e-3)
+        assert d.yields is True  # uav_1 > uav_0 and tracking=True
 
 
 # TrackParams avoiding discovered drones with mpc and drone_loss, with any fields overridden
@@ -251,11 +300,11 @@ class TestTrackParams:
     # Missions without avoid behave as before: nobody to avoid, no new stop
     def test_avoiding_nobody_is_the_default(self):
         p = TrackParams.model_validate({"trajectory": {"type": "circle"}})
-        assert p.avoid is False and p.expect_drones == 0 and p.stop_on == []
+        assert p.avoid is None and p.expect_drones == 0 and p.stop_on == []
 
     # avoid works without drone_loss in stop_on: losing a drone then only drops it, no stop
     def test_avoid_without_drone_loss_loads(self):
-        assert params(stop_on=[]).avoid is True
+        assert params(stop_on=[]).avoid is not None
 
     # avoid with a controller that can't avoid drones fails at load instead of silently not avoiding
     @pytest.mark.parametrize(
@@ -265,6 +314,21 @@ class TestTrackParams:
     def test_avoid_needs_mpc_with_drone_slots(self, controller):
         with pytest.raises(ValidationError):
             params(controller=controller)
+
+    # avoid accepts either a bool or an AvoidConfig dict (e.g. {clearance: 2.5})
+    def test_avoid_accepts_config_dict(self):
+        p = params(avoid={"clearance": 2.5, "max_drop": 0.2}, stop_on=[])
+        assert p.avoid is not None
+        assert p.avoid.clearance == 2.5 and p.avoid.max_drop == 0.2
+
+    # Explicit clearance must exceed the rotated CBF radius d_safe / cos(rotation_angle)
+    def test_rejects_clearance_inside_rotated_cbf_radius(self):
+        with pytest.raises(ValidationError):
+            params(
+                controller={"type": "mpc", "d_safe": 3.0, "rotation_angle": 0.5},
+                avoid={"clearance": 3.0},
+                stop_on=[],
+            )
 
     # Misspelled keys in TrackParams fail at mission load
     def test_rejects_unknown_keys(self):
@@ -413,12 +477,14 @@ class TestTrackModeLifecycle:
         mode = track_mode_no_stop(avoid=False, expect_drones=0)
         mode.controller = SimpleNamespace(
             failed=False,
+            plan=None,
             step=lambda *a, **k: SimpleNamespace(
                 position=np.zeros(3), velocity=np.zeros(3), acceleration=np.zeros(3), yaw=0.0
             ),
         )
         mode.trajectory = CircleConfig(radius=5, laps=1).build(np.array([0.0, 0.0, -2.0]), 0.0)
         mode.t = 0.0
+        mode.clock = None
         mode._seen_offboard = False
         mode._pilot_takeover = False
         mode.stop_planner = None
@@ -437,3 +503,36 @@ class TestTrackModeLifecycle:
         assert mode._pilot_takeover is True
         assert len(sent) == 1
         assert mode.check_status() == "continue"
+
+
+class TestSharePlanSafety:
+    # A failed MPC solve, manual pilot takeover, or lost GPS origin clears the shared plan
+    # instead of advertising a moving curve with tracking=True
+    def test_clears_plan_on_failed_solve_or_pilot_takeover(self):
+        from iarc_flight.runtime.path_clock import AvoidConfig, PathClock
+
+        mode = track_mode_no_stop()
+        mode.clock = PathClock(AvoidConfig(), dt=0.1, horizon=20, clearance=2.0)
+        plan = np.zeros((3, 21))
+        mode.controller = SimpleNamespace(plan=plan, slack_used=0.0, failed=False)
+
+        # Healthy OFFBOARD tracking shares the MPC plan with tracking=True
+        mode._share_plan()
+        assert mode.share._plan is not None and mode.share._plan_tracking is True
+
+        # Failed MPC solve (controller.plan is None) clears the plan instead of sending clock.route
+        mode.controller.plan = None
+        mode._share_plan()
+        assert mode.share._plan is None and mode.share._plan_tracking is False
+
+        # Pilot switches out of OFFBOARD (e.g. RC to Position) -> clears plan and tracking=False
+        mode.controller.plan = plan
+        mode.vehicle.nav_state = VehicleStatus.NAVIGATION_STATE_POSCTL
+        mode._share_plan()
+        assert mode.share._plan is None and mode.share._plan_tracking is False
+
+        # Lost GPS origin while OFFBOARD -> clears plan and tracking=False
+        mode.vehicle.nav_state = VehicleStatus.NAVIGATION_STATE_OFFBOARD
+        mode.vehicle.local_position = local_position(valid=False)
+        mode._share_plan()
+        assert mode.share._plan is None and mode.share._plan_tracking is False

@@ -2,7 +2,7 @@
 
 Trajectories, controllers, and flight modes for IARC Mission 10.
 
-- `trajectories/`: what to fly. A `Trajectory` gives the reference position, velocity, acceleration, and yaw at time `t`. Includes `circle` (changing speed, laps) and `min_snap` (minimum-snap polynomial through keyframes, optionally time-optimal).
+- `trajectories/`: what to fly. A `Trajectory` gives the reference position, velocity, acceleration, and yaw at time `t`. Includes `circle` (changing speed, laps, `reverse`), `figure_eight`, and `min_snap` (minimum-snap polynomial through keyframes, optionally time-optimal).
 - `controllers/`: how to track it. A `Controller` turns the vehicle state and a trajectory into the setpoint sent to PX4:
   - `feedforward`: sends the reference as-is and lets PX4 track it.
   - `mpc`: linear double-integrator MPC (CVXPY + Clarabel) with tilt/accel/speed limits, jerk penalty, floor control barrier (`h_min`, disable with `h_min: null`), and drone control barriers (`d_safe`, `max_drones`, right-hand-rule wall rotation, and GPS/age uncertainty margin).
@@ -21,20 +21,49 @@ When the trajectory finishes, it logs RMS/max tracking error, max controller ste
 
 ## Multi-drone avoidance
 
-Every `TrackMode` node shares this drone's `iarc_interfaces/msg/DroneState` at 10 Hz on `/shared/drone_state` and automatically discovers every other drone on the same topic (bridged across ROS domains by `zenoh-bridge-ros2dds` on hardware). Disarmed drones count toward pre-flight discovery, are ignored as flight obstacles, and don't trigger `drone_loss` when powered off.
+Drones stay on their planned paths (because vision depends on it). The primary avoidance mechanism is **slowing down along the path** (`PathClock`), with the MPC's drone CBF as a **spatial backup**.
 
-To enable avoidance in a `TrackMode`, use `controller: {type: mpc}` (with `max_drones > 0`) and set `avoid: true`:
+- **Shared state & plans (`/shared/drone_state`)**: Every `TrackMode` node broadcasts its `iarc_interfaces/msg/DroneState` at 10 Hz (position, accuracy, velocity, `armed`, `tracking`, and its 2 s planned trajectory as relative 3D NED offsets) and discovers every other drone automatically (bridged across ROS domains by `zenoh-bridge-ros2dds` on hardware). Outside `TrackMode` (takeoff, landing, stopping, idle, or manual pilot takeover), it publishes `tracking=false` with empty plan arrays so peers fall back to constant-velocity prediction. Disarmed drones count toward pre-flight discovery (`expect_drones`), are ignored as obstacles, and don't trigger `drone_loss` when powered off.
+- **Priority (lowest drone ID wins)**: `uav_2` yields to `uav_0` and `uav_1`; `uav_0` stays at full speed when other tracking drones have higher IDs. Any armed drone that is not `tracking` (takeoff, landing, hovering, stopping, `ghost_drone`) cannot yield, so everyone avoids it regardless of ID.
+- **Slowing down (`avoid`)**: `TrackMode` keeps a path clock advancing at a rate in `[0, 1]` of real time (`rates`: `1.0, 0.75, 0.5, 0.25, 0.0`, rate-limited by `max_drop`/`max_rise`). Each tick it picks the fastest rate whose reference stays at least `clearance` (+ horizontal GPS/age uncertainty) from every drone it must avoid (`clearance` defaults to `d_safe / cos(rotation_angle) + 0.8`).
+- **Backup CBF**: The MPC's drone CBF (`d_safe`, `drone_alpha`, `rotation_angle`) stays dormant while `PathClock` maintains `clearance`, and kicks in (sorted closest threat first) if a drone cannot yield, sits on our path, or if a higher-ID drone intrudes inside `(d_safe + uncertainty) / cos(rotation_angle)`.
 
 ```yaml
 cross:
   mode: iarc_flight.TrackMode
   params:
     trajectory: {...}
-    controller: {type: mpc, d_safe: 1.5}
-    avoid: true
-    expect_drones: 1        # hold at the start until 1 other fresh drone is heard (0 = don't wait)
-    stop_on: [drone_loss]   # optional: brake if an armed peer goes silent
+    controller: {type: mpc, d_safe: 1.0, drone_alpha: 4.0}
+    avoid: {clearance: 1.8}  # or `avoid: true` for defaults
+    expect_drones: 1         # hold at the start until 1 other fresh drone is heard (0 = don't wait)
+    stop_on: [drone_loss]    # optional: brake if an armed peer goes silent
   transitions: {complete: land, stop: stop}
+```
+
+### Testing avoidance
+
+Closed-loop multi-drone simulation (no ROS or PX4):
+
+```bash
+python3 -m pytest ros_ws/src/iarc/iarc_flight/test/test_avoidance.py
+```
+
+In SITL, launch with `auto_launch:=false` so all drones wait, then start them together:
+
+```bash
+# Two crossing circles
+ros2 launch uav uavs_sitl.launch.py world:=iarc num_uavs:=2 mission_package:=iarc_flight \
+  mission:=iarc_avoid_circle,iarc_avoid_circle_reverse auto_launch:=false
+
+# Four overlapping figure eights
+ros2 launch uav uavs_sitl.launch.py world:=iarc num_uavs:=4 mission_package:=iarc_flight \
+  mission:=iarc_avoid_eight,iarc_avoid_eight_reverse,iarc_avoid_eight,iarc_avoid_eight_reverse auto_launch:=false
+```
+
+Once every UAV is ready, trigger all of them together:
+
+```bash
+for i in 0 1 2 3; do ros2 service call /uav_$i/mode_manager/start_mission std_srvs/srv/Trigger & done; wait
 ```
 
 To practise avoidance with a single real drone, run `ros2 run iarc_flight ghost_drone` (see `iarc_flight/tools/ghost_drone.py` and `missions/iarc_ghost_cbf_hw.yaml`).

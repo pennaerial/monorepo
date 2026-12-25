@@ -2,7 +2,7 @@
 # Power on uav_7 on the crossing's west mark (10 m true north, 3 m west to 9 m east clear), RTK fixed, wait ~2 min (the ghost anchors to that origin). laptop: pennair push penn@air-07.local --no-restart (C: also air-09)
 # air-07 t1: ros2 launch uav uav_hardware.launch.py mission:=iarc_ghost_cbf_hw mission_package:=iarc_flight check_dds:=true flight_bag:=true ulog:=true
 # air-07 t2: ros2 bag record -s mcap -o ~/bags/hw_ghost_$(date +%H%M%S) /shared/drone_state /rosout
-# A, parked mid-path, air-07 t3: ros2 run iarc_flight ghost_drone --ros-args -p vehicle:=uav_7 -p start:="[5.0, 3.0, -3.0]"
+# A, parked mid-path (stops in front of it; set avoid: {rates: [1.0]} to test pure-CBF go-around), air-07 t3: ros2 run iarc_flight ghost_drone --ros-args -p vehicle:=uav_7 -p start:="[5.0, 3.0, -3.0]"
 # B, flies uav_9's crossing once uav_7 starts its path, air-07 t3: ros2 run iarc_flight ghost_drone --ros-args -p vehicle:=uav_7 -p mission:=iarc_drone_cbf_hw_1 -p mirror:=uav_7 -p mirror_start:="[0.0, 0.0, -3.0]" -p mirror_end:="[10.0, 6.0, -3.0]" -p start:="[0.0, 6.0, -3.0]" -p end:="[10.0, 0.0, -3.0]"
 # C, as B from air-09, uav_9 on the ground 6 m due east (set expect_drones: 2 for C since uav_9 also broadcasts). air-09 t1 (never started): ros2 launch uav uav_hardware.launch.py mission:=iarc_drone_cbf_hw_1 mission_package:=iarc_flight check_dds:=true; air-09 t2: ros2 run iarc_flight ghost_drone --ros-args -p vehicle:=uav_9 -p mission:=iarc_drone_cbf_hw_1 -p mirror:=uav_7 -p mirror_start:="[0.0, -6.0, -3.0]" -p mirror_end:="[10.0, 0.0, -3.0]" -p start:="[0.0, 0.0, -3.0]" -p end:="[10.0, -6.0, -3.0]"
 # air-07 t4: ros2 service call /uav_7/mode_manager/start_mission std_srvs/srv/Trigger

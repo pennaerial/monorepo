@@ -1,7 +1,8 @@
-"""Shares this drone's state on /shared/drone_state and predicts other drones' paths for the CBF."""
+"""Shares this drone's state and planned path on /shared/drone_state and predicts other drones."""
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable
 from typing import Any
@@ -18,6 +19,7 @@ from iarc_flight.runtime.drone_tracker import DroneTracker
 SHARED_STATE_TOPIC = "/shared/drone_state"
 SEND_PERIOD = 0.1  # s, between our DroneStates: the MPC's rate
 LOST_MIN_HEIGHT = 0.5  # m, silent drones below this are on the ground (e.g. just landed)
+PLAN_STALE_TIMEOUT = 0.25  # s without set_plan before omitting plan offsets
 
 # Best effort and volatile so lost packets aren't resent and late joiners don't get stale states.
 # Depth > 1 because every drone publishes on the same topic, so bursts arriving during one tick
@@ -31,7 +33,7 @@ SHARED_QOS = QoSProfile(
 
 
 class DroneShare:
-    """Publishes this drone's DroneState and discovers other drones on the shared topic."""
+    """Publishes this drone's DroneState (including its planned path) and discovers peers."""
 
     @classmethod
     def get(cls, node: Any, vehicle: Any) -> DroneShare:
@@ -49,10 +51,14 @@ class DroneShare:
         self.seq = 0  # Counts our messages, so receivers can spot gaps
         self._last_gpos_ts: int | None = None
         self._last_lpos_ts: int | None = None
+        self._plan: np.ndarray | None = None  # (3, N+1) planned local NED positions
+        self._plan_dt: float = SEND_PERIOD
+        self._plan_tracking: bool = False
+        self._plan_time: float = -math.inf
 
         # A drone silent for timeout s is ignored. Gaps over 1.5 send periods mean a missed
         # message: halfway between a normal gap and a gap with one message lost
-        self.tracker = DroneTracker(timeout=0.5, gap_warn=1.5 * SEND_PERIOD)
+        self.tracker = DroneTracker(timeout=0.5, gap_warn=1.5 * SEND_PERIOD, own_name=vehicle.name)
 
         self.pub = node.create_publisher(DroneState, SHARED_STATE_TOPIC, SHARED_QOS)
         self.sub = node.create_subscription(
@@ -61,6 +67,19 @@ class DroneShare:
 
         self.timer = node.create_timer(SEND_PERIOD, self.publish)
         self.link_timer = node.create_timer(SEND_PERIOD, self.check_links)
+
+    def set_plan(self, points: np.ndarray, dt: float, tracking: bool = True) -> None:
+        """Supply this drone's latest (3, N+1) local NED planned positions to share on publish."""
+        self._plan = np.asarray(points, dtype=float)
+        self._plan_dt = float(dt)
+        self._plan_tracking = bool(tracking)
+        self._plan_time = self.clock()
+
+    def clear_plan(self) -> None:
+        """Stop sharing a plan so subsequent publishes omit offsets and mark tracking=False."""
+        self._plan = None
+        self._plan_tracking = False
+        self._plan_time = -math.inf
 
     def publish(self) -> None:
         gpos, lpos = self.vehicle.global_position, self.vehicle.local_position
@@ -81,6 +100,7 @@ class DroneShare:
             return
         self._last_gpos_ts, self._last_lpos_ts = gpos.timestamp, lpos.timestamp
 
+        now = self.clock()
         msg = DroneState()
         msg.stamp = self.node.get_clock().now().to_msg()
         msg.vehicle_name = self.vehicle.name
@@ -89,6 +109,30 @@ class DroneShare:
         msg.lat, msg.lon, msg.alt = gpos.lat, gpos.lon, gpos.alt
         msg.eph, msg.epv = gpos.eph, gpos.epv
         msg.velocity_ned = [lpos.vx, lpos.vy, lpos.vz]
+
+        offboard = self.vehicle.nav_state == VehicleStatus.NAVIGATION_STATE_OFFBOARD
+        if self._plan is not None and now - self._plan_time <= PLAN_STALE_TIMEOUT and offboard:
+            # Shift the saved plan forward by the time elapsed since set_plan() and anchor step 0
+            # to (0, 0, 0), so the future curve attaches cleanly to our fresh gpos instead of
+            # cancelling out movement between set_plan() and publish().
+            elapsed = max(0.0, now - self._plan_time)
+            steps = self._plan.shape[1]
+            sent_times = self._plan_dt * np.arange(steps)
+            at = elapsed + self._plan_dt * np.arange(steps)
+            shifted = np.array([np.interp(at, sent_times, axis) for axis in self._plan])
+            offsets = shifted - shifted[:, 0:1]
+            msg.tracking = self._plan_tracking
+            msg.plan_dt = float(self._plan_dt)
+            msg.plan_north = offsets[0].astype(np.float32).tolist()
+            msg.plan_east = offsets[1].astype(np.float32).tolist()
+            msg.plan_down = offsets[2].astype(np.float32).tolist()
+        else:
+            msg.tracking = False
+            msg.plan_dt = 0.0
+            msg.plan_north = []
+            msg.plan_east = []
+            msg.plan_down = []
+
         self.pub.publish(msg)
         self.seq += 1
 
@@ -147,15 +191,15 @@ class DroneShare:
         p_now = np.array([lpos.x, lpos.y, lpos.z])
         return origin, p_now, self.clock()
 
-    def predictions(self, dt: float, horizon: int, max_drones: int) -> list[DronePrediction] | None:
-        """Other armed drones' predicted positions in our local NED for controller.step(drones=...)."""
+    def predictions(self, dt: float, horizon: int) -> list[DronePrediction] | None:
+        """Other armed drones' predicted positions in our local NED."""
         frame = self._frame()
         if frame is None:
             return None  # Can't place other drones in our frame: unknown, not "nobody"
         origin, p_now, now = frame
         lpos = self.vehicle.local_position  # _frame checked it, and it carries our GPS error
         own_error = (lpos.eph, lpos.epv)
-        return self.tracker.predictions(now, origin, p_now, dt, horizon, max_drones, own_error)
+        return self.tracker.predictions(now, origin, p_now, dt, horizon, None, own_error)
 
     def has_origin(self) -> bool:
         """True once PX4 has a valid GPS origin to place other drones with."""
