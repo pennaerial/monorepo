@@ -5,14 +5,24 @@ from collections.abc import Sequence
 from typing import Literal
 
 import numpy as np
+from pydantic import Field
 
-from iarc_flight.controllers.base import Controller, DronePrediction
-from iarc_flight.controllers.mpc import MPCConfig
+from iarc_flight.controllers.base import Controller, ControllerConfigBase, DronePrediction
 from iarc_flight.trajectories.base import Trajectory, TrajectoryPoint
 
 
-class QuickMPCConfig(MPCConfig):
-    type: Literal["quick_mpc"] = "quick_mpc"  # type: ignore[assignment]
+class QuickMPCConfig(ControllerConfigBase):
+    type: Literal["quick_mpc"] = "quick_mpc"
+    dt: float = Field(default=0.1, gt=0)  # s, matches the 10 Hz mode update
+    horizon: int = Field(default=20, ge=1)  # steps, so 2 s ahead
+    max_tilt_deg: float = Field(default=30.0, gt=0, lt=90)  # sets the horizontal accel limit
+    max_vertical_accel: float = Field(default=4.0, gt=0)  # m/s^2
+    max_speed: float = Field(default=3.0, gt=0)  # m/s per axis
+    position_weight: float = Field(default=10.0, ge=0)
+    # Per axis (x, y, z), overrides position_weight
+    position_weights: tuple[float, float, float] | None = None
+    velocity_weight: float = Field(default=1.0, ge=0)
+    accel_weight: float = Field(default=0.5, ge=0)
 
     def build(self) -> QuickMPCController:
         return QuickMPCController(self)
@@ -65,6 +75,11 @@ class QuickMPCController(Controller):
         self.trajectory: Trajectory | None = None  # the trajectory the grid samples belong to
         self.grid: dict[int, np.ndarray] = {}  # grid index k -> [position, velocity, yaw] at k dt
 
+    def reset(self) -> None:
+        self.failed = False
+        self.trajectory = None
+        self.grid = {}
+
     def _bounds(self, coast: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Upper and lower bounds on [U, velocity rows of G @ U], given the coasting states."""
         v_max = self.c.max_speed
@@ -99,6 +114,7 @@ class QuickMPCController(Controller):
         drones: Sequence[DronePrediction] = (),
     ) -> TrajectoryPoint:
         if not np.all(np.isfinite(state)):
+            self.failed = True
             return trajectory.sample(t)  # fall back to the raw reference
         ref, yaw = self._reference(trajectory, t)
         coast = self.coast_map @ state
@@ -106,7 +122,9 @@ class QuickMPCController(Controller):
         self.solver.update(f=self.cost_gradient @ (coast - ref), bupper=upper, blower=lower)
         U, _, exitflag, _ = self.solver.solve()
         if exitflag < 0:  # no plan within the limits, e.g. already far above max_speed
+            self.failed = True
             return trajectory.sample(t)
+        self.failed = False
         accel = U[:3]  # the first planned acceleration, flown now
         x1 = coast[:6] + self.B @ accel  # the planned state one step ahead
         return TrajectoryPoint(x1[:3], x1[3:], accel, yaw)

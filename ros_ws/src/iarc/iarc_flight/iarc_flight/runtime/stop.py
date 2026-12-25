@@ -4,6 +4,7 @@ from collections.abc import Iterable
 from typing import Any
 
 import numpy as np
+from pydantic import Field
 from std_srvs.srv import Trigger
 
 from iarc_flight.controllers.quick_mpc import QuickMPCConfig
@@ -17,11 +18,15 @@ class StopMPCConfig(QuickMPCConfig):
     0.5 s plan brakes as hard as the limits allow. Once braked, it also holds x, y at the point
     where it slowed down, so a constant push (wind, drag) can't keep it drifting."""
 
-    horizon: int = 5  # steps of 0.1 s; longer stops carry through over several plans
-    max_speed: float = 20.0  # m/s per axis, above any entry speed or the first step is infeasible
+    horizon: int = Field(
+        default=5, ge=1
+    )  # steps of 0.1 s; longer stops carry through over several plans
+    max_speed: float = Field(
+        default=20.0, gt=0
+    )  # m/s per axis, above any entry speed or the first step is infeasible
     # x, y only act once the hold point is set: before that the target follows the drone
     position_weights: tuple[float, float, float] | None = (2.0, 2.0, 5.0)
-    accel_weight: float = 0.05
+    accel_weight: float = Field(default=0.05, ge=0)
     hold_speed: float = 0.3  # m/s, the x, y hold point is set once horizontal speed is below this
     # s past the time a full-limit brake from the entry speed takes, after which the hold point is
     # set anyway (a push can keep the speed above hold_speed)
@@ -95,7 +100,7 @@ class StopPlanner:
 
 
 class StopTrigger:
-    """Ends tracking. Sources: the `mpc_stop` service and the RTK monitor."""
+    """Ends tracking. Sources: the `mpc_stop` service, RTK loss, and drone loss."""
 
     @classmethod
     def get(cls, node: Any) -> StopTrigger:

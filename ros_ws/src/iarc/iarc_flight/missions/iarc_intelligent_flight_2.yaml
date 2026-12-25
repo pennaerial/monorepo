@@ -18,7 +18,7 @@ modes:
         tangential_accel: 0.5 # m/s^2
         max_speed: 2.0 # m/s, differs per drone so they meet at the intersections
       controller:
-        type: cbf_mpc # MPC limits should be set higher than trajectory constraints to avoid saturating the controller
+        type: mpc # MPC limits should be set higher than trajectory constraints to avoid saturating the controller
         max_speed: 3.0
         max_vertical_accel: 3.0
         h_min: 0.5

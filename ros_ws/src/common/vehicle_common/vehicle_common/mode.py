@@ -32,6 +32,12 @@ class Mode[VehicleT: Vehicle, ParamsT: BaseModel](ABC):
     def declared_transition_labels(cls) -> tuple[str, ...]:
         return tuple(cls.transition_labels)
 
+    def validate_mission(
+        self, name: str, modes: dict[str, "Mode"], transitions: dict[str, dict[str, str]]
+    ) -> None:
+        """Optional cross-mode validation called at startup once every mode is initialized."""
+        pass
+
     def on_enter(self) -> None:
         """
         Logic executed when this mode is activated.

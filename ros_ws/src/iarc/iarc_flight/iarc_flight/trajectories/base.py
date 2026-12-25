@@ -2,6 +2,13 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict
+
+
+class TrajectoryConfigBase(BaseModel):
+    """Base config for every TrackMode trajectory; forbids unknown mission YAML keys."""
+
+    model_config = ConfigDict(extra="forbid")
 
 
 @dataclass
