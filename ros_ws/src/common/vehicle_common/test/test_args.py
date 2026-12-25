@@ -28,7 +28,6 @@ from pydantic import (
     ValidationError,
     create_model,
 )
-
 from vehicle_common.launch_utils.args import Choices, LaunchModel, is_supported_type
 
 
@@ -91,7 +90,6 @@ def test_is_supported_type():
         (object, False),
         (Any, False),
         (type(None), False),
-
         # Pydantic constrained types
         (PositiveInt, True),
         (NegativeInt, True),
@@ -107,7 +105,6 @@ def test_is_supported_type():
         (DirectoryPath, True),
         (NewPath, True),
         (SocketPath, True),
-
         # Enums
         (TestStrEnum, True),
         (TestIntEnum, True),
@@ -119,7 +116,6 @@ def test_is_supported_type():
         (TestEmptyEnum, False),
         (TestFlag, False),
         (TestIntFlag, False),
-
         # Literals
         (Literal["a", "b"], True),
         (Literal[1, 2, 3], True),
@@ -128,7 +124,6 @@ def test_is_supported_type():
         (Literal[True, False], False),
         (Literal[1.5, 2.5], False),
         (Literal[None], False),
-
         # Lists
         (list[str], True),
         (list[int], True),
@@ -138,7 +133,6 @@ def test_is_supported_type():
         (list[Any], False),
         (list[bytes], False),
         (list, False),
-
         # Tuples
         (tuple[int], True),
         (tuple[int, float], True),
@@ -148,7 +142,6 @@ def test_is_supported_type():
         (tuple[int, bytes], False),
         (tuple[Any, ...], False),
         (tuple, False),
-
         # Dictionaries
         (dict[str, int], True),
         (dict[str, float], True),
@@ -159,7 +152,6 @@ def test_is_supported_type():
         (dict[str, Any], False),
         (dict[str, bytes], False),
         (dict, False),
-
         # Nested containers
         (list[list[int]], True),
         (list[tuple[float, float]], True),
@@ -171,14 +163,12 @@ def test_is_supported_type():
         (dict[str, list[Any]], False),
         (list[dict[int, str]], False),
         (tuple[int, list[set[str]]], False),
-
         # Annotated
         (Annotated[int, Field(gt=0)], True),
         (Annotated[str, Field(min_length=1)], True),
         (Annotated[list[int], Field(min_length=1)], True),
         (Annotated[bytes, Field()], False),
         (Annotated[list[Any], Field()], False),
-
         # Unions and nullable types
         (Optional[int], False),
         (int | None, False),
@@ -187,7 +177,6 @@ def test_is_supported_type():
         (Union[int, str], False),
         (list[int | None], False),
         (dict[str, int | str], False),
-
         # Other unsupported types
         (set[int], False),
         (frozenset[str], False),
@@ -239,13 +228,15 @@ def test_launch_model():
 
     # Simulate CLI overrides and let ROS populate the remaining defaults.
     context = LaunchContext()
-    context.launch_configurations.update({
-        "mission": "basic",
-        "headless": "true",
-        "trace": "1",
-        "rate": "20",
-        "unrelated": "ignored",
-    })
+    context.launch_configurations.update(
+        {
+            "mission": "basic",
+            "headless": "true",
+            "trace": "1",
+            "rate": "20",
+            "unrelated": "ignored",
+        }
+    )
     for declaration in declarations.values():
         declaration.execute(context)
 

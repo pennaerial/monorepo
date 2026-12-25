@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from enum import Enum, Flag, IntEnum, StrEnum
 from pathlib import Path
+from textwrap import fill
 from typing import Annotated, Any, Generic, Literal, Self, TypeVar, get_args, get_origin
 
 from launch import LaunchContext
@@ -9,35 +10,44 @@ from pydantic import BaseModel, ConfigDict, ValidationInfo, field_validator
 from pydantic.fields import FieldInfo
 from pydantic_core import from_json, to_json
 
+SUPPORTED_SCALARS = frozenset(
+    {
+        str,
+        int,
+        float,
+        bool,
+        Path,
+    }
+)
 
-SUPPORTED_SCALARS = frozenset({
-    str,
-    int,
-    float,
-    bool,
-    Path,
-})
+SUPPORTED_ENUMS = frozenset(
+    {
+        StrEnum,
+        IntEnum,
+    }
+)
 
-SUPPORTED_ENUMS = frozenset({
-    StrEnum,
-    IntEnum,
-})
+SUPPORTED_ENUM_VALUE_TYPES = frozenset(
+    {
+        str,
+        int,
+    }
+)
 
-SUPPORTED_ENUM_VALUE_TYPES = frozenset({
-    str,
-    int,
-})
+SUPPORTED_CONTAINERS = frozenset(
+    {
+        list,
+        tuple,
+        dict,
+    }
+)
 
-SUPPORTED_CONTAINERS = frozenset({
-    list,
-    tuple,
-    dict,
-})
-
-SUPPORTED_MODIFIERS = frozenset({
-    Annotated,
-    Literal,
-})
+SUPPORTED_MODIFIERS = frozenset(
+    {
+        Annotated,
+        Literal,
+    }
+)
 
 
 T = TypeVar("T")
@@ -161,11 +171,28 @@ def _format_description(field: FieldInfo) -> str:
     else:
         return description
 
-    return f"{description} [choices: {', '.join(choices)}]"
+    # ROS --show-args indents descriptions by eight spaces.
+    indent = " " * 8
+    return fill(
+        f"{description} [choices: {', '.join(choices)}]",
+        width=120,
+        initial_indent=indent,
+        subsequent_indent=indent,
+        break_long_words=False,
+        break_on_hyphens=False,
+    ).removeprefix(indent)
 
 
 class LaunchModel(BaseModel):
     model_config = ConfigDict(validate_default=True)
+
+    def __str__(self) -> str:
+        """Format launch arguments with aligned values for logging."""
+        fields = type(self).model_fields
+        width = max(map(len, fields), default=0)
+        return "\n".join(
+            f"  {name:<{width}} : {_serialize(getattr(self, name))}" for name in fields
+        )
 
     @field_validator("*", mode="after")
     @classmethod
