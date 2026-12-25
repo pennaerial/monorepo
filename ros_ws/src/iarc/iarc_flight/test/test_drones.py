@@ -1,6 +1,7 @@
 """Tests for runtime/drones.py (DroneShare) and the drone parts of TrackMode, on a fake node:
-publishing our DroneState, listening to the other drones, and when TrackMode stops with
-drone_loss. Needs a sourced ROS install with iarc_interfaces built; skips itself otherwise.
+publishing our DroneState, discovering other drones on /shared/drone_state, stale PX4 position
+guard, monotonic timing, and when TrackMode stops with drone_loss. Needs a sourced ROS install
+with iarc_interfaces built; skips itself otherwise.
 """
 
 from __future__ import annotations
@@ -19,8 +20,9 @@ pytest.importorskip("uav")
 from builtin_interfaces.msg import Time  # noqa: E402
 from iarc_flight.modes.track_mode import TrackMode, TrackParams  # noqa: E402
 from iarc_flight.runtime.drone_tracker import R_EARTH  # noqa: E402
-from iarc_flight.runtime.drones import SHARED_QOS, DroneShare  # noqa: E402
+from iarc_flight.runtime.drones import SHARED_QOS, SHARED_STATE_TOPIC, DroneShare  # noqa: E402
 from iarc_interfaces.msg import DroneState  # noqa: E402
+from px4_msgs.msg import VehicleStatus  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
 ORIGIN = (39.9522, -75.1932, 10.0)
@@ -35,46 +37,42 @@ def at(north: float, east: float, up: float, origin=ORIGIN) -> tuple[float, floa
 
 
 class FakeNode:
-    """Records what DroneShare creates. The clock is set by hand."""
+    """Records what DroneShare creates. Wall clock (t) and monotonic clock (mono) are separate."""
 
-    # Clock starts at 100 s, nothing created yet
     def __init__(self) -> None:
-        self.t = 100.0
+        self.t = 100.0  # ROS wall clock (used only for diagnostic msg.stamp)
+        self.mono = 50.0  # Monotonic clock (used for message age and timeouts)
         self.publishers, self.subscriptions, self.timers = [], [], []
         self.logs: list[str] = []
 
-    # Clock whose now() is self.t, with to_msg() for message stamps
     def get_clock(self):
         stamp = SimpleNamespace(nanoseconds=int(self.t * 1e9))
         stamp.to_msg = lambda: Time(sec=int(self.t))
         return SimpleNamespace(now=lambda: stamp)
 
-    # Logger that keeps every info and warning line in .logs
     def get_logger(self):
         keep = lambda line, **kwargs: self.logs.append(line)  # noqa: E731
         return SimpleNamespace(warning=keep, info=keep)
 
-    # Publisher that keeps everything published in .sent
     def create_publisher(self, msg_type, topic, qos):
         pub = SimpleNamespace(topic=topic, qos=qos, sent=[])
         pub.publish = pub.sent.append
         self.publishers.append(pub)
         return pub
 
-    # Subscription whose callback a test calls by hand
     def create_subscription(self, msg_type, topic, callback, qos):
         sub = SimpleNamespace(topic=topic, callback=callback, qos=qos)
         self.subscriptions.append(sub)
         return sub
 
-    # Timer that never fires; tests call publish() directly
     def create_timer(self, period, callback):
         self.timers.append(SimpleNamespace(period=period, callback=callback))
 
 
 # PX4 VehicleLocalPosition fields DroneShare reads, for a drone at (0, 0, -2)
-def local_position(origin=ORIGIN, valid=True, vel=(0.0, 0.0, 0.0)):
+def local_position(origin=ORIGIN, valid=True, vel=(0.0, 0.0, 0.0), timestamp=1):
     return SimpleNamespace(
+        timestamp=timestamp,
         x=0.0, y=0.0, z=-2.0, vx=vel[0], vy=vel[1], vz=vel[2], eph=0.02, epv=0.03,
         xy_global=valid, z_global=valid,
         ref_lat=origin[0] if valid else 0.0, ref_lon=origin[1] if valid else 0.0,
@@ -83,25 +81,32 @@ def local_position(origin=ORIGIN, valid=True, vel=(0.0, 0.0, 0.0)):
 
 
 # PX4 VehicleGlobalPosition fields DroneShare reads, for a point north/east/up of origin
-def global_position(north=0.0, east=0.0, up=2.0, lat_lon_valid=True, alt_valid=True, origin=ORIGIN):
+def global_position(
+    north=0.0, east=0.0, up=2.0, lat_lon_valid=True, alt_valid=True, origin=ORIGIN, timestamp=1
+):
     lat, lon, alt = at(north, east, up, origin)
     return SimpleNamespace(
+        timestamp=timestamp,
         lat=lat, lon=lon, alt=alt, eph=0.02, epv=0.03,
         lat_lon_valid=lat_lon_valid, alt_valid=alt_valid,
     )  # fmt: skip
 
 
 # DroneShare for the named drone on its own fake node; returns (share, node, vehicle)
-def share(name="uav_0"):
+def share(name="uav_0", armed=True):
     node = FakeNode()
-    vehicle = SimpleNamespace(name=name, global_position=None, local_position=None)
-    return DroneShare(node, vehicle), node, vehicle
+    arm_state = VehicleStatus.ARMING_STATE_ARMED if armed else VehicleStatus.ARMING_STATE_DISARMED
+    vehicle = SimpleNamespace(
+        name=name, arm_state=arm_state, global_position=None, local_position=None
+    )
+    return DroneShare(node, vehicle, clock=lambda: node.mono), node, vehicle
 
 
 # DroneState from the named drone, north/east/up of ORIGIN
-def message(name="uav_1", north=0.0, east=0.0, up=2.0):
+def message(name="uav_1", north=0.0, east=0.0, up=2.0, armed=True):
     msg = DroneState()
     msg.vehicle_name = name
+    msg.armed = armed
     msg.lat, msg.lon, msg.alt = at(north, east, up)
     return msg
 
@@ -113,64 +118,94 @@ class TestDroneShare:
         vehicle = SimpleNamespace(name="uav_0")
         assert DroneShare.get(node, vehicle) is DroneShare.get(node, vehicle)
 
-    # We publish on the absolute /uav_<n>/shared/state at 10 Hz. Only /uav_<n>/shared/ topics cross
-    # the Zenoh bridge between drones
-    def test_publisher(self):
+    # Every drone publishes and subscribes on the single shared topic at 10 Hz
+    def test_publisher_and_subscriber_use_shared_topic(self):
         drones, node, _ = share("uav_3")
         (pub,) = node.publishers
-        assert pub.topic == "/uav_3/shared/state"
-        assert pub.qos is SHARED_QOS
+        (sub,) = node.subscriptions
+        assert pub.topic == SHARED_STATE_TOPIC
+        assert sub.topic == SHARED_STATE_TOPIC
+        assert pub.qos is SHARED_QOS and sub.qos is SHARED_QOS
         assert [t.period for t in node.timers if t.callback == drones.publish] == [0.1]
 
-    # Best effort, volatile, depth 1: lost positions are not resent, and old ones are not replayed
-    # to a drone that joins late
-    def test_qos_keeps_only_the_newest(self):
+    # Best effort, volatile, depth > 1 so bursts from multiple drones on one topic don't overwrite
+    # each other before rclpy drains the queue
+    def test_qos_handles_multi_drone_bursts(self):
         from rclpy.qos import QoSDurabilityPolicy, QoSHistoryPolicy, QoSReliabilityPolicy
 
         assert SHARED_QOS.reliability == QoSReliabilityPolicy.BEST_EFFORT
         assert SHARED_QOS.durability == QoSDurabilityPolicy.VOLATILE
-        assert (SHARED_QOS.history, SHARED_QOS.depth) == (QoSHistoryPolicy.KEEP_LAST, 1)
+        assert SHARED_QOS.history == QoSHistoryPolicy.KEEP_LAST
+        assert SHARED_QOS.depth >= 10
 
-    # Nothing is published until PX4's global position is valid. UAV's early raw-GPS copies have
-    # the valid flags left False, so they are never shared
-    def test_publishes_nothing_without_a_valid_global_position(self):
+    # Own broadcasts coming back on the shared topic are ignored
+    def test_ignores_own_messages(self):
+        s, _, vehicle = share("uav_0")
+        vehicle.local_position = local_position()
+        s.on_state(message("uav_0"))
+        assert s.fresh_names() == []
+        assert s.predictions(0.1, 20, 3) == []
+
+    # Nothing is published until PX4's global position is valid and arm_state is known.
+    def test_publishes_nothing_without_valid_position_or_arm_state(self):
         s, node, vehicle = share()
         s.publish()
         vehicle.local_position = local_position()
         for flags in ({"lat_lon_valid": False}, {"alt_valid": False}):
             vehicle.global_position = global_position(**flags)
             s.publish()
+        vehicle.global_position = global_position()
+        vehicle.arm_state = None
+        s.publish()
         assert node.publishers[0].sent == []
 
-    # The published DroneState carries our name, a counting seq, the EKF position and accuracy, our
-    # NED velocity and the time
+    # The published DroneState carries our name, seq, armed flag, EKF position/accuracy, NED
+    # velocity and stamp
     def test_message_fields(self):
-        s, node, vehicle = share("uav_2")
-        vehicle.local_position = local_position(vel=(1.0, 2.0, -0.5))
-        vehicle.global_position = gp = global_position(north=3.0, east=4.0)
-        for _ in range(2):
-            s.publish()
+        s, node, vehicle = share("uav_2", armed=False)
+        vehicle.local_position = local_position(vel=(1.0, 2.0, -0.5), timestamp=10)
+        vehicle.global_position = gp = global_position(north=3.0, east=4.0, timestamp=10)
+        s.publish()
+        vehicle.arm_state = VehicleStatus.ARMING_STATE_ARMED
+        vehicle.local_position = local_position(vel=(1.0, 2.0, -0.5), timestamp=20)
+        vehicle.global_position = global_position(north=3.0, east=4.0, timestamp=20)
+        s.publish()
         first, second = node.publishers[0].sent
         assert (first.vehicle_name, first.seq, second.seq) == ("uav_2", 0, 1)
+        assert (first.armed, second.armed) == (False, True)
         assert (first.lat, first.lon) == (gp.lat, gp.lon)
         assert first.alt == pytest.approx(gp.alt)
         assert (first.eph, first.epv) == pytest.approx((0.02, 0.03))
         np.testing.assert_allclose(first.velocity_ned, [1.0, 2.0, -0.5])
         assert first.stamp.sec == 100
 
-    # follow subscribes to each other drone once, never to ourselves, across repeated calls
-    def test_follow_skips_us_and_duplicates(self):
-        s, node, _ = share("uav_0")
-        s.follow(["uav_0", "uav_1", "uav_2"])
-        s.follow(["uav_1", "uav_3"])
-        assert [sub.topic for sub in node.subscriptions] == [
-            "/uav_1/shared/state",
-            "/uav_2/shared/state",
-            "/uav_3/shared/state",
-        ]
+    # If PX4 stops updating either global or local position, DroneShare refuses to re-stamp and
+    # republish the frozen position
+    def test_does_not_republish_stale_px4_position(self):
+        s, node, vehicle = share("uav_0")
+        vehicle.local_position = local_position(timestamp=100)
+        vehicle.global_position = global_position(timestamp=100)
+        s.publish()
+        s.publish()  # both unchanged -> skipped
+        vehicle.global_position = global_position(timestamp=200)
+        s.publish()  # local_position still unchanged -> skipped
+        vehicle.local_position = local_position(timestamp=200)
+        s.publish()  # both advanced -> published
+        assert [m.seq for m in node.publishers[0].sent] == [0, 1]
 
-    # Without a valid PX4 origin, predictions is None (unknown), not [] (nobody). With
-    # ref_lat/ref_lon still 0, every drone would land thousands of km away
+    # Message age and timeouts use the monotonic clock, so a ROS wall-clock jump (NTP / push)
+    # does not corrupt message age or falsely mark drones silent
+    def test_wall_clock_jump_does_not_affect_message_age(self):
+        s, node, vehicle = share("uav_0")
+        vehicle.local_position = local_position()
+        s.on_state(message("uav_1"))
+        node.t += 600.0  # wall clock jumped 10 minutes
+        assert s.fresh_names() == ["uav_1"]
+        assert s.lost() == []
+        (d,) = s.predictions(0.1, 20, 3)
+        assert d.age == pytest.approx(0.0)
+
+    # Without a valid PX4 origin, predictions is None (unknown), not [] (nobody)
     def test_no_predictions_without_a_gps_origin(self):
         s, _, vehicle = share()
         s.on_state(message(east=5.0))
@@ -189,20 +224,20 @@ class TestDroneShare:
         veh_a.local_position = local_position()
         veh_b.local_position = local_position(origin=origin_b, vel=(1.0, 0.0, 0.0))
         veh_b.global_position = global_position(north=2.0, up=3.0, origin=origin_b)
-        a.follow(["uav_1"])
         b.publish()
         node_a.subscriptions[0].callback(node_b.publishers[0].sent[0])
-        node_a.t += 0.1  # 0.1 s old at 1 m/s north, so 0.1 m further north by now
+        node_a.mono += 0.1  # 0.1 s old at 1 m/s north, so 0.1 m further north by now
         (d,) = a.predictions(0.1, 20, 3)
         np.testing.assert_allclose(d.q[:, 0], [2.1, 5.0, -3.0], atol=1e-3)
 
 
-# TrackParams avoiding uav_1 with cbf_mpc and drone_loss, with any fields overridden
+# TrackParams avoiding discovered drones with cbf_mpc and drone_loss, with any fields overridden
 def params(**overrides) -> TrackParams:
     base = {
         "trajectory": {"type": "circle"},
         "controller": {"type": "cbf_mpc"},
-        "avoid": ["uav_1"],
+        "avoid": True,
+        "expect_drones": 1,
         "stop_on": ["drone_loss"],
     }
     return TrackParams.model_validate(base | overrides)
@@ -212,33 +247,43 @@ class TestTrackParams:
     # Missions without avoid behave as before: nobody to avoid, no new stop
     def test_avoiding_nobody_is_the_default(self):
         p = TrackParams.model_validate({"trajectory": {"type": "circle"}})
-        assert p.avoid == [] and p.stop_on == []
+        assert p.avoid is False and p.expect_drones == 0 and p.stop_on == []
 
     # avoid works without drone_loss in stop_on: losing a drone then only drops it, no stop
     def test_avoid_without_drone_loss_loads(self):
-        assert params(stop_on=[]).avoid == ["uav_1"]
+        assert params(stop_on=[]).avoid is True
 
     # avoid with a controller that ignores drones fails at load instead of silently not avoiding
-    @pytest.mark.parametrize("controller", ["mpc", "feedforward"])
+    @pytest.mark.parametrize("controller", ["mpc", "feedforward", "quick_mpc"])
     def test_avoid_needs_cbf_mpc(self, controller):
         with pytest.raises(ValidationError):
             params(controller={"type": controller})
 
-    # avoid_wait must be above 0
-    def test_avoid_wait_must_be_positive(self):
+    # expect_drones > 0 or stop_on drone_loss without avoid fails at load
+    def test_expect_drones_and_drone_loss_need_avoid(self):
+        with pytest.raises(ValidationError):
+            params(avoid=False, expect_drones=1, stop_on=[])
+        with pytest.raises(ValidationError):
+            params(avoid=False, expect_drones=0, stop_on=["drone_loss"])
+
+    # avoid_wait must be above 0 and expect_drones non-negative
+    def test_bounds(self):
         with pytest.raises(ValidationError):
             params(avoid_wait=0.0)
+        with pytest.raises(ValidationError):
+            params(expect_drones=-1)
 
 
 # TrackMode with only what other_drones and waiting_for_drones need, skipping initialize
-def track_mode(avoid=("uav_1",), wait=60.0, **extra):
+def track_mode(expect_drones=1, wait=60.0, **extra):
     mode = object.__new__(TrackMode)
-    mode.params = params(avoid=list(avoid), avoid_wait=wait, **extra)
+    mode.params = params(expect_drones=expect_drones, avoid_wait=wait, **extra)
     mode.share, mode.node, mode.vehicle = share("uav_0")
     mode.vehicle.local_position = local_position()
     mode.reasons = []
     mode.trigger = SimpleNamespace(fire=lambda source, reason: mode.reasons.append(reason))
     mode.plan_start = time.perf_counter()
+    mode.wait_start = None
     return mode
 
 
@@ -250,59 +295,53 @@ class TestDroneLoss:
         assert mode.other_drones() == []
         assert mode.reasons == ["no GPS origin, can't place other drones"]
 
-    # A drone we avoid going silent while flying fires drone_loss
-    def test_silent_while_flying_stops(self):
+    # An armed drone going silent fires drone_loss
+    def test_silent_while_armed_stops(self):
         mode = track_mode()
-        mode.share.on_state(message(up=2.0))
+        mode.share.on_state(message(armed=True))
         assert len(mode.other_drones()) == 1
-        mode.node.t += 1.0
+        mode.node.mono += 1.0
         assert mode.other_drones() == []
-        assert mode.reasons == ["uav_1 went silent while flying"]
+        assert mode.reasons == ["uav_1 went silent while armed"]
 
-    # A silent drone that only another mode avoids doesn't stop this one. DroneShare is shared by
-    # every TrackMode, so it can hold drones this mode never listed
-    def test_only_drones_this_mode_avoids_can_stop_it(self):
-        mode = track_mode(avoid=["uav_1"])
-        mode.share.on_state(message("uav_1"))
-        mode.share.on_state(message("uav_2"))
-        mode.node.t += 1.0
-        mode.share.on_state(message("uav_1"))
+    # A disarmed drone (on the ground / after landing) or a landing drone that exits below
+    # LOST_MIN_HEIGHT before sending armed=False does not stop us
+    def test_disarmed_or_landed_drone_going_silent_does_not_stop(self):
+        mode = track_mode()
+        mode.share.on_state(message("uav_1", up=2.0, armed=False))
+        mode.share.on_state(message("uav_2", up=0.1, armed=True))
+        mode.node.mono += 1.0
         mode.other_drones()
         assert mode.reasons == []
 
-    # Tracking waits until every drone in avoid has sent at least once; our own name is ignored
-    def test_waits_until_every_drone_is_heard(self):
-        mode = track_mode(avoid=["uav_0", "uav_1"])  # our own name is in the list too
+    # Tracking waits until expect_drones other drones are fresh (even if disarmed on the pad);
+    # our own name is ignored
+    def test_waits_until_expected_drones_are_heard(self):
+        mode = track_mode(expect_drones=2)
+        mode.share.on_state(message("uav_0"))  # ourselves
+        mode.share.on_state(message("uav_1", armed=False))
         assert mode.waiting_for_drones()
-        mode.share.on_state(message("uav_1"))
+        mode.share.on_state(message("uav_2", armed=True))
         assert not mode.waiting_for_drones()
         assert mode.reasons == []
 
-    # A drone 2 cm up going silent stops us only if lost_min_height from the mission is below that
-    def test_landed_drone_going_silent_does_not_stop(self):
-        for min_height, stopped in ((0.3, False), (0.0, True)):
-            mode = track_mode(lost_min_height=min_height)
-            mode.share.on_state(message(up=0.02))
-            mode.node.t += 1.0
-            mode.other_drones()
-            assert bool(mode.reasons) is stopped
-
-    # A drone still never heard after avoid_wait fires drone_loss
-    def test_never_heard_stops_after_avoid_wait(self):
-        mode = track_mode(wait=60.0)
+    # Fewer than expect_drones peers still fresh after avoid_wait fires drone_loss;
+    # avoid_wait counts from when waiting began (after planning finished), not plan_start
+    def test_missing_expected_drones_stops_after_avoid_wait(self):
+        mode = track_mode(expect_drones=1, wait=60.0)
+        mode.plan_start -= 120.0  # long trajectory build does not eat into avoid_wait
         assert mode.waiting_for_drones() and mode.reasons == []
-        mode.plan_start -= 61.0
+        mode.wait_start -= 61.0
         assert mode.waiting_for_drones()
-        assert mode.reasons == ["uav_1 never heard"]
+        assert mode.reasons == ["only 0/1 other drones heard"]
 
 
 class TestLinkLog:
     # Hearing a drone, losing it and hearing it again each log one line, in that order
     def test_first_heard_silent_and_back(self):
         drones, node, _ = share("uav_0")
-        drones.follow(["uav_1"])
         drones.on_state(message())
-        node.t += 1.0
+        node.mono += 1.0
         drones.check_links()
         drones.check_links()  # still silent: no second line
         drones.on_state(message())
@@ -313,7 +352,7 @@ class TestLinkLog:
         ]
 
 
-# TrackMode avoiding uav_1 without drone_loss: no stop trigger, so firing one would raise
+# TrackMode avoiding without drone_loss: no stop trigger, so firing one would raise
 def track_mode_no_stop(**extra):
     mode = track_mode(stop_on=[], **extra)
     mode.trigger = None
@@ -321,27 +360,27 @@ def track_mode_no_stop(**extra):
 
 
 class TestWithoutDroneLoss:
-    # A drone going silent while flying is left out, then avoided again once it is heard
+    # An armed drone going silent is dropped, then avoided again once it is heard
     def test_silent_drone_is_dropped_then_rejoins(self):
         mode = track_mode_no_stop()
-        mode.share.on_state(message(up=2.0))
-        mode.node.t += 1.0
+        mode.share.on_state(message(armed=True))
+        mode.node.mono += 1.0
         assert mode.other_drones() == []
-        mode.share.on_state(message(up=2.0))
+        mode.share.on_state(message(armed=True))
         assert len(mode.other_drones()) == 1
 
-    # A drone never heard keeps us holding at the start past avoid_wait, without stopping
-    def test_never_heard_keeps_holding(self):
-        mode = track_mode_no_stop(wait=60.0)
-        mode.plan_start -= 61.0
+    # Missing expected drones keep us holding at the start past avoid_wait, without stopping
+    def test_missing_expected_drones_keeps_holding(self):
+        mode = track_mode_no_stop(expect_drones=1, wait=60.0)
+        mode.wait_start = time.perf_counter() - 61.0
         assert mode.waiting_for_drones()
 
     # No GPS origin means nobody can be placed: hold at the start, and in flight avoid nobody
     # rather than stop
     def test_no_gps_origin_holds_without_stopping(self):
-        mode = track_mode_no_stop(wait=60.0)
+        mode = track_mode_no_stop(expect_drones=1, wait=60.0)
         mode.share.on_state(message())
         mode.vehicle.local_position = local_position(valid=False)
-        mode.plan_start -= 61.0
+        mode.wait_start = time.perf_counter() - 61.0
         assert mode.waiting_for_drones()
         assert mode.other_drones() == []

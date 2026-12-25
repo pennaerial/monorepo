@@ -1,4 +1,4 @@
-from time import time
+from time import monotonic
 
 from px4_msgs.msg import VehicleStatus
 from std_srvs.srv import Trigger
@@ -77,7 +77,7 @@ class UAVModeManager(ModeManager):
         return response
 
     def spin_once(self) -> None:
-        current_time = time()
+        current_time = monotonic()
         if self.vehicle is None:
             return
 

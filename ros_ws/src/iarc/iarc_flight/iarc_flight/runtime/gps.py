@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from typing import Any
 
 from px4_msgs.msg import SensorGps
@@ -44,19 +46,26 @@ class RtkMonitor:
         topic = topic or vehicle.px4_transport_path("out/vehicle_gps_position")
         return per_node(node, f"rtk_monitor:{topic}:{timeout}", lambda: cls(node, topic, timeout))
 
-    def __init__(self, node: Any, topic: str, timeout: float) -> None:
+    def __init__(
+        self,
+        node: Any,
+        topic: str,
+        timeout: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self.node = node
         self.topic = topic
         self.timeout = timeout
+        self.clock = clock
         self.trigger = StopTrigger.get(node)
         self.fix: int | None = None
-        self.stamp = 0.0  # s, node clock at the last message
+        self.stamp = 0.0  # s, monotonic clock at the last message
         self.watching = False
         self.sub = node.create_subscription(SensorGps, topic, self.on_gps, PX4_QOS)
         self.timer = node.create_timer(0.1, self.check)
 
     def now(self) -> float:
-        return self.node.get_clock().now().nanoseconds * 1e-9
+        return self.clock()
 
     def watch(self, on: bool) -> None:
         self.watching = on

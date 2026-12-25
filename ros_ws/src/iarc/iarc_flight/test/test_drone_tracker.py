@@ -28,10 +28,26 @@ def at(north: float, east: float, up: float) -> tuple[float, float, float]:
 
 
 # Stand-in DroneState (same field names) for a drone north/east/up of ORIGIN
-def state(name="uav_1", north=0.0, east=0.0, up=2.0, vel=(0.0, 0.0, 0.0), eph=0.0, epv=0.0):
+def state(
+    name="uav_1",
+    north=0.0,
+    east=0.0,
+    up=2.0,
+    vel=(0.0, 0.0, 0.0),
+    eph=0.0,
+    epv=0.0,
+    armed=True,
+):
     lat, lon, alt = at(north, east, up)
     return SimpleNamespace(
-        vehicle_name=name, lat=lat, lon=lon, alt=alt, eph=eph, epv=epv, velocity_ned=list(vel)
+        vehicle_name=name,
+        armed=armed,
+        lat=lat,
+        lon=lon,
+        alt=alt,
+        eph=eph,
+        epv=epv,
+        velocity_ned=list(vel),
     )
 
 
@@ -97,21 +113,32 @@ class TestTracker:
         t.update(state("uav_2"), now=0.4)
         fresh = [(m.vehicle_name, round(age, 6)) for m, age in t.fresh(now=0.5)]
         assert fresh == [("uav_1", 0.5), ("uav_2", 0.1)]  # exactly timeout old is still fresh
-        assert t.lost(now=0.5, origin=ORIGIN, min_height=0.3) == []
-        assert t.lost(now=0.51, origin=ORIGIN, min_height=0.3) == ["uav_1"]
+        assert t.lost(now=0.5, origin=ORIGIN, min_height=0.5) == []
+        assert t.lost(now=0.51, origin=ORIGIN, min_height=0.5) == ["uav_1"]
 
-    # A silent drone last seen on the ground (landed or fell) can't hit us, so it isn't lost
-    def test_silent_on_the_ground_is_not_lost(self):
+    # A drone going silent while disarmed (even with altitude drift) or on the ground (just landed
+    # before sending armed=False) isn't lost; an armed airborne one is
+    def test_silent_while_disarmed_or_on_ground_is_not_lost(self):
         t = DroneTracker(timeout=0.5, gap_warn=0.15)
-        t.update(state("uav_1", up=2.0), now=0.0)
-        t.update(state("uav_2", up=0.02), now=0.0)
-        assert t.lost(now=1.0, origin=ORIGIN, min_height=0.3) == ["uav_1"]
+        t.update(state("uav_1", up=2.0, armed=True), now=0.0)
+        t.update(state("uav_2", up=2.0, armed=False), now=0.0)
+        t.update(state("uav_3", up=0.2, armed=True), now=0.0)
+        assert t.lost(now=1.0, origin=ORIGIN, min_height=0.5) == ["uav_1"]
 
-    # unheard lists the drones we have never received a message from
-    def test_unheard(self):
+    # A disarmed drone counts as fresh for discovery, but is left out of flight predictions
+    def test_disarmed_drone_is_discovered_but_not_predicted(self):
         t = DroneTracker(timeout=0.5, gap_warn=0.15)
-        t.update(state("uav_1"), now=0.0)
-        assert t.unheard(["uav_1", "uav_2"]) == ["uav_2"]
+        t.update(state("uav_1", east=2.0, armed=False), now=1.0)
+        t.update(state("uav_2", east=5.0, armed=True), now=1.0)
+        assert set(t.fresh_names(now=1.0)) == {"uav_1", "uav_2"}
+        (d,) = predictions(t, now=1.0)
+        np.testing.assert_allclose(d.q[:, 0], [0.0, 5.0, -2.0], atol=1e-6)
+
+    # An unnamed message is rejected
+    def test_empty_vehicle_name_is_ignored(self):
+        t = DroneTracker(timeout=0.5, gap_warn=0.15)
+        assert t.update(state(""), now=1.0) is None
+        assert t.fresh_names(now=1.0) == []
 
 
 class TestLinks:
@@ -182,5 +209,5 @@ class TestPredictions:
         bad = state("uav_1")
         setattr(bad, field, [float("nan"), 0.0, 0.0] if field == "velocity_ned" else float("inf"))
         t.update(bad, now=1.0)
-        assert t.unheard(["uav_1"]) == ["uav_1"]
+        assert t.fresh_names(now=1.0) == []
         assert predictions(t, now=1.0) == []

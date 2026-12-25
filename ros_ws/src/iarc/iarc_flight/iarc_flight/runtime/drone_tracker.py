@@ -59,10 +59,10 @@ class DroneTracker:
 
     def update(self, msg: Any, now: float) -> Link | None:
         """Stores msg and returns its drone's link, or None if the message was rejected."""
-        values = [msg.lat, msg.lon, msg.alt, msg.eph, msg.epv, *msg.velocity_ned]
-        if not np.all(np.isfinite(values)):
-            return None  # A NaN reaching the controller makes every solve raise
         name = msg.vehicle_name
+        values = [msg.lat, msg.lon, msg.alt, msg.eph, msg.epv, *msg.velocity_ned]
+        if not name or not np.all(np.isfinite(values)):
+            return None  # A NaN reaching the controller makes every solve raise
         self.latest[name] = (msg, now)
         link = self.links.get(name)
         if link is None:
@@ -107,12 +107,21 @@ class DroneTracker:
         """(message, age in s) for drones heard within timeout seconds with silent drones left out."""
         return [(msg, now - t) for msg, t in self.latest.values() if now - t <= self.timeout]
 
+    def fresh_names(self, now: float) -> list[str]:
+        """Names of other drones heard within timeout seconds (armed or disarmed)."""
+        return [msg.vehicle_name for msg, _ in self.fresh(now)]
+
     def lost(self, now: float, origin: tuple[float, float, float], min_height: float) -> list[str]:
-        """Drones that went silent while last seen above min_height (a drone on the ground can't hit us)."""
+        """Drones that went silent while armed and above min_height.
+
+        Checking both armed and height avoids false drone_loss from both a disarmed drone on the
+        pad (even with baro drift) and a landing drone whose node exits right after touchdown
+        before broadcasting armed=False.
+        """
         lost = []
         for name, (msg, t) in self.latest.items():
             height = -to_local(msg.lat, msg.lon, msg.alt, origin)[2]
-            if now - t > self.timeout and height > min_height:
+            if now - t > self.timeout and msg.armed and height > min_height:
                 lost.append(name)
         return lost
 
@@ -126,10 +135,12 @@ class DroneTracker:
         max_drones: int,
         own_error: tuple[float, float],
     ) -> list[DronePrediction]:
-        """Fresh drones' predictions in our NED, closest first.
+        """Fresh armed drones' predictions in our NED, closest first.
         own_error is our (eph, epv): their position relative to us carries both GPS errors."""
         preds = []
         for msg, age in self.fresh(now):
+            if not msg.armed:
+                continue  # Disarmed drones sit on the ground and cannot collide with us
             w = np.asarray(msg.velocity_ned, dtype=float)
             # Where it is now, not when it sent
             q = to_local(msg.lat, msg.lon, msg.alt, origin) + age * w
@@ -144,7 +155,3 @@ class DroneTracker:
             )
         preds.sort(key=lambda d: np.linalg.norm(d.q[:, 0] - p_now))
         return preds[:max_drones]
-
-    def unheard(self, names: list[str]) -> list[str]:
-        """Names we have never received a message from."""
-        return [name for name in names if name not in self.latest]

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from typing import Literal
 
 import numpy as np
 
-from iarc_flight.controllers.base import Controller
+from iarc_flight.controllers.base import Controller, DronePrediction
 from iarc_flight.controllers.mpc import MPCConfig
 from iarc_flight.trajectories.base import Trajectory, TrajectoryPoint
 
@@ -89,7 +90,14 @@ class QuickMPCController(Controller):
         yaw0, yaw1 = g[0, 6], g[1, 6]
         return ref.ravel(), _wrap(yaw0 + frac * _wrap(yaw1 - yaw0))
 
-    def step(self, state: np.ndarray, trajectory: Trajectory, t: float) -> TrajectoryPoint:
+    def step(
+        self,
+        state: np.ndarray,
+        trajectory: Trajectory,
+        t: float,
+        *,
+        drones: Sequence[DronePrediction] = (),
+    ) -> TrajectoryPoint:
         if not np.all(np.isfinite(state)):
             return trajectory.sample(t)  # fall back to the raw reference
         ref, yaw = self._reference(trajectory, t)

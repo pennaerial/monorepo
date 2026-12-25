@@ -17,12 +17,12 @@ service clients, and service servers can use the bridge.
 ## Starting a mission from another machine
 
 ROS 2 service calls pass through Zenoh when both the service client and server
-use Cyclone DDS. Set `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp` when launching ROS
-on the drone and when running the service client on the laptop or another drone.
+use Cyclone DDS. Both `uav_hardware.launch.py` and `dev_env.sh` set
+`RMW_IMPLEMENTATION=rmw_cyclonedds_cpp` automatically.
 
-The bridge config allows `start_mission` and `failsafe` under
-`/uav_<n>/mode_manager/` for namespace IDs 0 through 9. For example, from a
-laptop with its bridge connected to `air-04`, run the client in ROS domain 0:
+The bridge config allows `start_mission`, `failsafe`, and `mpc_stop` for any
+`/uav_<n>/` namespace. For example, from a laptop with its bridge connected to
+`air-04`, run the client in ROS domain 0:
 
 ```bash
 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp ROS_DOMAIN_ID=0 \
@@ -63,5 +63,5 @@ Over Ethernet to any drone:
 
 ```bash
 zenoh-bridge-ros2dds -c ros_ws/src/common/uav/config/zenoh_bridge.json5 -e tcp/192.168.50.6:7447
-ros2 topic echo /uav_6/shared/state
+ros2 topic echo /shared/drone_state
 ```
