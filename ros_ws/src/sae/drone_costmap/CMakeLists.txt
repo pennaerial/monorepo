@@ -1,0 +1,35 @@
+cmake_minimum_required(VERSION 3.8)
+project(drone_costmap)
+
+if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
+
+# find dependencies
+find_package(ament_cmake REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(nav_msgs REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(tf2 REQUIRED)
+
+add_executable(drone_costmap_node
+  src/drone_costmap.cpp
+  src/drone_costmap_main.cpp
+)
+
+target_compile_features(drone_costmap_node PUBLIC cxx_std_17)
+
+target_include_directories(drone_costmap_node PRIVATE include)
+
+ament_target_dependencies(drone_costmap_node
+  rclcpp
+  nav_msgs
+  geometry_msgs
+  tf2
+)
+
+install(TARGETS drone_costmap_node
+  DESTINATION lib/${PROJECT_NAME}
+)
+
+ament_package()

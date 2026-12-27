@@ -1,0 +1,45 @@
+name: Penn AiR documentation
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pennair-docs-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  documentation:
+    name: Penn AiR documentation check
+    if: github.event.pull_request.base.ref == 'advanced/payload' || github.event.pull_request.head.ref == 'advanced/payload'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select the target branch's checker
+        id: policy
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          policy=ci/check_pennair_docs.py
+          if git cat-file -e "$BASE_SHA:$policy" 2>/dev/null; then
+            git show "$BASE_SHA:$policy" > "$RUNNER_TEMP/check_pennair_docs.py"
+            echo 'trusted=true' >> "$GITHUB_OUTPUT"
+          else
+            git show "$GITHUB_SHA:$policy" > "$RUNNER_TEMP/check_pennair_docs.py"
+          fi
+
+      - name: Check records and current review approvals
+        env:
+          GH_TOKEN: ${{ steps.policy.outputs.trusted == 'true' && github.token || '' }}
+        run: python3 -I "$RUNNER_TEMP/check_pennair_docs.py" --pr

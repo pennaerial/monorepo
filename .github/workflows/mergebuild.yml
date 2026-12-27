@@ -2,13 +2,14 @@ name: Merge Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, advanced/payload]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
   packages: read
+  pull-requests: read
 
 concurrency:
   group: mergebuild-${{ github.ref }}
@@ -115,10 +116,19 @@ jobs:
          deploy: "false"
 
   validate_payload_controller:
-    name: Validate Payload Controller
+    name: ${{ matrix.target == 'both' && 'Validate Payload Controller' || format('Build payload/{0}', matrix.target) }}
     needs: detect_changes
     runs-on: ubuntu-latest
-    if: needs.detect_changes.outputs.payload_controller == 'true' || needs.detect_changes.outputs.all == 'true'
+    if: >-
+      needs.detect_changes.outputs.payload_controller == 'true' ||
+      needs.detect_changes.outputs.all == 'true' ||
+      github.base_ref == 'advanced/payload' || github.head_ref == 'advanced/payload' ||
+      github.ref == 'refs/heads/advanced/payload'
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep the original combined job outside the payload branch.
+        target: ${{ fromJSON((github.base_ref == 'advanced/payload' || github.head_ref == 'advanced/payload' || github.ref == 'refs/heads/advanced/payload') && '["linux","esp32s3"]' || '["both"]') }}
     env:
       # TODO: remove once the nightly image sets PENNAIR_ROS_WS_PATH
       PENNAIR_ROS_WS_PATH: /root/monorepo/ros_ws
@@ -152,6 +162,7 @@ jobs:
           test -f "$HOME/.espressif/tools/activate_idf_v6.0.2.sh"
 
       - name: Build Linux Target
+        if: matrix.target != 'esp32s3'
         shell: bash
         env:
           HOME: /root
@@ -161,6 +172,7 @@ jobs:
           direnv exec . make linux
 
       - name: Build esp32s3 target
+        if: matrix.target != 'linux'
         shell: bash
         env:
           HOME: /root
@@ -168,6 +180,38 @@ jobs:
           cd "$PENNAIR_PAYLOAD_CONTROLLER_PATH"
           direnv allow .
           direnv exec . make esp32s3
+
+      - name: Verify payload firmware and generate checksums
+        if: matrix.target != 'both'
+        env:
+          TARGET: ${{ matrix.target }}
+        working-directory: /root/monorepo/payload_controller
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ "$TARGET" == linux ]]; then
+            artifact=build/linux/payload_controller.elf
+            test -x "$artifact"
+          else
+            artifact=build/esp32s3/payload_controller.bin
+            grep -qx 'CONFIG_IDF_TARGET="esp32s3"' sdkconfig.esp32s3
+          fi
+          test -s "$artifact"
+          mkdir -p "$GITHUB_WORKSPACE/firmware-output"
+          cp "$artifact" "$GITHUB_WORKSPACE/firmware-output/"
+          cd "$GITHUB_WORKSPACE/firmware-output"
+          sha256sum payload_controller.* > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload payload firmware
+        if: matrix.target != 'both'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: payload-${{ matrix.target }}-${{ github.event_name }}-${{ github.sha }}
+          path: firmware-output/
+          if-no-files-found: error
+          retention-days: 30
 
 
   merge_build_status:
