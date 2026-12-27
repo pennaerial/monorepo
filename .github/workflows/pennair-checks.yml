@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [tests, check_format, check_newlines, validate_module_configs, shellcheck_all]
+        check: [tests, check_format, check_newlines, validate_module_configs, shellcheck_all, "AprilTag Change Indicator"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -26,10 +26,13 @@ jobs:
 
       - name: Run regression tests
         if: matrix.check == 'tests'
+        run: python3 ci/test_pennair_docs.py
+
+      - name: Compare decoded tag IDs and order with the reference camera views
+        if: matrix.check == 'AprilTag Change Indicator'
         run: |
           python3 -m pip install opencv-python-headless
-          python3 ci/test_pennair_docs.py RecordRequirements GitChanges ReviewExceptions
-          python3 ci/test_payload_detection.py AircraftDetection.test_rover_camera_views
+          python3 ci/test_payload_detection.py
 
       - name: Check changed lines
         if: matrix.check == 'check_format'
@@ -62,7 +65,7 @@ jobs:
         if: matrix.check == 'validate_module_configs'
         run: |
           python3 -m pip install PyYAML
-          python3 ci/test_payload_scene.py PayloadScene.test_mesh PayloadScene.test_aircraft PayloadScene.test_ring
+          python3 ci/test_payload_scene.py
 
       - name: Check payload shell scripts
         if: matrix.check == 'shellcheck_all'
