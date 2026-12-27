@@ -54,6 +54,7 @@ setup(
         "console_scripts": [
             "payload_mission = payload.payload_mission:main",
             "apriltag_localizer = payload.apriltag_localizer:main",
+            "delivery_position = payload.delivery_node:main",
         ],
     },
 )

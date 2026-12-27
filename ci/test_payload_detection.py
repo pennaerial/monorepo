@@ -7,21 +7,25 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class AircraftDetection(unittest.TestCase):
-    def test_rover_camera_views(self):
+    def test_camera_views(self):
         detector = cv2.aruco.ArucoDetector(
             cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
         )
         for view, expected in (
-            ("front", [24, 20, 25]),
-            ("back", [27, 21, 26]),
-            ("left", [22]),
-            ("right", [23]),
-            ("finleft", [22]),
-            ("finright", [23]),
-            ("center", [20]),
+            ("dock-mounted", [20, 21, 22]),
+            ("dock-gear", [23, 24, 25]),
+            ("wrapped-front", [20, 21, 22]),
+            ("wrapped-back", [23, 24, 25]),
+            ("wrapped-left", [26]),
+            ("wrapped-right", [27]),
+            ("wrapped-finleft", [26]),
+            ("wrapped-finright", [27]),
+            ("wrapped-center", [21]),
+            ("wrapped-close", [20]),
+            ("wrapped-angle", [21, 22, 27]),
         ):
             with self.subTest(view=view):
-                path = ROOT / "records/assets" / f"wrapped-{view}.png"
+                path = ROOT / "records/assets" / f"{view}.png"
                 image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
                 self.assertIsNotNone(image)
                 corners, ids, _ = detector.detectMarkers(image)

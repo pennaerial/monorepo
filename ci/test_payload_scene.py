@@ -88,13 +88,13 @@ class PayloadScene(unittest.TestCase):
             self.assertAlmostEqual(math.hypot(*pose[3:]), 1)
             outward_x = -2 * (qx * qz + qw * qy)
             outward_y = -2 * (qy * qz - qw * qx)
-            if tag_id in (22, 23):
+            if tag_id in (26, 27):
                 self.assertGreater(y * outward_y, 0.4)
             else:
-                self.assertGreater(outward_x * (-1 if tag_id in (20, 24, 25) else 1), 0.95)
-            if tag_id in (20, 21):
+                self.assertGreater(outward_x * (-1 if tag_id in (20, 21, 22) else 1), 0.95)
+            if tag_id in (21, 24):
                 self.assertAlmostEqual(y, 0)
-            elif tag_id in (22, 24, 26):
+            elif tag_id in (20, 25, 26):
                 self.assertGreater(y, 0)
             else:
                 self.assertLess(y, 0)
@@ -107,6 +107,11 @@ class PayloadScene(unittest.TestCase):
                     f"model://advanced_aircraft/meshes/tag_{tag_id}{suffix}.stl",
                 )
         self.assertEqual(found, set(entries))
+        # The offset fitting is on the dock face, to the left of a viewer facing tag 21.
+        self.assertAlmostEqual(entries[20]["y"] - y0, 0.362)
+        self.assertAlmostEqual(entries[22]["y"] - y0, -0.315)
+        for tag_id in (26, 27):
+            self.assertAlmostEqual(entries[tag_id]["x"] - x0, -0.048)
 
     def test_mesh(self):
         link = ET.parse(AIRCRAFT / "model.sdf").find("model/link")
@@ -122,7 +127,8 @@ class PayloadScene(unittest.TestCase):
                 x, y, z, roll, pitch, yaw = numbers(item, "pose")
                 self.assertEqual((x, y, z, pitch), (0, 0, 0.236, 0))
                 self.assertAlmostEqual(roll, -math.pi / 2)
-                self.assertAlmostEqual(yaw, -math.pi / 2)
+                # CAD +Z (payload) faces -X. CAD -Z (landing gear) faces +X.
+                self.assertAlmostEqual(yaw, math.pi / 2)
 
     def test_local_export(self):
         meshes = AIRCRAFT / "meshes"
@@ -139,7 +145,7 @@ class PayloadScene(unittest.TestCase):
                     self.assertLess(facet[2], 0)
                     vertices.extend(facet[5:12:3])
             self.assertEqual(len(vertices), 40 * 40 * 2 * 3)
-            if i in (22, 23):
+            if i in (26, 27):
                 self.assertAlmostEqual(max(vertices) - min(vertices), 0)
             else:
                 self.assertGreater(max(vertices) - min(vertices), 0.0001)

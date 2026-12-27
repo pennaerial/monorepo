@@ -31,8 +31,9 @@ jobs:
       - name: Compare decoded tag IDs and order with the reference camera views
         if: matrix.check == 'AprilTag Change Indicator'
         run: |
-          python3 -m pip install opencv-python-headless
+          python3 -m pip install opencv-python-headless PyYAML
           python3 ci/test_payload_detection.py
+          python3 ci/test_payload_delivery.py
 
       - name: Check changed lines
         if: matrix.check == 'check_format'

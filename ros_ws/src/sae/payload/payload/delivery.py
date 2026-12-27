@@ -1,0 +1,207 @@
+"""Estimate a parked rover's WGS84 coordinates from the landed aircraft."""
+
+import json
+import math
+import os
+from collections import deque
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from uuid import uuid4
+
+import cv2
+import numpy as np
+
+from payload.tag_map import CAMERA_LINK_FROM_OPTICAL, quaternion_to_matrix
+
+SPAR = 21
+FRONT = {20, SPAR, 22}
+FINS = {26, 27}
+MAX_AGE_S = 0.5
+
+
+def vector(values, size):
+    a = np.asarray(values, dtype=float)
+    if a.shape != (size,) or not np.isfinite(a).all():
+        raise ValueError(f"Expected {size} finite calibration values")
+    return a
+
+
+def rotation(xyzw):
+    q = vector(xyzw, 4)
+    if abs(np.linalg.norm(q) - 1) > 0.01:
+        raise ValueError("Expected a unit quaternion")
+    return quaternion_to_matrix(*q)
+
+
+class FrontCamera:
+    """Fit dock-side and visible fin tags together in a frame centered on tag 21."""
+
+    def __init__(self, tag_map, camera_offset_m, base_height_m=0.02237):
+        self.family, size, tags = tag_map
+        self.offset = vector(camera_offset_m, 3)
+        # The aircraft map has ground at Z=0. Reject the wrong planar pose solution.
+        self.expected_z = base_height_m - tags[SPAR].position[2]
+        # Subtract the spar center so Gazebo's fixed spawn offset cannot enter the RTK fix.
+        # Native libapriltag p[0..3], starting at bottom left in the printed tag frame.
+        square = size / 2 * np.array([[-1, 1, 0], [1, 1, 0], [1, -1, 0], [-1, -1, 0]])
+        self.points = {
+            i: tags[i].position - tags[SPAR].position + square @ tags[i].rotation.T
+            for i in FRONT | FINS
+        }
+
+    def locate(self, detections, intrinsics, distortion):
+        pixels = {}
+        for tag in detections:
+            if (
+                tag.id not in self.points
+                or tag.family != self.family
+                or tag.hamming != 0
+                or not tag.decision_margin >= 30
+            ):
+                continue
+            if tag.id in pixels:
+                raise ValueError("Duplicate aircraft tag")
+            pixels[tag.id] = [(p.x, p.y) for p in tag.corners]
+        # The outside fin stays visible in an oblique view. Require a dock-side
+        # tag as well so a fin by itself cannot identify the face being approached.
+        if len(pixels) < 2 or FRONT.isdisjoint(pixels):
+            raise ValueError("Need two reliable tags including one on the dock face")
+        obj = np.concatenate([self.points[i] for i in pixels])
+        img = np.concatenate(list(pixels.values())).astype(float)
+        k = vector(intrinsics, 9).reshape(3, 3)
+        d = np.asarray(distortion, dtype=float)
+        if min(k[0, 0], k[1, 1]) <= 0 or not np.isfinite(img).all() or not np.isfinite(d).all():
+            raise ValueError("Invalid camera data")
+        ok, r, t = cv2.solvePnP(obj, img, k, d, flags=cv2.SOLVEPNP_SQPNP)
+        if not ok:
+            raise ValueError("No camera pose")
+        r, t = cv2.solvePnPRefineLM(obj, img, k, d, r, t)
+        rot = cv2.Rodrigues(r)[0]
+        projected = cv2.projectPoints(obj, r, t, k, d)[0].reshape(-1, 2)
+        error = np.linalg.norm(projected - img, axis=1).max()
+        camera = -rot.T @ t.ravel()
+        if (
+            not error <= 3
+            or not np.all((obj @ rot.T + t.ravel())[:, 2] > 0)
+            or not camera[0] < 0
+            or not np.linalg.norm(camera) <= 4
+        ):
+            raise ValueError("Inconsistent front-tag geometry")
+        base = camera - rot.T @ CAMERA_LINK_FROM_OPTICAL.T @ self.offset
+        if not abs(base[2] - self.expected_z) <= 0.06:
+            raise ValueError("Estimated rover height inconsistent with wheels on ground")
+        return base, sorted(pixels)
+
+
+@dataclass(frozen=True)
+class Aircraft:
+    latitude_deg: float
+    longitude_deg: float
+    fix_type: int
+    gps_us: int
+    attitude_us: int
+    q_wxyz: tuple
+
+    def validate(self):
+        if self.fix_type != 6:
+            raise ValueError("Aircraft needs RTK fixed")
+        if min(self.gps_us, self.attitude_us) <= 0 or abs(self.gps_us - self.attitude_us) > 250_000:
+            raise ValueError("Aircraft GPS and attitude timestamps must agree within 250 ms")
+        if not (-89.99 < self.latitude_deg < 89.99 and -180 <= self.longitude_deg <= 180):
+            raise ValueError("Invalid or near-polar aircraft position")
+        w, x, y, z = self.q_wxyz
+        return rotation([x, y, z, w])
+
+    def coordinates(self, offset_frd_m):
+        north, east, _ = self.validate() @ vector(offset_frd_m, 3)
+        # WGS84 meridional and prime vertical radii at the antenna, for metre-scale offsets.
+        lat = math.radians(self.latitude_deg)
+        e2 = 6.6943799901413165e-3
+        scale = 1 - e2 * math.sin(lat) ** 2
+        rn = 6378137 / math.sqrt(scale)
+        rm = rn * (1 - e2) / scale
+        lon = self.longitude_deg + math.degrees(east / (rn * math.cos(lat)))
+        return dict(
+            latitude_deg=self.latitude_deg + math.degrees(north / rm),
+            longitude_deg=(lon + 180) % 360 - 180,
+            north_m=float(north),
+            east_m=float(east),
+        )
+
+
+class Delivery:
+    """Keep a short history of visual fixes. Save once on explicit parking confirmation."""
+
+    def __init__(self, payload_id, antenna_to_tag21_frd_m, map_to_frd_xyzw):
+        if payload_id < 0:
+            raise ValueError("Set payload_id to the rover number")
+        self.payload_id = payload_id
+        self.lever = vector(antenna_to_tag21_frd_m, 3)
+        self.map_to_frd = rotation(map_to_frd_xyzw)
+        self.samples = deque(maxlen=120)
+        self.saved = None
+
+    def observe(self, stamp_ns, now, aircraft, base_m, ids):
+        if stamp_ns <= 0 or (self.samples and stamp_ns <= self.samples[-1][0]):
+            raise ValueError("Camera timestamps must advance")
+        if self.samples and (
+            now - self.samples[-1][1] > MAX_AGE_S
+            or stamp_ns - self.samples[-1][0] > MAX_AGE_S * 1e9
+        ):
+            self.samples.clear()
+        base_m = vector(base_m, 3)
+        # Both terms must be in flight-controller body axes before rotating into NED.
+        # At a vertical landing the nose points up, so yaw alone is insufficient.
+        offset = self.lever + self.map_to_frd @ base_m
+        position = aircraft.coordinates(offset)
+        self.samples.append((stamp_ns, now, position, aircraft, base_m, ids))
+        while self.samples and now - self.samples[0][1] > 1:
+            self.samples.popleft()
+        return position
+
+    def park(self, now, directory):
+        if self.saved:
+            raise ValueError(f"Already saved {self.saved}")
+        if not self.samples or now - self.samples[-1][1] > MAX_AGE_S:
+            raise ValueError("No fresh delivery fix")
+        stamp, _, position, aircraft, base, ids = self.samples[-1]
+        if len(self.samples) < 5 or stamp - self.samples[0][0] < 500_000_000:
+            raise ValueError("Wait for at least five fixes spanning half a second")
+        # This consistency check cannot detect a constant calibration error.
+        # The mission must still explicitly confirm that the rover has stopped.
+        for _, _, fix, _, _, _ in self.samples:
+            dn = (fix["latitude_deg"] - position["latitude_deg"]) * 111320
+            de = (fix["longitude_deg"] - position["longitude_deg"] + 180) % 360 - 180
+            de *= 111320 * math.cos(math.radians(position["latitude_deg"]))
+            if math.hypot(dn, de) > 0.04:
+                raise ValueError("Parking fixes still moving or inconsistent")
+        record = dict(
+            payload_id=self.payload_id,
+            saved_utc=datetime.now(timezone.utc).isoformat(),
+            source="aircraft_rtk_and_delivery_tags",
+            aircraft=asdict(aircraft),
+            camera_stamp_ns=stamp,
+            tag_ids=ids,
+            tag21_to_base_map_m=base.tolist(),
+            antenna_to_tag21_frd_m=self.lever.tolist(),
+            map_to_frd=self.map_to_frd.tolist(),
+            **position,
+        )
+        directory = Path(directory).expanduser()
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"payload_{self.payload_id}_{uuid4().hex}.json"
+        data = json.dumps(record, indent=2, allow_nan=False) + "\n"
+        f = NamedTemporaryFile(dir=directory, delete=False, mode="w", encoding="utf8")
+        temp = Path(f.name)
+        try:
+            with f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+        self.saved = path
+        return path
