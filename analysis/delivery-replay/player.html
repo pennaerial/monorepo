@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Corner parking · Penn AiR</title>
+<style>
+:root{--ink:#182739;--sub:#516278;--line:#dce3ed;--navy:#1e467f;--blue:#2a78d6;--orange:#eb6834}
+*{box-sizing:border-box}
+body{margin:0;background:#f1f4f8;color:var(--ink);font:15px/1.45 'Segoe UI',Arial,sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1160px,95%);margin:auto;padding:20px 0}
+header,.flex,.controls,.metrics,.tools,.mark,.title{display:flex;align-items:center;gap:12px}
+header,.flex,.title{justify-content:space-between}
+.mark{font-size:18px;font-weight:750;color:var(--navy)}
+.mark svg{width:38px;height:33px}
+.small,small,button,select{font-size:13px}
+.muted,small{color:var(--sub)}
+.title{margin:18px 0}
+h1,h2,p{margin:0}h1{font-size:clamp(25px,3vw,37px);letter-spacing:-1px;line-height:1.25}
+h2{font-size:16px;letter-spacing:-.1px}
+.cap{font-size:11px;letter-spacing:1.4px;text-transform:uppercase;font-weight:750}
+.flag{border:1px solid #bdcde4;color:var(--navy);padding:5px 11px;border-radius:6px;background:#e7eef9}
+.panel{border:1px solid var(--line);background:white;border-radius:15px;overflow:hidden;box-shadow:0 4px 14px #192a4410}
+.grid{display:grid;grid-template-columns:56% 44%}
+.viewer{background:#172330;color:white;display:flex;flex-direction:column;justify-content:center}
+.viewer .flex{padding:11px 18px}
+.viewer label{display:flex;align-items:center;gap:6px;cursor:pointer}
+input{accent-color:var(--navy)}
+.viewer input{accent-color:#54e8ce}
+.scene{position:relative;display:grid;place-items:center}
+.scene img{width:100%;display:block;aspect-ratio:4/3}
+.scene svg{position:absolute;width:100%;height:100%;inset:0}
+.badge{padding:5px 9px;border-radius:5px;background:#fdf0da;color:#855300;font-size:12px;font-weight:650}
+.ok{background:#dff6ee;color:#135d49}
+aside{padding:20px 24px;display:flex;flex-direction:column;justify-content:space-between;gap:12px}
+.metrics{justify-content:space-between;padding:11px 0 14px;border-bottom:1px solid var(--line);margin-top:5px}
+.metrics div{flex:1}
+.metrics p{font-size:clamp(21px,2.4vw,30px);font-weight:650;line-height:1.3;letter-spacing:-.7px;white-space:nowrap}
+.metrics small{display:block;margin-bottom:2px}
+.metrics b{font-size:14px;letter-spacing:0;font-weight:500;color:var(--sub)}
+.plot{display:block;width:100%;height:auto;cursor:crosshair;touch-action:pan-y}
+.legend{display:flex;align-items:center;gap:12px;font-size:12px}
+.legend span:before{content:'';display:inline-block;width:10px;height:10px;background:var(--blue);margin-right:4px;border-radius:2px}
+.legend span+span:before{background:var(--orange);border-radius:50%}
+.note{background:#edf3fb;border-radius:8px;padding:12px 14px;color:#213f65;min-height:72px;font-size:14px}
+.note strong{display:block;margin-bottom:3px}
+.controls{border-top:1px solid var(--line);padding:15px 20px}
+button,select{font-family:inherit;border:1px solid #ced8e6;border-radius:7px;padding:8px 11px;background:white;color:var(--navy);cursor:pointer;font-weight:600}
+button:hover,select:hover{background:#edf3fb}
+#play{background:var(--navy);color:white;width:93px;border-color:transparent;padding:10px 7px}
+#play:hover{background:#153763}
+#seek{flex:1;min-width:80px;cursor:pointer;margin:0}
+#clock{font:13px Consolas,monospace}
+.tools{padding:0 20px 16px;flex-wrap:wrap;gap:8px}
+.tools button{padding:5px 10px;font-weight:500}
+footer{display:grid;grid-template-columns:1fr 1fr;gap:32px;margin:18px 4px;color:var(--sub);font-size:14px}
+footer strong{color:var(--ink)}
+#ids{color:#65ebd0;font-family:Consolas,monospace;font-size:15px}
+@media(max-width:900px){.grid{grid-template-columns:1fr}.viewer{max-height:none}aside{padding:16px}.title{align-items:start;flex-direction:column;gap:6px}main{max-width:650px}.tools,.controls{padding:10px;gap:7px}.metrics p{font-size:23px}.tools{padding-top:0}footer{grid-template-columns:1fr;gap:10px}.metrics small{font-size:12px}.plot{max-height:150px}#clock{font-size:11px}.viewer .flex{padding:10px}.small{font-size:12px}}
+@media(max-width:520px){.controls{flex-wrap:wrap}#seek{order:-1;flex-basis:100%}.controls select{margin-left:auto}.cap{font-size:10px}.mark{font-size:16px}.legend{gap:6px;font-size:11px}.tools button{font-size:12px}.metrics p{font-size:21px}h2{font-size:14px}}
+aside{padding:16px 22px 9px;gap:0;justify-content:center}
+#overview{display:block;width:min(100%,420px);margin:auto}
+#charts{display:grid;grid-template-columns:1fr 1fr;gap:1.5rem;padding:18px 25px;margin-top:15px}
+.note{min-height:0;margin:0 20px 12px;padding:9px 14px}
+.note strong{display:inline;margin-right:10px}
+.metrics{border:0;padding:5px 0}
+@media(max-width:700px){#charts{grid-template-columns:1fr}.note{margin:0 10px 10px}}
+dialog{width:min(1060px,95vw);border:none;border-radius:14px;color:var(--ink);padding:20px}
+dialog::backdrop{background:#101c30aa}
+.views{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(350px,100%),1fr));gap:12px;margin-top:14px}
+.views img{width:100%;border-radius:8px}
+</style>
+<main>
+<header><div class="mark"><svg viewBox="0 0 48 38" aria-hidden="true"><path fill="#1e467f" d="M1 11 19 8 24 0 29 8 47 11 46 21 29 18 27 30 34 33 34 36 24 34 14 36 14 33 21 30 19 18 2 21Z"/><path fill="#9b2335" d="M1 11 15 15 2 21ZM47 11 33 15 46 21Z"/></svg>Penn AiR <small>Advanced payload</small></div><div class="flag cap">Gazebo simulation</div></header>
+<div class="title"><div><h1>Corner parking</h1><p class="muted">Backing away from the payload side toward the northwest corner of the DLZ</p></div><div class="tools"><span class="small muted" id="details"></span><button id="inspect">View docked STL</button></div></div>
+<dialog id="dock"><div class="flex"><h2>V3.2 · Docked payload</h2><button onclick="document.getElementById('dock').close()">Close</button></div>
+<div class="views"><div><img alt="Docked rover above tag 21" src="data:image/png;base64,__mountedangle__"><b>Dock side · 20, 21, 22</b><p>Facing the payload, fin 26 is on the left and 27 is on the right.</p></div>
+<div><img alt="Landing gear on opposite face" src="data:image/png;base64,__gear__"><b>Landing gear side · 23, 24, 25</b><p>Tag 24 is opposite tag 21 on the rear spar.</p></div></div>
+<p class="muted">These are static CAD views. The drive starts with the rover already on the ground.</p></dialog>
+<section class="panel">
+<div class="grid">
+<div class="viewer">
+<div class="flex"><h2>Rover camera</h2><label class="small"><input type="checkbox" checked id="show">Tag outlines</label></div>
+<div class="scene"><img id="img" alt="Gazebo camera looking toward the nose-up wrapped aircraft"><svg id="overlay" viewBox="0 0 1280 960"></svg></div>
+<div class="flex"><span class="small">Seen &nbsp;<b id="ids"></b></span><span class="small">Used &nbsp;<b id="used"></b></span><span class="small" id="count"></span></div>
+</div>
+<aside>
+<div><div class="flex"><h2>DLZ · overhead</h2><span class="badge" id="status"></span></div>
+<div class="metrics">
+<div><small>Aircraft gap</small><p><span id="plane"></span> <b>m</b></p></div>
+<div><small>Edge gap</small><p><span id="edge"></span> <b>m</b></p></div>
+<div><small>XY error</small><p><span id="err"></span> <b>mm</b></p></div>
+</div></div>
+<img id="overview" alt="North-up plan of the DLZ showing aircraft, rover, original stop and corner target">
+</aside>
+</div>
+<div class="controls"><button id="play">▶ &nbsp; Play</button><input id="seek" type="range" min="0" value="0" aria-label="Replay frame"><span id="clock"></span><select id="speed" aria-label="Playback speed"><option value=".25">0.25×</option><option value=".5">0.5×</option><option selected value="1">1×</option><option value="2">2×</option></select></div>
+<div class="note" id="note"></div>
+<div class="tools" id="jumps"><small>Jump to</small></div>
+</section>
+<section class="panel" id="charts">
+<div><div class="flex"><h2>Distance to spar [m]</h2><div class="legend"><span>Gazebo</span><span>AprilTags</span></div></div>
+<svg class="plot" viewBox="0 0 440 128" id="dist"></svg></div>
+<div><h2>Horizontal error [mm]</h2><svg class="plot" viewBox="0 0 440 116" id="error"></svg></div>
+</section>
+<footer><p id="summary"></p><p><strong>Test limits</strong> &nbsp; The 8 ft square is centered on the plane. Gaps use a 10 cm rover radius and a box around the aircraft. Gazebo follows a scripted path. The aircraft RTK fix and attitude are ideal inputs. The replay starts on the ground and excludes the winch, steering autonomy and real sensor noise.</p></footer>
+</main>
+<script>
+const {frames:F,stats:S}=/*REPLAY*/null
+const $=id=>document.getElementById(id), last=F.length-1, first=F.findIndex(f=>f.valid)
+const files=F.map(f=>'data:image/png;base64,'+f.png)
+const dur=S.duration_s, X=t=>34+396*t/dur
+$('details').textContent=S.frames+' frames   ·   '+dur+' s   ·   '+(S.travel_m*100).toFixed(0)+' cm traveled'
+$('summary').innerHTML='<strong>Run result</strong> &nbsp; '+S.valid+' of '+S.frames+' frames produced an estimate. Median error was '+S.median_mm.toFixed(2)+' mm. The position saved at the stop was '+S.parked_mm.toFixed(1)+' mm from Gazebo ground truth.'
+$('seek').max=last
+function plot(id,top,hi,ticks,series) {
+ const y=v=>top-(top-12)*v/hi
+ let svg='<rect x="34" y="12" width="'+(X(S.first_s)-34)+'" height="'+(top-12)+'" fill="#f1f4f8"/>'
+ for(const v of ticks) svg+='<path d="M34 '+y(v)+' H430" stroke="#e2e8f0"/><text x="26" y="'+(y(v)+4)+'" text-anchor="end" fill="#516278" font-size="11">'+v+'</text>'
+ for(let t=0;t<=dur;t+=2) svg+='<text text-anchor="middle" x="'+X(t)+'" y="'+(top+17)+'" fill="#516278" font-size="11">'+t+' s</text>'
+ for(const [key,sign,color,points] of series){
+ let path='',gap=true
+ for(const [i,f] of F.entries()){
+ if(f[key]==null){gap=true;continue}
+ const x=X(f.time_s),h=y(f[key]*sign)
+ if(points){if(!(i%3)||i===first||i===last)svg+='<circle cx="'+x+'" cy="'+h+'" r="2.6" fill="'+color+'"/>'}
+ else path+=(gap?'M':'L')+x+' '+h+' '
+ gap=false
+ }
+ svg+='<path d="'+path+'" stroke="'+color+'" stroke-width="2.2" fill="none" stroke-linejoin="round"/>'
+ }
+ $(id).innerHTML=svg+'<path id="'+id+'line" d="M0 8 V'+top+'" stroke="#22364b" stroke-width="1.5"/>'
+ $(id).onclick=e=>{const r=$(id).getBoundingClientRect();jump(((e.clientX-r.left)*440/r.width-34)/396*dur)}
+}
+for (const f of F){
+ f.actual=Math.hypot(f.truth_x_m,f.truth_y_m)
+ f.detected=f.valid?Math.hypot(f.estimate_x_m,f.estimate_y_m):null
+}
+plot('dist',104,1.5,[0,0.5,1,1.5],[['actual',1,'#2a78d6',false],['detected',1,'#eb6834',true]])
+const hi=Math.max(2.5,Math.ceil(S.peak_mm*2)/2)
+plot('error',93,hi,[0,hi/2,hi],[['error_mm',1,'#eb6834',false]])
+let idx=-1,playing=false,elapsed=0,then=0,raf
+function paint(i){
+ if(i===idx)return
+ idx=i
+ const f=F[i],ok=f.valid
+ $('img').src=files[i]
+ $('count').textContent='Frame '+(i+1)+' / '+F.length
+ $('seek').value=i
+ $('clock').textContent=f.time_s.toFixed(1)+' / '+dur.toFixed(1)+' s'
+ $('ids').textContent=f.tags||'None'
+ $('used').textContent=f.used_tags||'—'
+ $('overlay').innerHTML=Object.entries(f.boxes).map(([name,p])=>{
+ const x=p.reduce((v,k)=>v+k[0],0)/4,y=Math.min(...p.map(k=>k[1]))-32
+ return '<polygon points="'+p.map(k=>k.join(',')).join(' ')+'" stroke="#3bfadd" stroke-width="4" fill="none"/><g transform="translate('+x+' '+y+')"><rect x="-29" y="-21" width="58" height="42" rx="6" fill="#122236"/><text text-anchor="middle" y="10" font-size="30" font-weight="700" fill="#69ffe2">'+name+'</text></g>'
+ }).join('')
+ $('overview').src='data:image/png;base64,'+f.overview
+ $('plane').textContent=f.plane_gap_m.toFixed(2)
+ $('edge').textContent=f.edge_gap_m.toFixed(2)
+ $('err').textContent=ok?f.error_mm.toFixed(2):'—'
+ $('status').textContent=f.saved?'Position saved':ok?'Tracking':'Waiting for fix'
+ $('status').className='badge'+(ok?' ok':'')
+ for(const id of ['dist','error'])$(id+'line').setAttribute('transform','translate('+X(f.time_s)+' 0)')
+ $('note').innerHTML=f.saved?'<strong>Parked · simulated WGS84 fix</strong>'+f.latitude_deg.toFixed(9)+'°, '+f.longitude_deg.toFixed(9)+'°':!ok?'<strong>No coordinate recorded</strong>'+f.rejection+'.':f.time_s>=dur-1.8?'<strong>Checking the stop</strong>The recorder checks that recent fixes agree before the final park request.':'<strong>Camera fix available</strong>The arrow points along the camera axis. The dotted line shows the rest of the recorded route.'
+ $('play').innerHTML=playing?'Ⅱ &nbsp; Pause':i===last?'↻ &nbsp; Replay':'▶ &nbsp; Play'
+}
+function pause(){
+ playing=false;cancelAnimationFrame(raf)
+ $('play').innerHTML=idx===last?'↻ &nbsp; Replay':'▶ &nbsp; Play'
+}
+function jump(t){pause();elapsed=Math.min(dur,Math.max(0,t));paint(F.findIndex(f=>f.time_s>=elapsed-0.00001))}
+function tick(t){
+ elapsed+=Math.max(0,t-then)/1000*Number($('speed').value);then=t
+ while(idx<last&&F[idx+1].time_s<=elapsed)paint(idx+1)
+ if(idx===last)pause();else raf=requestAnimationFrame(tick)
+}
+function toggle(){
+ if(playing){pause();return}
+ if(idx===last)jump(0)
+ playing=true;then=performance.now()
+ $('play').innerHTML='Ⅱ &nbsp; Pause'
+ raf=requestAnimationFrame(tick)
+}
+for(const [label,i] of [['Start',0],['First fix',first],['Turn',F.findIndex(f=>f.yaw_rad<-.1)],['Lost fix',F.findIndex((f,i)=>i>first&&!f.valid)],['Fin visible',F.findIndex(f=>f.tags.includes('26'))],['Saved position',last]]){
+ if(i<0)continue
+ const b=document.createElement('button');b.textContent=label+' · '+F[i].time_s.toFixed(1)+' s'
+ b.onclick=()=>jump(F[i].time_s);$('jumps').appendChild(b)
+}
+$('play').onclick=toggle
+$('inspect').onclick=()=>{pause();$('dock').showModal()}
+$('seek').oninput=e=>jump(F[Number(e.target.value)].time_s)
+$('show').onchange=e=>$('overlay').style.display=e.target.checked?'block':'none'
+document.addEventListener('keydown',e=>{
+ if(e.target.matches('button,select,input'))return
+ if(e.code==='Space'){e.preventDefault();toggle()}
+ if(e.key==='ArrowLeft'||e.key==='ArrowRight')jump(F[Math.min(last,Math.max(0,idx+(e.key==='ArrowLeft'?-1:1)))].time_s)
+})
+paint(0)
+</script>
+</html>

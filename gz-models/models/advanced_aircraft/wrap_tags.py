@@ -86,20 +86,21 @@ GRID = 41
 LIFT_MM = 236
 # STEP cross-section center in mm and outward direction along the projection axis.
 MOUNTS = {
-    20: (0, 149.225, -1),
+    # The payload mounts on CAD +Z, opposite the wheels. From there CAD +X is left.
+    20: (362, 113, 1),
     21: (0, 149.225, 1),
-    22: (48, 182, -1),
-    23: (48, 182, 1),
-    24: (-315, 113, -1),
+    22: (-315, 113, 1),
+    23: (-315, 113, -1),
+    24: (0, 149.225, -1),
     25: (315, 113, -1),
-    26: (-315, 113, 1),
-    27: (362, 113, 1),
+    26: (48, 182, 1),
+    27: (48, 182, -1),
 }
 
 
 def sticker_points(tag_id, frame, film):
     cx, cy, sign = MOUNTS[tag_id]
-    fin = tag_id in (22, 23)
+    fin = tag_id in (26, 27)
     faces = frame[:, :, [2, 1, 0]] if fin else film
     direction = sign if fin else -sign
     axis = np.linspace(-WIDTH_MM / 2, WIDTH_MM / 2, GRID)
@@ -110,14 +111,15 @@ def sticker_points(tag_id, frame, film):
         depth = sign * surface(faces, x, y, sign)
         if not np.isfinite(depth).all():
             raise ValueError(f"Tag {tag_id} crosses a surface boundary")
-        if tag_id == 20:
+        if tag_id == 24:
             # Bridge the small rib/film intersection with a smooth shoulder.
             rib = -surface(frame, np.zeros_like(y), y, -1)
             spar = -surface(frame, x, np.full_like(x, 146.1), -1)
             depth = np.maximum(depth, rib - np.maximum(np.abs(x) - 3.2, 0) ** 2 / 12)
             depth = np.maximum(depth, spar - np.maximum(np.abs(y - 149.225) - 3.2, 0) ** 2 / 15)
         depth = sign * (depth + CLEARANCE_MM)
-        xyz = (x, -depth, LIFT_MM - y) if fin else (depth, -x, LIFT_MM - y)
+        # The SDF applies roll -90 and yaw +90, mapping CAD (X,Y,Z) to (-Z,X,-Y).
+        xyz = (-x, depth, LIFT_MM - y) if fin else (-depth, x, LIFT_MM - y)
         return np.stack(xyz, axis=2)
 
     points = project(u, v)
@@ -127,7 +129,7 @@ def sticker_points(tag_id, frame, film):
         coord *= np.expand_dims(WIDTH_MM / length, dim)
         points = project(u, v)
     hardware = surface(frame[:, :, [2, 1, 0]] if fin else frame, cx + direction * u, cy + v, sign)
-    depth = -points[:, :, 1] if fin else points[:, :, 0]
+    depth = points[:, :, 1] if fin else -points[:, :, 0]
     if (sign * (depth - hardware)).min() < 0.05:
         raise ValueError(f"Tag {tag_id} intersects the frame")
     return points
