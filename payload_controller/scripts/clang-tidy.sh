@@ -41,8 +41,12 @@ fi
 
 if [[ ! -f "$BUILD_DIR/CMakeCache.txt" ]]; then
     echo "Initializing $TARGET clang-tidy build directory..."
+    target_args=()
+    if [[ "$TARGET" == "linux" ]]; then
+        target_args+=(--preview)
+    fi
     idf.py -B "$BUILD_DIR" -D "SDKCONFIG=$SDKCONFIG" "${CMAKE_ARGS[@]}" \
-        $([[ "$TARGET" == "linux" ]] && echo --preview) set-target "$TARGET"
+        "${target_args[@]}" set-target "$TARGET"
 fi
 
 idf.py -B "$BUILD_DIR" -D "SDKCONFIG=$SDKCONFIG" "${CMAKE_ARGS[@]}" reconfigure

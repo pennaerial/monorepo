@@ -1,6 +1,6 @@
 from importlib import import_module
 
-__all__ = ["PayloadIdleMode"]
+__all__ = ["PayloadIdleMode", "PayloadApproachMode"]
 
 
 def __getattr__(name: str):

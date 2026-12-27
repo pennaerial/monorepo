@@ -1,0 +1,7 @@
+modes:
+  start:
+    mode: payload.PayloadApproachMode
+    params:
+      approach_x: 0.0
+      approach_y: -1.0
+      approach_yaw: 1.57079632679

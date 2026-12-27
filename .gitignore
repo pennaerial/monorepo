@@ -48,3 +48,6 @@ doxygen
 
 managed_components
 
+/gz-models/models/advanced_aircraft/meshes/airframe.stl
+/gz-models/models/advanced_aircraft/meshes/wrapped*.stl
+/gz-models/models/advanced_aircraft/meshes/tag_*.stl

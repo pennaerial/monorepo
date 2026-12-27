@@ -1,0 +1,260 @@
+<sdf version="1.9">
+  <model name="advanced_aircraft">
+    <static>true</static>
+    <link name="airframe">
+      <collision name="airframe_collision">
+        <pose>0 0 0.236 -1.570796327 0 -1.570796327</pose>
+        <geometry>
+          <mesh>
+            <uri>model://advanced_aircraft/meshes/wrapped_frame.stl</uri>
+            <scale>0.001 0.001 0.001</scale>
+          </mesh>
+        </geometry>
+      </collision>
+      <collision name="film_collision">
+        <pose>0 0 0.236 -1.570796327 0 -1.570796327</pose>
+        <geometry>
+          <mesh>
+            <uri>model://advanced_aircraft/meshes/wrapped_film.stl</uri>
+            <scale>0.001 0.001 0.001</scale>
+          </mesh>
+        </geometry>
+      </collision>
+      <visual name="airframe_visual">
+        <pose>0 0 0.236 -1.570796327 0 -1.570796327</pose>
+        <geometry>
+          <mesh>
+            <uri>model://advanced_aircraft/meshes/wrapped_frame.stl</uri>
+            <scale>0.001 0.001 0.001</scale>
+          </mesh>
+        </geometry>
+        <material>
+          <ambient>0.32 0.44 0.58 1</ambient>
+          <diffuse>0.43 0.56 0.69 1</diffuse>
+        </material>
+      </visual>
+      <visual name="film_visual">
+        <pose>0 0 0.236 -1.570796327 0 -1.570796327</pose>
+        <geometry>
+          <mesh>
+            <uri>model://advanced_aircraft/meshes/wrapped_film.stl</uri>
+            <scale>0.001 0.001 0.001</scale>
+          </mesh>
+        </geometry>
+        <material>
+          <ambient>0.68 0.07 0.065 1</ambient>
+          <diffuse>0.84 0.08 0.055 1</diffuse>
+        </material>
+        <transparency>0.32</transparency>
+      </visual>
+      <visual name="tag_20_front_spar">
+        <pose rotation_format="quat_xyzw">-0.008300748 0.000000000 0.086775000 0.467495051 -0.467496061 0.530517213 -0.530516067</pose>
+        <geometry>
+          <mesh>
+            <uri>model://advanced_aircraft/meshes/tag_20.stl</uri>
+          </mesh>
+        </geometry>
+        <material>
+          <ambient>1 1 1 1</ambient>
+          <diffuse>1 1 1 1</diffuse>
+          <specular>0 0 0 1</specular>
+        </material>
+      </visual>
+      <visual name="ink_20">
+        <pose rotation_format="quat_xyzw">-0.008300748 0.000000000 0.086775000 0.467495051 -0.467496061 0.530517213 -0.530516067</pose>
+        <geometry>
+          <mesh>
+            <uri>model://advanced_aircraft/meshes/tag_20_ink.stl</uri>
+          </mesh>
+        </geometry>
+        <material>
+          <ambient>0.005 0.005 0.005 1</ambient>
+          <diffuse>0.005 0.005 0.005 1</diffuse>
+          <specular>0 0 0 1</specular>
+        </material>
+      </visual>
+      <visual name="tag_21_back_spar">
+        <pose rotation_format="quat_xyzw">0.003748009 -0.000000000 0.086775000 0.506526539 0.506526539 -0.493387135 -0.493387135</pose>
+        <geometry>
+          <mesh>
+            <uri>model://advanced_aircraft/meshes/tag_21.stl</uri>
+          </mesh>
+        </geometry>
+        <material>
+          <ambient>1 1 1 1</ambient>
+          <diffuse>1 1 1 1</diffuse>
+          <specular>0 0 0 1</specular>
+        </material>
+      </visual>
+      <visual name="ink_21">
+        <pose rotation_format="quat_xyzw">0.003748009 -0.000000000 0.086775000 0.506526539 0.506526539 -0.493387135 -0.493387135</pose>
+        <geometry>
+          <mesh>
+            <uri>model://advanced_aircraft/meshes/tag_21_ink.stl</uri>
+          </mesh>
+        </geometry>
+        <material>
+          <ambient>0.005 0.005 0.005 1</ambient>
+          <diffuse>0.005 0.005 0.005 1</diffuse>
+          <specular>0 0 0 1</specular>
+        </material>
+      </visual>
+      <visual name="tag_22_left_fin">
+        <pose rotation_format="quat_xyzw">0.048000000 0.409755012 0.054000000 0.000000000 0.707106781 -0.707106781 -0.000000000</pose>
+        <geometry>
+          <mesh>
+            <uri>model://advanced_aircraft/meshes/tag_22.stl</uri>
+          </mesh>
+        </geometry>
+        <material>
+          <ambient>1 1 1 1</ambient>
+          <diffuse>1 1 1 1</diffuse>
+          <specular>0 0 0 1</specular>
+        </material>
+      </visual>
+      <visual name="ink_22">
+        <pose rotation_format="quat_xyzw">0.048000000 0.409755012 0.054000000 0.000000000 0.707106781 -0.707106781 -0.000000000</pose>
+        <geometry>
+          <mesh>
+            <uri>model://advanced_aircraft/meshes/tag_22_ink.stl</uri>
+          </mesh>
+        </geometry>
+        <material>
+          <ambient>0.005 0.005 0.005 1</ambient>
+          <diffuse>0.005 0.005 0.005 1</diffuse>
+          <specular>0 0 0 1</specular>
+        </material>
+      </visual>
+      <visual name="tag_23_right_fin">
+        <pose rotation_format="quat_xyzw">0.048000000 -0.409755867 0.054000000 0.707106781 0.000000000 0.000000000 -0.707106781</pose>
+        <geometry>
+          <mesh>
+            <uri>model://advanced_aircraft/meshes/tag_23.stl</uri>
+          </mesh>
+        </geometry>
+        <material>
+          <ambient>1 1 1 1</ambient>
+          <diffuse>1 1 1 1</diffuse>
+          <specular>0 0 0 1</specular>
+        </material>
+      </visual>
+      <visual name="ink_23">
+        <pose rotation_format="quat_xyzw">0.048000000 -0.409755867 0.054000000 0.707106781 0.000000000 0.000000000 -0.707106781</pose>
+        <geometry>
+          <mesh>
+            <uri>model://advanced_aircraft/meshes/tag_23_ink.stl</uri>
+          </mesh>
+        </geometry>
+        <material>
+          <ambient>0.005 0.005 0.005 1</ambient>
+          <diffuse>0.005 0.005 0.005 1</diffuse>
+          <specular>0 0 0 1</specular>
+        </material>
+      </visual>
+      <visual name="tag_24_front_left">
+        <pose rotation_format="quat_xyzw">-0.005978932 0.315000000 0.123000000 0.479385753 -0.493542018 0.520541417 -0.505610729</pose>
+        <geometry>
+          <mesh>
+            <uri>model://advanced_aircraft/meshes/tag_24.stl</uri>
+          </mesh>
+        </geometry>
+        <material>
+          <ambient>1 1 1 1</ambient>
+          <diffuse>1 1 1 1</diffuse>
+          <specular>0 0 0 1</specular>
+        </material>
+      </visual>
+      <visual name="ink_24">
+        <pose rotation_format="quat_xyzw">-0.005978932 0.315000000 0.123000000 0.479385753 -0.493542018 0.520541417 -0.505610729</pose>
+        <geometry>
+          <mesh>
+            <uri>model://advanced_aircraft/meshes/tag_24_ink.stl</uri>
+          </mesh>
+        </geometry>
+        <material>
+          <ambient>0.005 0.005 0.005 1</ambient>
+          <diffuse>0.005 0.005 0.005 1</diffuse>
+          <specular>0 0 0 1</specular>
+        </material>
+      </visual>
+      <visual name="tag_25_front_right">
+        <pose rotation_format="quat_xyzw">-0.005978932 -0.315000000 0.123000000 -0.493542018 0.479385753 -0.505610729 0.520541417</pose>
+        <geometry>
+          <mesh>
+            <uri>model://advanced_aircraft/meshes/tag_25.stl</uri>
+          </mesh>
+        </geometry>
+        <material>
+          <ambient>1 1 1 1</ambient>
+          <diffuse>1 1 1 1</diffuse>
+          <specular>0 0 0 1</specular>
+        </material>
+      </visual>
+      <visual name="ink_25">
+        <pose rotation_format="quat_xyzw">-0.005978932 -0.315000000 0.123000000 -0.493542018 0.479385753 -0.505610729 0.520541417</pose>
+        <geometry>
+          <mesh>
+            <uri>model://advanced_aircraft/meshes/tag_25_ink.stl</uri>
+          </mesh>
+        </geometry>
+        <material>
+          <ambient>0.005 0.005 0.005 1</ambient>
+          <diffuse>0.005 0.005 0.005 1</diffuse>
+          <specular>0 0 0 1</specular>
+        </material>
+      </visual>
+      <visual name="tag_26_back_left">
+        <pose rotation_format="quat_xyzw">0.013395339 0.315000000 0.123000000 -0.481568373 -0.494764966 0.518383683 0.504557120</pose>
+        <geometry>
+          <mesh>
+            <uri>model://advanced_aircraft/meshes/tag_26.stl</uri>
+          </mesh>
+        </geometry>
+        <material>
+          <ambient>1 1 1 1</ambient>
+          <diffuse>1 1 1 1</diffuse>
+          <specular>0 0 0 1</specular>
+        </material>
+      </visual>
+      <visual name="ink_26">
+        <pose rotation_format="quat_xyzw">0.013395339 0.315000000 0.123000000 -0.481568373 -0.494764966 0.518383683 0.504557120</pose>
+        <geometry>
+          <mesh>
+            <uri>model://advanced_aircraft/meshes/tag_26_ink.stl</uri>
+          </mesh>
+        </geometry>
+        <material>
+          <ambient>0.005 0.005 0.005 1</ambient>
+          <diffuse>0.005 0.005 0.005 1</diffuse>
+          <specular>0 0 0 1</specular>
+        </material>
+      </visual>
+      <visual name="tag_27_back_right">
+        <pose rotation_format="quat_xyzw">0.011874530 -0.362000000 0.123000000 -0.508209360 -0.489256109 0.491562719 0.510605326</pose>
+        <geometry>
+          <mesh>
+            <uri>model://advanced_aircraft/meshes/tag_27.stl</uri>
+          </mesh>
+        </geometry>
+        <material>
+          <ambient>1 1 1 1</ambient>
+          <diffuse>1 1 1 1</diffuse>
+          <specular>0 0 0 1</specular>
+        </material>
+      </visual>
+      <visual name="ink_27">
+        <pose rotation_format="quat_xyzw">0.011874530 -0.362000000 0.123000000 -0.508209360 -0.489256109 0.491562719 0.510605326</pose>
+        <geometry>
+          <mesh>
+            <uri>model://advanced_aircraft/meshes/tag_27_ink.stl</uri>
+          </mesh>
+        </geometry>
+        <material>
+          <ambient>0.005 0.005 0.005 1</ambient>
+          <diffuse>0.005 0.005 0.005 1</diffuse>
+          <specular>0 0 0 1</specular>
+        </material>
+      </visual>
+    </link>
+  </model>
+</sdf>
