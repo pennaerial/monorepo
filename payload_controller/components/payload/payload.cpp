@@ -10,41 +10,21 @@ static const char* TAG = "Payload";
 
 namespace
 {
-// Output-shaft/wheel speed, not the motor rotor speed before the gearbox.
-constexpr float LEFT_SETPOINT_RAD_S = 7.0f;
-constexpr float RIGHT_SETPOINT_RAD_S = 3.0f;
-constexpr float SPEED_KP = 0.08f;  // PWM duty per rad/s of error.
-constexpr float SPEED_KI = 0.15f;  // PWM duty per radian of accumulated error.
-constexpr float MAX_INTEGRAL_DUTY = 0.3f;
-constexpr float FRICTION_DUTY = 0.05f;
-// Feedforward calibration: measured speed at full duty under the test load.
-// This scales the duty estimate; it does not configure the simulated motor.
-constexpr float FULL_DUTY_SPEED_RAD_S = 7.434f;
-// Friction plus velocity feedforward reaches duty 1 at the calibrated speed:
-// duty = sign(speed) * FRICTION_DUTY + VELOCITY_DUTY * speed / FULL_DUTY_SPEED_RAD_S.
-constexpr float VELOCITY_DUTY = 1.0f - FRICTION_DUTY;
+int64_t now_us()
+{
+  const auto now = std::chrono::steady_clock::now().time_since_epoch();
+  return std::chrono::duration_cast<std::chrono::microseconds>(now).count();
+}
+
+void on_target(const Topic&, const void* msg, uint16_t, void* args)
+{
+  const auto& target = *static_cast<const geometry_msgs_msg_Vector3*>(msg);
+  static_cast<WheelDrive*>(args)->receive(target.x, target.y, target.z, now_us());
+}
 }  // namespace
 
 Payload::Payload()
-    : left_motor_controller(
-          SPEED_KP,
-          SPEED_KI,
-          LEFT_SETPOINT_RAD_S,
-          MAX_INTEGRAL_DUTY,
-          FRICTION_DUTY,
-          VELOCITY_DUTY,
-          FULL_DUTY_SPEED_RAD_S
-      ),
-      right_motor_controller(
-          SPEED_KP,
-          SPEED_KI,
-          RIGHT_SETPOINT_RAD_S,
-          MAX_INTEGRAL_DUTY,
-          FRICTION_DUTY,
-          VELOCITY_DUTY,
-          FULL_DUTY_SPEED_RAD_S
-      ),
-      left_encoder_(Side::LEFT, "left"),
+    : left_encoder_(Side::LEFT, "left"),
       right_encoder_(Side::RIGHT, "right"),
       left_motor_(Side::LEFT, "left"),
       right_motor_(Side::RIGHT, "right")
@@ -62,10 +42,9 @@ void Payload::init(const Eigen::Vector3f& start_position)
   EKF::instance().init(start_position);
   drivers::Camera::instance().start();
 
-  ESP_LOGI(
-      TAG, "Speed config: left=%.3f right=%.3f full_duty=%.3f rad/s kp=%.3f ki=%.3f", LEFT_SETPOINT_RAD_S,
-      RIGHT_SETPOINT_RAD_S, FULL_DUTY_SPEED_RAD_S, SPEED_KP, SPEED_KI
-  );
+  if (!DDSClient::instance().set_reader_callback(TopicId::WHEEL_TARGET_READER, on_target, &drive_)) {
+    ESP_LOGE(TAG, "No wheel target reader, drive disabled");
+  }
   imu_ = drivers::IMU::instance();
   imu_->start();
 
@@ -138,44 +117,27 @@ void Payload::update_estimator()
 
 void Payload::motor_updates()
 {
-  const auto now = std::chrono::steady_clock::now().time_since_epoch();
-  const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(now).count();
-  update_motor(left_motor_, left_encoder_, left_motor_controller, LEFT_SETPOINT_RAD_S, now_us);
-  update_motor(right_motor_, right_encoder_, right_motor_controller, RIGHT_SETPOINT_RAD_S, now_us);
-}
-
-void Payload::update_motor(
-    MotorWrapper& motor,
-    EncoderWrapper& encoder,
-    PWMController& controller,
-    float setpoint_rad_s,
-    int64_t now_us
-)
-{
-  double angular_velocity_rad_s;
-  if (encoder.encoder.get_latest_angular_velocity_if_updated(encoder.last_control_update, angular_velocity_rad_s)) {
-    if (motor.last_control_timestamp_us != 0 && now_us > motor.last_control_timestamp_us) {
-      const float delta_s = (now_us - motor.last_control_timestamp_us) * 1e-6;
-      motor.pwm = controller.command(delta_s, angular_velocity_rad_s);
-
-      // Debug output is capped independently of controller sample processing.
-      if (motor.debug_rate.ready()) {
-        ESP_LOGD(
-            TAG, "%s motor: setpoint=%.3f rad/s measured=%.3f rad/s error=%.3f rad/s pwm=%.3f", motor.debug_name,
-            setpoint_rad_s, angular_velocity_rad_s, setpoint_rad_s - angular_velocity_rad_s, motor.pwm
-        );
-      }
-    } else {
-      // Seed the controller clock before its first update.
-      motor.pwm = 0.0f;
-      controller.change_set_point(0.0f);
-      controller.change_set_point(setpoint_rad_s);
-    }
-    motor.last_control_timestamp_us = now_us;
+  const auto stamp = now_us();
+  double speed = 0;
+  if (left_encoder_.encoder.get_latest_angular_velocity_if_updated(left_encoder_.last_control_update, speed)) {
+    feedback_.left = speed;
+    left_ready_ = true;
+  }
+  if (right_encoder_.encoder.get_latest_angular_velocity_if_updated(right_encoder_.last_control_update, speed)) {
+    feedback_.right = speed;
+    right_ready_ = true;
   }
 
-  // Keep publishing the last duty between encoder samples; do not integrate stale feedback.
-  motor.motor.publish(motor.pwm);
+  // A lost command stream or a stalled encoder stops both wheels together.
+  if (!drive_.active(stamp)) {
+    pwm_ = {};
+    left_ready_ = right_ready_ = false;
+  } else if (left_ready_ && right_ready_) {
+    pwm_ = drive_.update(stamp, feedback_.left, feedback_.right);
+    left_ready_ = right_ready_ = false;
+  }
+  left_motor_.motor.publish(pwm_.left);
+  right_motor_.motor.publish(pwm_.right);
 }
 
 void Payload::publish_sensor_debug()
@@ -199,11 +161,12 @@ void Payload::publish_sensor_debug()
   // Read both sides every time; `||` would skip the right encoder when the left one updated.
   const bool left_updated = read_encoder(left_encoder_);
   const bool right_updated = read_encoder(right_encoder_);
-  const bool encoder_updated = left_updated || right_updated;
-
-  if (!encoder_updated) {
+  left_count_pending_ |= left_updated;
+  right_count_pending_ |= right_updated;
+  if (!left_count_pending_ || !right_count_pending_) {
     return;
   }
+  left_count_pending_ = right_count_pending_ = false;
 
   if (encoder_debug_rate_.ready()) {
     ESP_LOGI(

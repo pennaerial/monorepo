@@ -1,9 +1,9 @@
 #include "motor_sitl.hpp"
 
-#include <algorithm>
 #include <cstdio>
 
 #include "esp_log.h"
+#include "wheel_torque.hpp"
 
 static const char* TAG = "Motor_SITL";
 
@@ -62,32 +62,8 @@ void Motor_SITL::publish(double pwm)
   }
 
   gz::msgs::Double msg;
-  msg.set_data(generate_motor_torque(pwm));
+  msg.set_data(wheel_torque(pwm, wheel_angular_velocity_rad_s_.load(std::memory_order_relaxed)));
   motor_publisher_.Publish(msg);
-}
-
-float Motor_SITL::generate_motor_torque(float pwm)
-{
-  constexpr float MOTOR_TORQUE_CONSTANT = 0.002324f;  // N*m/A
-  constexpr float BACK_EMF_CONSTANT = 0.002324f;      // V*s/rad
-  constexpr float MOTOR_WINDING_RESISTANCE = 8.955f;  // Ohms
-  constexpr float BATTERY_VOLTAGE = 6.0f;             // Volts
-
-  // Additional gearbox constants
-  constexpr float GEAR_RATIO = 100.37f;
-  constexpr float GEARBOX_EFFICIENCY = 0.66f;  // Estimated
-
-  float motorVelocity = wheel_angular_velocity_rad_s_.load(std::memory_order_relaxed) * GEAR_RATIO;
-
-  float voltage = std::clamp(pwm, -1.0f, 1.0f) * BATTERY_VOLTAGE;
-
-  float current = (voltage - BACK_EMF_CONSTANT * motorVelocity) / MOTOR_WINDING_RESISTANCE;
-
-  float motorTorque = MOTOR_TORQUE_CONSTANT * current;
-
-  float outputTorque = motorTorque * GEAR_RATIO * GEARBOX_EFFICIENCY;
-
-  return outputTorque;
 }
 
 Motor& Motor::instance(Side side)

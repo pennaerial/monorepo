@@ -1,5 +1,8 @@
 set(srcs
     payload.cpp
+    parking.cpp
+    routes.cpp
+    capture.cpp
     ekf.cpp
 )
 

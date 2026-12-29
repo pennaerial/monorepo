@@ -140,7 +140,8 @@ enum class TopicId : uint16_t {
   IMU_READER,
   MOTOR_STATE_WRITER,
   MOTOR_STATE_READER,
-  CAMERA_POSITION_READER
+  CAMERA_POSITION_READER,
+  WHEEL_TARGET_READER
 };
 
 constexpr uint16_t to_underlying(TopicId topic_id)
@@ -207,6 +208,18 @@ constexpr auto TYPED_TOPICS = std::tuple{
         TopicId::CAMERA_POSITION_READER,
         "Camera Position Reader",
         "rt/camera_position",
+        "geometry_msgs::msg::dds_::Vector3_",
+        Topic::Direction::READER
+    ),
+    // Output shaft speeds [rad/s] in x and y, stream sequence in z.
+    make_topic<
+        geometry_msgs_msg_Vector3,
+        geometry_msgs_msg_Vector3_size_of_topic,
+        geometry_msgs_msg_Vector3_serialize_topic,
+        geometry_msgs_msg_Vector3_deserialize_topic>(
+        TopicId::WHEEL_TARGET_READER,
+        "Wheel Target Reader",
+        "rt/payload/wheel_target",
         "geometry_msgs::msg::dds_::Vector3_",
         Topic::Direction::READER
     )

@@ -27,9 +27,6 @@ private:
   // Reads the motor joint state (for getting angular velocity directly to use in torque calculations from PWM)
   void on_joint_state_msg(const gz::msgs::Model& msg);
 
-  // Generates a motor torque for gazebo from an input PWM command
-  float generate_motor_torque(float pwm);
-
   const sitl::SimConfig sitl_config_;
   /// Command topic under /model/<model>/ that this motor publishes to.
   const char* command_topic_;
