@@ -5,6 +5,7 @@ import sys
 import unittest
 from itertools import cycle
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -14,7 +15,7 @@ from test_payload_parking import MOUNT, PKG, ROOT, ControllerTest, aircraft, sur
 sys.path.insert(0, str(ROOT / "analysis/delivery-replay"))
 
 # isort: split
-from mission import support_gap, time_budget
+from mission import MODEL, support_gap, time_budget
 from mount import board_points, extrinsics
 from payload.capture import capture_pose
 from payload.delivery import Delivery, FrontCamera
@@ -60,6 +61,18 @@ class TimingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 time_budget(10, other_s=bad)
 
+    def test_support_rotation_without_cad(self):
+        pad = survey()
+        feet = np.array([[-0.1, 0.4], [-0.1, -0.4], [0.1, 0.0]])
+        with patch("mission.supports", return_value=feet):
+            self.assertAlmostEqual(support_gap(pad, [0, 0], 0), 0.8192)
+            self.assertAlmostEqual(support_gap(pad, [1.2192, 0], 0), -0.1)
+            self.assertAlmostEqual(support_gap(pad, [0, 1.0], 0), -0.1808)
+            self.assertAlmostEqual(support_gap(pad, [0, 1.0], math.pi / 2), 0.1192)
+
+    @unittest.skipUnless(
+        (MODEL / "meshes/wrapped_frame.stl").is_file(), "Wrapped airframe mesh is local"
+    )
     def test_fin_support_at_edge(self):
         pad = survey()
         self.assertGreater(support_gap(pad, [0, 0], 0), 0.8)
