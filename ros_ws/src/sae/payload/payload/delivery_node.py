@@ -1,52 +1,38 @@
 """Read-only ROS bridge for the delivery coordinate recorder."""
 
-from pathlib import Path
 from time import monotonic
 
 import cv2
 import rclpy
-from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import PointStamped
-from pennair_vision.msg import AprilTagArray
 from px4_msgs.msg import SensorGps, VehicleAttitude
 from rclpy.executors import ExternalShutdownException
-from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
-from rclpy.time import Time
-from sensor_msgs.msg import CameraInfo
 from std_srvs.srv import Trigger
 
-from payload.delivery import MAX_AGE_S, Aircraft, Delivery, FrontCamera
-from payload.tag_map import load_tag_map
+from payload.camera_input import CameraInput
+from payload.delivery import Aircraft, Delivery
 
 
-class DeliveryNode(Node):
-    def __init__(self):
-        super().__init__("delivery_position")
+class DeliveryNode(CameraInput):
+    def __init__(self, name="delivery_position"):
+        super().__init__(name)
         param = self.declare_parameter
         self.delivery = Delivery(
             param("payload_id", -1).value,
             param("antenna_to_tag21_frd_m", [float("nan")] * 3).value,
             param("map_to_frd_xyzw", [float("nan")] * 4).value,
         )
-        path = Path(get_package_share_directory("payload")) / "config/aircraft_apriltag_map.yaml"
-        self.camera = FrontCamera(
-            load_tag_map(path),
-            param("camera_offset_m", [0.058, 0.0, 0.050]).value,
-            param("base_height_m", 0.02237).value,
-        )
         self.directory = param("directory", "~/.ros/payload_deliveries").value
-        self.inputs = {}
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         for kind, topic, key in (
             (SensorGps, "/fmu/out/vehicle_gps_position", "gps"),
             (VehicleAttitude, "/fmu/out/vehicle_attitude", "attitude"),
-            (CameraInfo, "/payload_0/camera/camera_info", "camera"),
         ):
-            self.create_subscription(kind, topic, lambda msg, k=key: self.receive(k, msg), qos)
-        self.create_subscription(AprilTagArray, "/cv/result", self.on_tags, qos)
+            self.subscribe_sensor(kind, topic, lambda msg, k=key: self.receive(k, msg), qos)
         self.relative = self.create_publisher(PointStamped, "~/relative", 1)
-        self.create_service(Trigger, "~/park", self.park)
+        if name == "delivery_position":
+            self.create_service(Trigger, "~/park", self.park)
 
     def receive(self, key, msg):
         # Use PX4 timestamps to detect repeats and restarts. Use the local
@@ -58,12 +44,7 @@ class DeliveryNode(Node):
             if msg.timestamp < previous.timestamp:
                 self.inputs.clear()
                 self.delivery.samples.clear()
-        self.inputs[key] = monotonic(), msg
-
-    def fresh(self, key, now):
-        if key not in self.inputs or now - self.inputs[key][0] > MAX_AGE_S:
-            raise ValueError(f"Waiting for fresh {key}")
-        return self.inputs[key][1]
+        super().receive(key, msg)
 
     def aircraft(self, now):
         gps = self.fresh("gps", now)
@@ -77,18 +58,16 @@ class DeliveryNode(Node):
             tuple(map(float, attitude.q)),
         )
 
+    def decode(self, msg, now):
+        stamp, info = self.camera_frame(msg, now)
+        return stamp, *self.camera.pose(msg.detections, info.k, info.d)
+
     def on_tags(self, msg):
         if self.delivery.saved:
             return
         now = monotonic()
         try:
-            stamp = Time.from_msg(msg.header.stamp).nanoseconds
-            if not 0 <= self.get_clock().now().nanoseconds - stamp <= MAX_AGE_S * 1e9:
-                raise ValueError("Check camera timestamps and use_sim_time")
-            info = self.fresh("camera", now)
-            if info.distortion_model not in ("", "plumb_bob", "rational_polynomial"):
-                raise ValueError("Unsupported camera distortion model")
-            base, ids = self.camera.locate(msg.detections, info.k, info.d)
+            stamp, base, _, ids = self.decode(msg, now)
             point = PointStamped()
             point.header.stamp = msg.header.stamp
             point.header.frame_id = "aircraft_front_spar"
@@ -107,7 +86,9 @@ class DeliveryNode(Node):
         try:
             now = monotonic()
             self.aircraft(now).validate()
-            path = self.delivery.park(now, self.directory)
+            path = self.delivery.park(
+                now, self.directory, simulation=self.get_parameter("use_sim_time").value
+            )
             response.success = True
             response.message = f"Saved {path}"
         except (ValueError, OSError) as exc:

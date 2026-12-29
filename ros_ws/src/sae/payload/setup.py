@@ -55,6 +55,10 @@ setup(
             "payload_mission = payload.payload_mission:main",
             "apriltag_localizer = payload.apriltag_localizer:main",
             "delivery_position = payload.delivery_node:main",
+            "payload_tags = payload.camera_node:main",
+            "camera_check = payload.camera_check:main",
+            "delivery_parking = payload.parking_node:main",
+            "capture_approach = payload.parking_node:capture_main",
         ],
     },
 )
