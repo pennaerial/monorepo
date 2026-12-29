@@ -35,7 +35,7 @@ def annotations(frame):
     return msg
 
 
-def mcap(path, frames):
+def mcap(path, frames, *, exchange=False):
     with path.open("wb") as stream:
         writer = Writer(stream, enable_data_crcs=True)
         writer.start()
@@ -59,11 +59,11 @@ def mcap(path, frames):
             if k not in ("png", "boxes", "overview")
         }
         schema = writer.register_schema(
-            "DeliverySample",
+            "ExchangeSample" if exchange else "DeliverySample",
             "jsonschema",
             json.dumps({"type": "object", "properties": props}).encode(),
         )
-        channel = writer.register_channel("/delivery", "json", schema)
+        channel = writer.register_channel("/exchange" if exchange else "/delivery", "json", schema)
         for i, f in enumerate(frames):
             ns = f["sim_ns"]
             image = CompressedImage(

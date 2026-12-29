@@ -1,0 +1,6 @@
+trial,camera,width,height,band_px,frames,poses,arm_phases,host_phases,max_delta_rad_s,delivery,capture,avg_mips,image_p95_m,image_max_m,pilot_p95_m,host_p95_ms,host_cpu_ms_per_s
+v2-mid,v2,800,600,386,439,342,0,0,0.029506456233721723,ready,ready,351.51,49.71,52.628,1.233,4.625,35.45
+v2-replay,v2,1280,960,616,440,344,0,0,0.014292231603042715,ready,ready,707.72,97.5,102.746,1.231,15.68,95.17
+v2-small,v2,640,480,308,439,310,0,0,0.11078032538729427,ready,ready,250.11,34.871,42.916,1.232,7.574,46.6
+v3-mid,v3,800,450,358,440,347,0,0,0.13128833279586705,ready,ready,336.28,45.964,50.687,1.234,4.908,34.88
+v3-replay,v3,960,540,430,442,351,1,0,1.056884595814728,ready,ready,441.66,60.428,64.745,1.233,11.232,67.88

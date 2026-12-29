@@ -38,7 +38,7 @@ def check_stop(xy):
         raise ValueError("Final position outside the corner parking constraints")
 
 
-def overview(frames, i):
+def overview(frames, i, stats=None):
     """Render a north-up telemetry diagram for the Foxglove Image panel and web player."""
     image = np.full((800, 800, 3), 255, dtype=np.uint8)
     scale = 300
@@ -52,6 +52,82 @@ def overview(frames, i):
 
     def px(x, y):
         return round(400 + x * scale), round(400 - y * scale)
+
+    if stats:
+        scale = 340 / max(
+            1.25, np.max(np.abs(stats["corners"])), np.max(np.abs(stats["aircraft"])) + 0.45
+        )
+        border = np.int32([px(*p) for p in stats["corners"]])
+        cv2.fillConvexPoly(image, border, (249, 247, 245), aa)
+        cv2.polylines(image, [border], True, muted, 3, aa)
+        cv2.circle(image, px(*stats["target"]), round(scale * 0.075), green, 4, aa)
+        c, s = math.cos(stats["yaw"]), math.sin(stats["yaw"])
+
+        def body(x, y):
+            a, b = stats["aircraft"]
+            return px(a + c * x - s * y, b + s * x + c * y)
+
+        outline = np.int32(
+            [
+                body(x, y)
+                for x, y in [(-0.145, -0.425), (0.145, -0.425), (0.145, 0.425), (-0.145, 0.425)]
+            ]
+        )
+        cv2.fillConvexPoly(image, outline, (235, 221, 203), aa)
+        cv2.polylines(image, [outline], True, muted, 2, aa)
+        cv2.line(image, body(0, -0.41), body(0, 0.41), ink, 13, aa)
+        for y in (-0.4, 0.4):
+            cv2.line(image, body(-0.12, y), body(0.04, y), ink, 8, aa)
+        cv2.circle(image, body(-0.04, 0), 9, ink, -1, aa)
+        f = frames[i]
+        current = frames[: i + 1]
+        title_text = f["phase"].upper()
+        if "leg" in f:
+            title_text = f"{f['leg']}  /  {f['phase']}".upper()
+            cv2.circle(image, px(*stats["dock"]), round(scale * 0.02), green, 3, aa)
+            if f["leg"] == "delivery":
+                peer = px(*stats["waiting"])
+            else:
+                trail = [px(p["dlz_x_m"], p["dlz_y_m"]) for p in current if p["leg"] == "delivery"]
+                cv2.polylines(image, [np.int32(trail)], False, muted, 4, aa)
+                peer = trail[-1]
+                current = [p for p in current if p["leg"] == "capture"]
+            cv2.circle(image, peer, round(scale * ROVER_RADIUS), muted, -1, aa)
+            cv2.putText(
+                image,
+                "P",
+                (peer[0] - 8, peer[1] + 8),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.7,
+                (255, 255, 255),
+                2,
+                aa,
+            )
+        route = [px(p["dlz_x_m"], p["dlz_y_m"]) for p in current]
+        cv2.polylines(image, [np.int32(route)], False, blue, 6, aa)
+        for p in current[::4]:
+            cv2.circle(image, px(p["estimated_dlz_x_m"], p["estimated_dlz_y_m"]), 5, orange, -1, aa)
+        x, y = f["dlz_x_m"], f["dlz_y_m"]
+        h = f["yaw_rad"]
+        cv2.circle(image, px(x, y), round(scale * ROVER_RADIUS), blue, 3, aa)
+        cv2.arrowedLine(
+            image,
+            px(x, y),
+            px(x + 0.18 * math.cos(h), y + 0.18 * math.sin(h)),
+            ink,
+            5,
+            aa,
+            tipLength=0.3,
+        )
+        for x, title, color in [
+            (25, "Gazebo", blue),
+            (235, "Fused position", orange),
+            (566, "Target", green),
+        ]:
+            cv2.putText(image, title, (x, 780), cv2.FONT_HERSHEY_SIMPLEX, 0.85, color, 2, aa)
+        cv2.putText(image, title_text, (25, 36), cv2.FONT_HERSHEY_SIMPLEX, 0.9, ink, 2, aa)
+        cv2.putText(image, "NORTH", (660, 36), cv2.FONT_HERSHEY_SIMPLEX, 0.8, ink, 2, aa)
+        return cv2.imencode(".png", image)[1].tobytes()
 
     def label(x, y, text, color=ink):
         cv2.putText(image, text, px(x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2, aa)

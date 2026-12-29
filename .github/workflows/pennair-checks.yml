@@ -34,6 +34,11 @@ jobs:
           python3 -m pip install opencv-python-headless PyYAML
           python3 ci/test_payload_detection.py
           python3 ci/test_payload_delivery.py
+          python3 ci/test_payload_parking.py
+          python3 ci/test_payload_capture.py
+          python3 ci/test_payload_interlock.py
+          python3 ci/test_payload_permission.py
+          python3 ci/test_payload_vision.py
 
       - name: Check changed lines
         if: matrix.check == 'check_format'

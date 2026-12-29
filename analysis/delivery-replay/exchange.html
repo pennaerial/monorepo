@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Payload exchange · Penn AiR</title>
+<style>
+:root{--navy:#1e467f;--ink:#22252a;--gray:#6b7280;--blue:#2a78d6;--orange:#eb6834;--aqua:#1baf7a;--paper:#fff;--rule:#dce3ed}
+*{box-sizing:border-box}
+body{margin:0;background:#f1f4f8;color:var(--ink);font:15px/1.45 "Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1240px;margin:auto;padding:18px}
+header,.row,.controls,.legend,.readouts,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.row{justify-content:space-between}
+header{margin-bottom:14px}
+h1,h2,p{margin:0}
+h1{color:var(--navy);font-size:clamp(21px,3vw,30px);letter-spacing:-.6px}
+h2{font-size:16px}
+strong{color:var(--navy)}
+small,.note{font-size:13px;color:#516278}
+section,article{background:white;border:1px solid var(--rule);border-radius:12px;padding:14px 16px;min-width:0}
+.views{display:grid;grid-template-columns:1fr 1.34fr;gap:12px;margin:12px 0}
+button,select{font:inherit;background:white;color:var(--navy);border:1px solid var(--rule);border-radius:7px;padding:7px 12px;cursor:pointer;font-weight:600}
+button:hover,select:hover{border-color:var(--navy)}
+button:focus-visible,select:focus-visible{outline:2px solid var(--blue)}
+button.active,#play{background:var(--navy);color:white}
+#play{min-width:88px}
+input{accent-color:var(--navy);flex:1;min-width:130px;cursor:pointer}
+canvas{display:block;width:100%;margin:10px 0;border-radius:7px}
+#camera{background:#22252a}
+.legend{font-size:13px;justify-content:space-between}
+i{width:10px;height:10px;border-radius:50%;display:inline-block;margin-right:5px}
+.readouts{gap:0}
+.readouts div{flex:1;min-width:155px;padding:6px 12px;border-left:1px solid var(--rule)}
+.readouts div:first-child{border:0}
+.readouts span{display:block;color:var(--navy);font-size:22px;font-weight:650}
+#phase{font-weight:650;color:var(--navy);text-transform:capitalize}
+#step{flex:1}
+#detail{min-height:24px}
+footer{margin:14px 0}
+@media(max-width:800px){.views{grid-template-columns:1fr}.controls{gap:7px}.controls input{flex-basis:100%;order:4}button,select{font-size:14px;padding:6px 8px}main{padding:10px}.readouts div{min-width:135px;border:0}}
+</style>
+<main>
+<header>
+<div><small>PENN AiR &nbsp; / &nbsp; ADVANCED CLASS &nbsp; / &nbsp; GAZEBO</small>
+<h1>Payload delivery and capture</h1></div>
+<nav aria-label="Jump to maneuver"><button id="delivery">1 &nbsp; Park</button><button id="capture">2 &nbsp; Return</button><button id="finish">Final stop</button></nav>
+</header>
+<section>
+<div class="row"><strong id="phase"></strong><p id="step"></p><small id="time"></small></div>
+<div class="controls" style="margin-top:12px">
+<button id="play">Play</button>
+<button id="prev" aria-label="Previous frame">−1</button><button id="next" aria-label="Next frame">+1</button>
+<input type="range" min="0" value="0" id="scrub" aria-label="Simulation frame">
+<select id="speed" aria-label="Playback speed"><option value=".5">0.5×</option><option value="1">1×</option><option value="2" selected>2×</option><option value="4">4×</option></select>
+</div>
+</section>
+<div class="views">
+<article>
+<div class="row"><h2>Landing zone</h2><small>8 ft × 8 ft &nbsp; · &nbsp; North ↑</small></div>
+<canvas id="pad" width="800" height="800" aria-label="Overhead paths, estimated position and surveyed boundaries"></canvas>
+<div class="legend">
+<span><i style="background:var(--blue)"></i>Driven path</span>
+<span><i style="background:var(--orange)"></i>Estimate</span>
+<span><i style="background:var(--aqua)"></i>Goal</span>
+<span><i style="background:var(--gray)"></i>Parked</span>
+</div>
+</article>
+<article>
+<div class="row"><h2 id="viewer"></h2><button id="zoom">2× view</button></div>
+<canvas id="camera" width="1280" height="960" aria-label="Gazebo image with detected AprilTag IDs"></canvas>
+<p id="detail"></p>
+<small>Green outlines mark tags used in the pose estimate. White outlines mark other detections.</small>
+</article>
+</div>
+<section class="readouts">
+<div><small>Distance to goal</small><span id="range"></span></div>
+<div><small>Position estimate error</small><span id="error"></span></div>
+<div><small>Gap to aircraft</small><span id="plane"></span></div>
+<div><small>Gap to DLZ edge</small><span id="edge"></span></div>
+<div><small>Wheel targets [rad/s]</small><span id="wheels"></span></div>
+</section>
+<footer><p id="outcome"></p>
+<p class="note">Simulation only. The aircraft pose comes from synthetic RTK and attitude readings. The rover uses camera images, wheel counts and gyro readings. Gazebo truth scores the run. The final stop precedes winching.</p></footer>
+</main>
+<script>
+"use strict";
+const {frames:F,stats:S}=/*REPLAY*/null;
+const $=id=>document.getElementById(id);
+const pick=v=>getComputedStyle(document.documentElement).getPropertyValue("--"+v).trim();
+const ink=pick("ink"),blue=pick("blue"),orange=pick("orange"),gray=pick("gray"),navy=pick("navy"),green=pick("aqua");
+const end=F.length-1,split=F.findIndex(f=>f.leg==="capture"),ctx=$("pad").getContext("2d"),cam=$("camera").getContext("2d");
+const [width,height]=S.image_size||[1280,960];
+cam.canvas.width=width;
+cam.canvas.height=height;
+cam.canvas.style.aspectRatio=width+"/"+height;
+const scale=352/Math.max(1.25,...S.corners.flat().map(Math.abs),...S.aircraft.map(x=>Math.abs(x)+.48));
+const point=(x,y)=>[400+x*scale,400-y*scale];
+const trace=F.map(f=>point(f.dlz_x_m,f.dlz_y_m));
+const notes={reverse:"Back away from the spar with the forward camera tracking the aircraft.",drive:"Follow the route to the perimeter with the camera facing the plane.",settle:"Check that the rover and its position estimate have settled.",acquire:"Turn toward the plane and confirm the saved position with fresh tags.",transit:"Approach the docking side while clearing the wing and parked rover.",align:"Face the docking station and confirm tag 21.",dock:"Approach the center of the spar at reduced speed.",verify:"Check position, heading and wheel motion before handoff."};
+let index=0,playing=false,zoom=false,handle=0;
+function line(arr,color,width,fill=false){
+  if(!arr.length)return;
+  ctx.beginPath();ctx.moveTo(...arr[0]);for(const p of arr.slice(1))ctx.lineTo(...p);
+  ctx.lineWidth=width;ctx.strokeStyle=color;ctx.lineJoin="round";ctx.lineCap="round";
+  if(fill){ctx.closePath();ctx.fillStyle=fill;ctx.fill()}ctx.stroke();
+}
+function disk(p,r,color,fill=true){
+  ctx.beginPath();ctx.arc(...p,r,0,Math.PI*2);ctx.lineWidth=4;ctx.fillStyle=ctx.strokeStyle=color;fill?ctx.fill():ctx.stroke()
+}
+function drawMap(f){
+  const returning=index>=split;
+  ctx.clearRect(0,0,800,800);
+  line(S.corners.map(c=>point(...c)),gray,4,"#f1f4f8");
+  ctx.save();ctx.translate(...point(...S.aircraft));ctx.rotate(-S.yaw);
+  ctx.fillStyle=navy;ctx.globalAlpha=.11;ctx.fillRect(-.145*scale,-.425*scale,.29*scale,.85*scale);ctx.globalAlpha=1;
+  line([[0,-.405*scale],[0,.405*scale]],navy,15);
+  for(const y of [-.405,.405])line([[-.12*scale,y*scale],[.04*scale,y*scale]],navy,10);
+  disk([-.038*scale,0],12,navy);ctx.restore();
+  const goal=point(...(returning?S.dock:S.target));
+  disk(goal,.075*scale,green,false);disk(goal,6,green);
+  if(returning)line(trace.slice(0,split),gray,4);
+  const start=returning?split:0;
+  line(trace.slice(start,index+1),blue,7);
+  for(let j=start;j<=index;j+=5)disk(point(F[j].estimated_dlz_x_m,F[j].estimated_dlz_y_m),4,orange);
+  const peer=returning?trace[split-1]:point(...S.waiting);
+  function rover(p,color,id){
+    disk(p,.10*scale,color);ctx.font="bold 24px Segoe UI, sans-serif";ctx.textAlign="center";ctx.fillStyle="white";ctx.fillText(id,...[p[0],p[1]+8]);
+  }
+  rover(peer,gray,returning?S.delivery_id:S.capture_id);
+  const [x,y]=trace[index];ctx.save();ctx.translate(x,y);ctx.rotate(-f.yaw_rad);
+  line([[.09*scale,0],[.19*scale,0]],ink,6);line([[.15*scale,-10],[.19*scale,0],[.15*scale,10]],ink,5);ctx.restore();
+  rover([x,y],blue,f.payload_id);
+  disk(point(f.estimated_dlz_x_m,f.estimated_dlz_y_m),.105*scale,orange,false)
+}
+function frame(n){
+  index=Math.max(0,Math.min(n,end));const f=F[index],returning=index>=split;
+  $("scrub").value=index;
+  $("phase").textContent=f.leg+" · "+f.phase;
+  $("time").textContent=(f.time_s-F[0].time_s).toFixed(1)+" / "+(F[end].time_s-F[0].time_s).toFixed(1)+" s";
+  $("step").textContent=notes[f.phase]||(returning?"Rover stopped in front of tag 21.":"Parking fix saved. The other rover can start.");
+  $("delivery").classList.toggle("active",!returning);
+  $("capture").classList.toggle("active",returning);
+  $("viewer").textContent="Rover "+f.payload_id+" camera"+(f.age_ms?" · "+f.age_ms.toFixed(0)+" ms old":"");
+  $("range").textContent=(f.target_distance_m*1000).toFixed(0)+" mm";
+  $("error").textContent=f.fused_error_mm.toFixed(1)+" mm";
+  $("plane").textContent=(f.plane_gap_m*100).toFixed(1)+" cm";
+  $("edge").textContent=(f.edge_gap_m*100).toFixed(1)+" cm";
+  $("wheels").textContent=f.left_rad_s.toFixed(1)+" / "+f.right_rad_s.toFixed(1);
+  $("detail").textContent=f.valid?"Pose corrected with tags "+f.used_tags:(f.rejection||"Wheel and gyro estimate");
+  drawMap(f);
+  const img=new Image();
+  img.onload=()=>{
+    if(F[index]!==f)return;
+    cam.save();if(zoom){cam.translate(-width/2,-height/2);cam.scale(2,2)}
+    cam.drawImage(img,0,0,width,height);
+    for(const [id,pts] of Object.entries(f.boxes)){
+      cam.beginPath();cam.moveTo(...pts[0]);pts.slice(1).forEach(p=>cam.lineTo(...p));cam.closePath();
+      cam.strokeStyle=f.used_tags.split(" ").includes(id)?green:"white";cam.lineWidth=3;cam.stroke();
+      const x=Math.min(...pts.map(p=>p[0])),y=Math.min(...pts.map(p=>p[1]));
+      cam.fillStyle=ink;cam.fillRect(x,y-35,44,31);cam.fillStyle=cam.strokeStyle;cam.font="bold 24px sans-serif";cam.fillText(id,x+8,y-11);
+    }
+    cam.restore();
+  };
+  img.src="data:image/jpeg;base64,"+f.jpg;
+}
+function pause(){clearTimeout(handle);playing=false;$("play").textContent="Play"}
+function play(){
+  if(index>=end){pause();return}
+  const delay=1000*(F[index+1].time_s-F[index].time_s)/Number($("speed").value);
+  handle=setTimeout(()=>{frame(index+1);play()},delay);
+}
+function jump(n){pause();frame(n)}
+$("delivery").onclick=()=>jump(0);$("capture").onclick=()=>jump(split);$("finish").onclick=()=>jump(end);
+$("zoom").onclick=()=>{zoom=!zoom;$("zoom").textContent=zoom?"Full view":"2× view";frame(index)};
+$("scrub").max=end;$("scrub").oninput=e=>jump(Number(e.target.value));
+$("prev").onclick=()=>jump(index-1);$("next").onclick=()=>jump(index+1);
+$("play").onclick=()=>{if(playing){pause();return}if(index===end)frame(0);playing=true;$("play").textContent="Pause";play()};
+document.addEventListener("keydown",e=>{
+  if(["INPUT","SELECT","BUTTON"].includes(e.target.tagName))return;
+  if(e.code==="Space"){e.preventDefault();$("play").click()}
+  if(e.key==="ArrowLeft")jump(index-1);if(e.key==="ArrowRight")jump(index+1)
+});
+$("outcome").textContent="Rover "+S.delivery_id+" parked first. Rover "+S.capture_id+" stopped "+S.dock_error_mm.toFixed(1)+" mm from its goal with "+Math.abs(S.dock_yaw_error_deg).toFixed(1)+"° heading error. Closest gap between rovers was "+(S.min_peer_gap_m*100).toFixed(1)+" cm.";
+frame(0);
+</script>
+</html>

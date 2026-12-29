@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DLZ mission clock · Penn AiR</title>
+<style>
+:root{--navy:#1e467f;--ink:#22252a;--blue:#2a78d6;--orange:#eb6834;--green:#1baf7a;--line:#dce3ed;--soft:#f1f4f8;--muted:#516278}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--soft);font:15px/1.45 "Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1220px;margin:auto;padding:24px}
+header,.row,nav{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+header{margin-bottom:15px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(25px,4vw,35px);color:var(--navy);letter-spacing:-1px;line-height:1.2}
+h2{font-size:18px;color:var(--navy);letter-spacing:-.3px}
+small,.note,footer{font-size:13px;color:var(--muted)}
+.kicker{font-weight:700;font-size:12px;color:var(--muted);letter-spacing:.12em;text-transform:uppercase;margin:0 0 5px}
+a,button,select,input{font:inherit;color:var(--navy);border:1px solid #bbc8d8;border-radius:7px;background:white;padding:8px 11px;font-weight:600;min-width:0}
+a,button,select{cursor:pointer}
+a{text-decoration:none}a:hover,button:hover{background:var(--soft)}a.primary{background:var(--navy);color:white;border-color:var(--navy)}
+select{width:100%;text-overflow:ellipsis}
+input:invalid{border:2px solid var(--orange)}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+section{background:white;border:1px solid var(--line);border-radius:14px;padding:18px;min-width:0}
+.filters,.entry,.facts,.balances,.panels,.legs{display:grid;gap:12px}
+.filters{grid-template-columns:1.06fr .73fr 1.45fr;align-items:end;margin-bottom:12px}
+label{display:grid;gap:5px;min-width:0;color:var(--muted);font-size:13px;font-weight:600}
+select,input{font-size:14px}
+.panels{grid-template-columns:1.26fr 1fr}
+.big{font-size:clamp(35px,6vw,50px);letter-spacing:-1px;color:var(--navy);font-weight:700;line-height:1.16}
+.summary{margin:12px 0 5px}
+#progress{height:15px;background:var(--soft);border-radius:5px;overflow:hidden;display:flex;margin:14px 0 3px}
+#progress span{height:100%;flex:none}
+#progress span:nth-child(1){background:var(--blue)}#progress span:nth-child(2){background:var(--orange)}#progress span:nth-child(3){background:var(--green)}
+.legs{grid-template-columns:repeat(4,1fr);margin:13px 0}
+.legs strong,.facts strong,.balances strong{display:block;font-size:19px;font-weight:650}
+.balances{grid-template-columns:repeat(3,1fr);margin:13px 0}
+.balances>div{border-top:1px solid var(--line);padding-top:9px}
+.balances strong{color:var(--navy)}
+.bad,.bad strong{color:#a32035!important}
+.plain{background:var(--soft);border-radius:6px;padding:10px 12px;font-size:13px}
+.warn{border-left:4px solid var(--orange)}
+.entry{grid-template-columns:repeat(3,1fr);margin:10px 0 14px}
+.entry input{width:100%;padding:6px 9px}
+hr{border:0;border-top:1px solid var(--line);margin:15px 0}
+button{font-size:13px;padding:6px 10px}
+.facts{grid-template-columns:repeat(3,1fr);margin:10px 0}
+#compass{width:100%;height:245px;display:block}
+#compass text{font-family:inherit;font-weight:600;font-size:13px;fill:var(--muted)}
+#flight,#geometry{margin:10px 0}
+#details,#followups{margin-top:12px}
+#followups .row{margin:14px 0;justify-content:flex-start}
+#followups .row span{min-width:160px;font-weight:600}
+#followups .row small{flex-grow:1}
+table{border-collapse:collapse;width:100%;white-space:nowrap;font-size:14px}
+th,td{text-align:right;border-bottom:1px solid var(--line);padding:8px 10px}
+th{font-size:12px;color:var(--muted)}
+th:first-child,td:first-child{text-align:left;padding-left:0}
+tr.current{background:var(--soft)}
+.scroll{overflow:auto}
+summary{font-weight:600;cursor:pointer;color:var(--navy);margin:5px 0}
+details+details{margin-top:12px}
+footer{margin:14px 0 4px;line-height:1.55}
+[hidden]{display:none!important}
+@media(max-width:880px){main{padding:13px}.panels{grid-template-columns:1fr}.filters{grid-template-columns:1fr 1fr}.filters label:last-child{grid-column:1/-1}}
+@media(max-width:540px){main{padding:10px}section{padding:14px}.entry,.legs{grid-template-columns:1fr 1fr}.filters{grid-template-columns:1fr}.facts,.balances{gap:7px}.balances strong,.facts strong{font-size:17px}nav{justify-content:start;gap:7px}a{font-size:13px;padding:8px}.big{font-size:36px}small{font-size:12px}input,select{font-size:16px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div><p class="kicker">Penn AiR &nbsp; / &nbsp; Advanced payload &nbsp; / &nbsp; Simulation</p><h1>DLZ mission clock</h1></div>
+<nav><a class="primary" href="apollo/exchange.html" id="replay">Play baseline exchange ↗</a><a id="mcap" href="apollo/exchange.mcap" download>Foxglove MCAP ↓</a><button id="reset">Reset</button></nav>
+</header>
+<section class="filters">
+<label>Wind from · true heading<select id="wind"></select></label>
+<label>Waiting rover<select id="corner"><option value="nw">Northwest</option><option value="ne">Northeast</option><option value="se">Southeast</option><option value="sw">Southwest</option></select></label>
+<label>Rover evidence<select id="mode">
+<option value="recording">Gazebo camera · still air, NW only</option>
+<option value="preferred">Projected · 80 cm gap</option>
+<option value="rtk-default">Projected · 80 cm gap + pose error</option>
+<option value="whole-flight">Projected · allow 65 cm gap</option>
+<option value="rtk-flight">Projected · allow 65 cm + pose error</option>
+<option value="inset335">Projected · allow 65 cm + error, 33.5 cm inset</option>
+<option value="unmeasured-tracks">Track model · default calibration</option>
+<option value="measured-tracks">Track model · matched calibration</option>
+</select></label>
+</section>
+<div class="panels">
+<section>
+<div class="row"><h2>Time left before 4 minutes</h2><span class="note" id="kind"></span></div>
+<div class="summary" aria-live="polite"><span class="big" id="left"></span><p id="known"></p></div>
+<div id="progress" role="img" aria-label="Flight, ground movement, and added time"></div>
+<p class="note" id="legend"></p>
+<div class="legs" id="legs"></div>
+<div id="decision" class="plain"></div>
+<div class="balances" id="balances"></div>
+<p class="note">Time margins only. A bonus requires an attempted payload segment and a qualifying flight. Hitting a boundary exactly misses that band.</p>
+<hr>
+<div class="row"><h2>Add measured durations</h2><small>Seconds · enter 0 if included</small></div>
+<div class="entry" id="entry"></div>
+<p id="unload" class="plain"></p>
+<p class="note" id="memory"></p>
+</section>
+<section>
+<div class="row"><h2>Landing orientation</h2><span class="note" id="pair"></span></div>
+<svg id="compass" viewBox="0 0 375 250" role="img" aria-label="North-up DLZ with contact footprint, waiting position and docking side">
+<defs>
+<marker id="head" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto"><path fill="#2a78d6" d="M0 0 6 3 0 6Z"/></marker>
+</defs>
+<rect x="80" y="19" width="210" height="210" fill="#f1f4f8" stroke="#bbc8d8"/>
+<path stroke="#dce3ed" d="M185 19V229 M80 124H290"/>
+<text x="185" y="14" text-anchor="middle">N</text><text x="185" y="245" text-anchor="middle">S</text><text x="300" y="129">E</text><text x="60" y="129">W</text>
+<g id="airframe">
+<rect x="-36.6" y="-12.5" width="73.2" height="25" fill="white" stroke="#1e467f" stroke-width="2"/>
+<path d="M-35 -11V11 M35 -11V11" stroke="#1e467f" stroke-width="5"/>
+<rect x="-6" y="-14" width="12" height="7" fill="#1e467f"/>
+<path d="M0 -15V-65" stroke="#2a78d6" stroke-width="3" marker-end="url(#head)"/>
+</g>
+<circle id="goal" r="8.6" fill="#1baf7a" stroke="white" stroke-width="2"/>
+<circle id="waiting" r="8.6" fill="#eb6834" stroke="white" stroke-width="2"/>
+</svg>
+<p class="note" style="text-align:center">Blue arrow points out of the dock. Orange marks the waiting rover. <span id="goalNote">Green marks the parking target.</span> The example 8 ft square is aligned to true north.</p>
+<div class="facts" id="facts"></div>
+<div id="flight" class="plain warn"></div>
+<p class="note" id="geometry"></p>
+<p class="note">The ground tests flatten the airframe and use the horizontal contact position and heading. Even a rejected touchdown can show why a route is tight. Only the measured rover interlocks may permit driving.</p>
+</section>
+</div>
+<section id="followups" hidden>
+<h2>Pick up the rover from the previous landing</h2>
+<p class="note">Each recording starts with the previous rover's saved parking coordinates. A second rover parks first, then the waiting one drives back. Both use 800 px images at 15 Hz with a modeled processor delay.</p>
+<div id="followList"></div>
+<p class="note">The rotated example uses the horizontal pose of a rejected contact with the aircraft set level. These are separate ground tests. They do not change the clock above.</p>
+</section>
+<section id="details">
+<details open><summary>Compare approaches and departures</summary>
+<div class="scroll"><table><thead><tr><th>Wind</th><th>Inbound [s]</th><th>Dock [°]</th><th>Last 3 m [°]</th><th>Tilt [°]</th><th>Return [s]</th><th>Rover [s]</th></tr></thead><tbody id="winds"></tbody></table></div>
+<p class="note">Select a wind to inspect the matching contacts. The rover column uses the projected setting above, or the 80 cm projection for all rows when playing the recording. A hold has no completion time.</p></details>
+<details><summary>Camera rate and Pi 4B workload</summary>
+<div class="scroll"><table><thead><tr><th>Camera</th><th>2 Hz</th><th>3 Hz</th><th>4 Hz</th><th>5 Hz</th><th>10 Hz</th></tr></thead><tbody id="rates"></tbody></table></div>
+<p class="note">Combined drive time in Gazebo at 960 px wide, 50 ms delay and a 25 ms controller offset. Test the delivery and capture clocks together. Five frames per second was the lowest passing rate in this test. Longer delays can make even 10 Hz unusable. The rover checks fresh results at its control ticks before release.</p>
+<div class="scroll"><table><thead><tr><th>Replay</th><th>Frames</th><th>Average [M instr/s]</th><th>95th [M instr/frame]</th><th>95th pilot [M instr]</th></tr></thead><tbody id="processors"></tbody></table></div>
+<p class="note">QEMU counted AArch64 instructions for one worker. Memory traffic, the camera, ROS, scheduling and heat still need a real Pi. Vision dominates the budget.</p>
+<label>Assumed worker speed [million instructions/s]
+<select id="budget" aria-label="Assumed worker speed in millions of instructions per second"></select></label>
+<div class="scroll"><table><thead><tr><th>800 px input</th><th>Camera [Hz]</th><th>Worst usable [Hz]</th><th>Offsets always ready</th><th>Mean spare</th><th>Spare at P95 [ms]</th></tr></thead><tbody id="schedules"></tbody></table></div>
+<p class="note">One simulated worker, 15 ms external delay and 20 offsets against a 10 Hz controller. Mean spare is the fraction left if every frame costs one image and one pilot tick. The last column subtracts the 95th percentile processing time from one camera period. Negative values indicate overload at that workload. This excludes other Pi tasks. Changing worker speed only updates this table.</p></details>
+</section>
+<footer>
+<p>Simulated Apollo XI loop split at PX4 index 7, with a longer final on the return. Contact times come from separate flights using the log’s unmerged trim revision. The return ends at first runway contact. Actual rest, rearming, rollout and mechanism times remain open. The two flights and the ground test never ran as one continuous mission.</p>
+<p>Planning references &nbsp;·&nbsp; 2027 SAE Aero Design rules §§3.6, 8.4–8.6, 8.11. Confirm the official start and end of each clock and permission to move after release. This worksheet cannot authorize motion or certify a score.</p>
+</footer>
+</main>
+<script>
+"use strict";
+const data = __STUDY__;
+const $ = id => document.getElementById(id);
+const num = (v,n=1) => v==null ? "—" : (Math.abs(v)<.5*10**(-n)?0:v).toFixed(n);
+const seconds = v => v==null ? "—" : v>0&&v<0.05?"under 0.1 s":num(v)+" s";
+const inputs = [
+ ["lead","Start allowance"],["rest","Contact to ready"],["lower","Lower"],["free","Disconnect"],
+ ["relay","Handoff"],["align","Verify & attach"],["lift","Winch"],["launch","Relaunch prep"],["roll","Runway rollout"]
+];
+const key="pennair.dlz.durations";
+const limit=data.limits.at(-1);
+const measured=data.base.map(row=>row.seconds);
+const byRun = i => data.air.find(p=>p.id==="run-"+String(i).padStart(2,"0"));
+const landings=data.air.filter(p=>p.dock_deg!=null && p.mode===0 && p.id!=="run-07");
+const name = p => p.wind_kn ? p.wind_kn+" kn from "+String(p.from_deg).padStart(3,"0")+"°" : "Still air";
+const outbound = p => data.air.find(q=>q.plan==="apollo-out-long-final.plan" && q.wind_kn===p.wind_kn && p.from_deg===q.from_deg);
+const projection=(p,series,corner)=>data.scenarios.find(r=>r.series===series && r.corner===corner && byRun(r.flight)===p);
+function field(label,value,cls=""){
+ return '<div class="'+cls+'"><small>'+label+'</small><strong>'+value+'</strong></div>';
+}
+function cells(node,values){
+ const tr=document.createElement("tr");
+ for(const value of values) {
+  const td=document.createElement("td");
+  if(value instanceof Element) td.append(value);
+  else td.textContent=value;
+  tr.append(td);
+ }
+ node.append(tr);return tr;
+}
+function pose(p,q,corner,run){
+ const bearing=p.dock_deg;
+ const unit=210/2.4384, inset=run?.inset_m??.3048;
+ const d=unit*(1.2192-inset);
+ $("goal").style.display=run?"none":"";$("goalNote").hidden=!!run;
+ $("goal").setAttribute("cx",185+data.base[0].target_east_m*unit);$("goal").setAttribute("cy",124-data.base[0].target_north_m*unit);
+ $("waiting").setAttribute("cx",185+(corner.includes("e")?d:-d));
+ $("waiting").setAttribute("cy",124+(corner.includes("n")?d:-d));
+ $("airframe").setAttribute("transform","translate("+(185+p.dx_east_m*unit)+" "+(124-p.dy_north_m*unit)+") rotate("+bearing+")");
+ $("pair").textContent="SITL "+p.id.slice(-2)+" + "+q.id.slice(-2);
+ $("facts").innerHTML=field("Dock at 3 m",num(p.at_3m_deg)+"°")+field("At contact",num(bearing)+"°")+field("Final turn",num(p.final_turn_deg)+"°")
+    +field("Final 3 m",seconds(p.last_3m_s))+field("Tilt",num(p.tilt_deg)+"°")+field("Offset",num(100*p.miss_m)+" cm");
+ const input=p.registered_pose ? "Geometry fits the level-pose check" : "Pose rejected for rover operation";
+ $("flight").textContent=input+". DLZ event · "+p.reason+". Return event · "+q.reason+". No drive authorization in the flight logs. RTK was absent and the aircraft stayed armed.";
+ $("geometry").textContent="Assumed waiting inset "+num(inset*100)+" cm. "+(run ?
+    "Projected Pi Camera 3. Encoders, gyro, prior pose and tag corners include noise. "+(run.bias_m?
+    "Added a 2 cm position bias and up to 2° of heading error.":"Aircraft position and heading are exact.") :
+    "Gazebo Pi Camera 2 at 1280 × 960 and 10 Hz. Exact aircraft pose. The video and MCAP always show this case.");
+ if(run?.series.endsWith("-tracks")){
+   $("geometry").textContent+=" Both track models allow a 65 cm gap and use the same synthetic drivetrain. "+
+     (run.series==="measured-tracks"?"The controller uses the matching geometry.":"The controller uses the Gazebo wheel defaults.")+
+     " No physical track measurements are available.";
+ }
+}
+function drawTable(series,corner,chosen){
+ $("winds").replaceChildren();
+ for(const p of landings){
+  const q=outbound(p), r=projection(p,series,corner);
+  const b=document.createElement("button");b.textContent=name(p);
+  b.addEventListener("click",()=>{$("wind").value=p.id;$("mode").value=series;refresh()});
+  const tr=cells($("winds"),[b,num(p.contact_s),num(p.dock_deg),num(p.final_turn_deg),num(p.tilt_deg),num(q.contact_s),r?.result==="ready"?num(r.drive_s+r.return_s):"Hold"]);
+  if(p===chosen)tr.className="current";
+ }
+}
+function refresh(){
+ const p=landings.find(x=>x.id===$("wind").value), q=outbound(p), corner=$("corner").value;
+ const base=p.id==="run-03" && corner==="nw";
+ if(!base && $("mode").value==="recording") $("mode").value="preferred";
+ $("mode").options[0].disabled=!base;
+ const recording=$("mode").value==="recording", series=recording?"preferred":$("mode").value;
+ const run=recording?null:projection(p,series,corner);
+ const done=recording || run?.result==="ready";
+ const drive=recording?measured[0]:run?.record_mm!=null?run.drive_s:null;
+ const capture=recording?measured[1]:done?run.return_s:null;
+ const inputsNow=inputs.map(([id])=>$(id));
+ const invalid=inputsNow.some(el=>!el.validity.valid);
+ const missing=inputsNow.filter(el=>el.value==="").length;
+ const read=id=>Number($(id).value);
+ const add=inputsNow.reduce((sum,el)=>sum+Number(el.value),0);
+ const flight=p.contact_s+q.contact_s, rover=drive+capture, total=flight+rover+add;
+ const timing=done&&!invalid;
+ $("kind").textContent=recording?"Gazebo camera":"Level pose projection";
+ let explanation=recording?"Both rovers reached their stops. Saved position error "+num(data.base[0].saved_mm)+" mm. Dock error "+num(data.base[1].goal_error_mm)+" mm.":
+    done?"Both rovers reached their stops. Required gap "+num(run.required_gap_m*100,0)+" cm. Saved position error "+num(run.record_mm)+" mm. Dock error "+num(run.dock_mm)+" mm.":
+    run?"Hold during "+run.stage+". "+run.result+". No completed exchange time.":"Projection unavailable.";
+ $("decision").textContent=explanation;
+ $("decision").className=done?"plain":"plain warn";
+ $("legs").innerHTML=field("Fly to DLZ",seconds(p.contact_s))+field("Reverse & park",seconds(drive))+field("Capture drive",seconds(capture))+field("Fly back",seconds(q.contact_s));
+ const margin=limit-total;
+ $("left").textContent=invalid?"Check inputs":!done?"Hold":(margin>0?"":"Over by ")+seconds(Math.abs(margin));
+ if(timing&&Math.abs(margin)<.000001)$("left").textContent="On boundary";
+ $("left").classList.toggle("bad",!timing||margin<=0);
+ $("known").textContent=invalid?"Enter finite, non-negative seconds.":!done?"The rover did not finish this case.":
+     seconds(total)+" included · "+(missing?missing+" blank fields · upper bound on time left":"all fields filled · estimate only");
+ $("progress").innerHTML=timing?[flight,rover,add].map(s=>'<span style="width:'+Math.min(100,100*s/limit)+'%"></span>').join(""):"";
+ $("legend").textContent=timing?"Flight "+seconds(flight)+" · Driving "+seconds(rover)+" · Added "+seconds(add):"";
+ $("balances").innerHTML=data.limits.map((l,i)=>{
+  const m=l-total;
+  const label=["+2 · <120 s","+1 · <180 s","<240 s"][i];
+  return field(label,timing?(Math.abs(m)<.000001?"Boundary":(m>0?"+":"−")+seconds(Math.abs(m))):"—",timing&&m<=0?"bad":"");
+ }).join("");
+ const unload=data.unload-read("rest")-read("lower")-read("free")-drive;
+ $("unload").textContent=invalid||drive==null?"Unload screen unavailable.":"Unload screen · "+(unload>0?seconds(unload)+" left":unload<0?seconds(-unload)+" over":"at the 60 s boundary")+". Counts rest through parking against 60 s as a conservative check. Blank inputs add zero.";
+ $("unload").className="plain"+(unload<=0?" bad":"");
+ pose(p,q,corner,run);drawTable(series,corner,p);
+}
+let saved={};
+try{saved=JSON.parse(localStorage.getItem(key)||"{}")||{}}catch{}
+for(const [id,label] of inputs){
+ const entry=document.createElement("label"), input=document.createElement("input");
+ input.type="number";input.min=0;input.step="any";input.max=86400;input.placeholder="Unknown";input.id=id;
+ if(saved[id]!=null) input.value=saved[id];
+ input.addEventListener("input",()=>{
+  if(input.validity.valid){
+   saved[id]=input.value;
+   try{localStorage.setItem(key,JSON.stringify(saved));$("memory").textContent="Durations saved in this browser."}catch{$("memory").textContent="Values last while this page is open."}
+  }
+  refresh();
+ });
+ entry.append(label,input);$("entry").append(entry);
+}
+for(const p of landings)$("wind").add(new Option(name(p),p.id));
+for(const id of ["wind","corner","mode"]) $(id).addEventListener("change",refresh);
+$("reset").onclick=()=>{
+ $("wind").selectedIndex=0;$("corner").selectedIndex=0;$("mode").selectedIndex=0;
+ for(const [id] of inputs)$(id).value="";
+ saved={};try{localStorage.removeItem(key)}catch{}
+ $("memory").textContent="";refresh();
+};
+for(const camera of ["v2","v3"]){
+ cells($("rates"),["Pi Camera "+camera.slice(1),...[2,3,4,5,10].map(hz=>{
+  const rows=data.rates.filter(r=>r.camera===camera&&r.fps===hz);
+  return rows.length===2 && rows.every(x=>x.outcome==="pass")?seconds(rows[0].seconds+rows[1].seconds):rows.some(x=>x.outcome==="hold")?"Hold":"—";
+ })]);
+}
+function drawBudget(){
+ $("schedules").replaceChildren();
+ for(const c of data.clocks.filter(c=>c.mips===Number($("budget").value))){
+  cells($("schedules"),[c.recorded.split("-")[0],c.fps,num(c.min_usable_hz,2),c.sustained+" / "+c.offsets,num(c.mean_spare_percent)+"%",num(c.p95_spare_ms,2)]);
+ }
+}
+for(const speed of [...new Set(data.clocks.map(c=>c.mips))].sort((a,b)=>a-b)){
+ $("budget").add(new Option(String(speed),String(speed)));
+}
+$("budget").value="750";
+$("budget").addEventListener("change",drawBudget);
+drawBudget();
+for(const c of data.cpu)cells($("processors"),[c.camera+" · "+c.width+" × "+c.height,c.frames,num(c.avg_mips),num(c.image_p95_m),num(c.pilot_p95_m,2)]);
+$("replay").hidden=!data.replay;$("mcap").hidden=!data.mcap;
+for (const item of data.followups) {
+ const [delivery,capture]=item.legs;
+ if(!capture || ![delivery,capture].every(leg=>leg.outcome==="pass" && leg.previous))continue;
+ const row=document.createElement("div");
+ row.className="row";
+ const title=document.createElement("span"),info=document.createElement("small");
+ title.textContent=item.title;
+ info.textContent=delivery.seconds.toFixed(1)+" s out · "+capture.seconds.toFixed(1)+" s back · "+capture.goal_error_mm.toFixed(1)+" mm from dock target";
+ const play=document.createElement("a");
+ play.href=item.folder+"/exchange.html";play.textContent="Play ↗";
+ play.setAttribute("aria-label","Play "+item.title);
+ row.append(title,info,play);
+ if(item.mcap){
+   const download=document.createElement("a");
+   download.href=item.folder+"/exchange.mcap";download.download=item.folder+"-exchange.mcap";
+   download.setAttribute("aria-label","Download "+item.title+" MCAP");download.textContent="MCAP ↓";
+   row.append(download);
+ }
+ $("followList").append(row);
+ $("followups").hidden=false;
+}
+refresh();
+</script>
+</body>
+</html>

@@ -107,6 +107,15 @@ dialog::backdrop{background:#101c30aa}
 <script>
 const {frames:F,stats:S}=/*REPLAY*/null
 const $=id=>document.getElementById(id), last=F.length-1, first=F.findIndex(f=>f.valid)
+if(S.aircraft){
+ document.title='Autonomous parking · Penn AiR'
+ document.querySelector('h1').textContent='Autonomous parking'
+ document.querySelector('.title p').textContent='Aircraft landed at '+S.aircraft.map(n=>n.toFixed(2)).join(', ')+' m east / north of pad center. Heading '+(S.yaw*180/Math.PI).toFixed(1)+'° from east.'
+ $('overview').alt='Surveyed DLZ, aircraft footprint, target, simulated and fused rover positions'
+ document.querySelector('footer p:last-child').textContent='The controller uses wheel counts, gyro and camera observations. The 10 cm rover disk and aircraft box are approximations. Aircraft telemetry is ideal. Winch and hardware are excluded.'
+ document.querySelector('.legend span+span').textContent='Fused'
+ document.querySelector('#charts div+div h2').textContent='Tag fix error [mm]'
+}
 const files=F.map(f=>'data:image/png;base64,'+f.png)
 const dur=S.duration_s, X=t=>34+396*t/dur
 $('details').textContent=S.frames+' frames   ·   '+dur+' s   ·   '+(S.travel_m*100).toFixed(0)+' cm traveled'
@@ -122,7 +131,7 @@ function plot(id,top,hi,ticks,series) {
  for(const [i,f] of F.entries()){
  if(f[key]==null){gap=true;continue}
  const x=X(f.time_s),h=y(f[key]*sign)
- if(points){if(!(i%3)||i===first||i===last)svg+='<circle cx="'+x+'" cy="'+h+'" r="2.6" fill="'+color+'"/>'}
+ if(points){if(id==='error'||!(i%3)||i===first||i===last)svg+='<circle cx="'+x+'" cy="'+h+'" r="2.6" fill="'+color+'"/>'}
  else path+=(gap?'M':'L')+x+' '+h+' '
  gap=false
  }
@@ -133,11 +142,11 @@ function plot(id,top,hi,ticks,series) {
 }
 for (const f of F){
  f.actual=Math.hypot(f.truth_x_m,f.truth_y_m)
- f.detected=f.valid?Math.hypot(f.estimate_x_m,f.estimate_y_m):null
+ f.detected=f.valid||f.phase?Math.hypot(f.estimate_x_m,f.estimate_y_m):null
 }
 plot('dist',104,1.5,[0,0.5,1,1.5],[['actual',1,'#2a78d6',false],['detected',1,'#eb6834',true]])
 const hi=Math.max(2.5,Math.ceil(S.peak_mm*2)/2)
-plot('error',93,hi,[0,hi/2,hi],[['error_mm',1,'#eb6834',false]])
+plot('error',93,hi,[0,hi/2,hi],[['error_mm',1,'#eb6834',!!S.aircraft]])
 let idx=-1,playing=false,elapsed=0,then=0,raf
 function paint(i){
  if(i===idx)return
@@ -161,6 +170,10 @@ function paint(i){
  $('status').className='badge'+(ok?' ok':'')
  for(const id of ['dist','error'])$(id+'line').setAttribute('transform','translate('+X(f.time_s)+' 0)')
  $('note').innerHTML=f.saved?'<strong>Parked · simulated WGS84 fix</strong>'+f.latitude_deg.toFixed(9)+'°, '+f.longitude_deg.toFixed(9)+'°':!ok?'<strong>No coordinate recorded</strong>'+f.rejection+'.':f.time_s>=dur-1.8?'<strong>Checking the stop</strong>The recorder checks that recent fixes agree before the final park request.':'<strong>Camera fix available</strong>The arrow points along the camera axis. The dotted line shows the rest of the recorded route.'
+ if(f.phase&&!f.saved){
+  $('status').textContent=f.phase.toUpperCase()+(ok?' · tags':' · odometry')
+  $('note').textContent='Wheel targets   L '+f.left_rad_s.toFixed(2)+'   R '+f.right_rad_s.toFixed(2)+' rad/s     ·     Fused error '+f.fused_error_mm.toFixed(1)+' mm     ·     '+(f.rejection||'Vision correction accepted')
+ }
  $('play').innerHTML=playing?'Ⅱ &nbsp; Pause':i===last?'↻ &nbsp; Replay':'▶ &nbsp; Play'
 }
 function pause(){
@@ -180,7 +193,7 @@ function toggle(){
  $('play').innerHTML='Ⅱ &nbsp; Pause'
  raf=requestAnimationFrame(tick)
 }
-for(const [label,i] of [['Start',0],['First fix',first],['Turn',F.findIndex(f=>f.yaw_rad<-.1)],['Lost fix',F.findIndex((f,i)=>i>first&&!f.valid)],['Fin visible',F.findIndex(f=>f.tags.includes('26'))],['Saved position',last]]){
+for(const [label,i] of [['Start',0],['First fix',first],['Turn',F.findIndex(f=>Math.abs(f.yaw_rad-F[0].yaw_rad)>.1)],['Lost fix',F.findIndex((f,i)=>i>first&&!f.valid)],['Fin visible',F.findIndex(f=>/26|27/.test(f.tags))],['Saved position',last]]){
  if(i<0)continue
  const b=document.createElement('button');b.textContent=label+' · '+F[i].time_s.toFixed(1)+' s'
  b.onclick=()=>jump(F[i].time_s);$('jumps').appendChild(b)

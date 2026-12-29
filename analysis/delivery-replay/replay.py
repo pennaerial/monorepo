@@ -14,7 +14,6 @@ import math
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
 import cv2
@@ -29,6 +28,7 @@ PACKAGE = ROOT / "ros_ws/src/sae/payload"
 sys.path.insert(0, str(PACKAGE))
 
 from payload.delivery import Aircraft, Delivery, FrontCamera  # noqa: E402
+from payload.tag_image import detect  # noqa: E402
 from payload.tag_map import load_tag_map  # noqa: E402
 
 
@@ -55,17 +55,6 @@ def load_truth(directory):
         poses[stamp(msg)] = [rover["position"].get(k, 0) for k in "xy"] + [yaw]
     times = sorted(poses)
     return np.array(times), np.array([poses[t] for t in times])
-
-
-def detect(detector, rgb):
-    for tag in detector.detect(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)):
-        yield SimpleNamespace(
-            id=tag.tag_id,
-            family=tag.tag_family.decode(),
-            hamming=tag.hamming,
-            decision_margin=tag.decision_margin,
-            corners=[SimpleNamespace(x=x, y=y) for x, y in tag.corners],
-        )
 
 
 def process(directory):

@@ -1,0 +1,480 @@
+{
+  "placements": 1000,
+  "rotations_per_placement": 8,
+  "cycle_corners": true,
+  "pad_rotation_deg": 0,
+  "policies": {
+    "random": {
+      "trials": 1000,
+      "delivery": 459,
+      "capture": 422,
+      "exchange": 344,
+      "supports_inside": 542,
+      "delivery_supported": 338,
+      "capture_supported": 332,
+      "exchange_supported": 268,
+      "both_solo_plans": 372
+    },
+    "inward": {
+      "trials": 1000,
+      "delivery": 892,
+      "capture": 749,
+      "exchange": 683,
+      "supports_inside": 675,
+      "delivery_supported": 603,
+      "capture_supported": 575,
+      "exchange_supported": 509,
+      "both_solo_plans": 693
+    },
+    "toward_rover": {
+      "trials": 1000,
+      "delivery": 633,
+      "capture": 687,
+      "exchange": 487,
+      "supports_inside": 560,
+      "delivery_supported": 431,
+      "capture_supported": 532,
+      "exchange_supported": 362,
+      "both_solo_plans": 567
+    },
+    "outward": {
+      "trials": 1000,
+      "delivery": 20,
+      "capture": 82,
+      "exchange": 17,
+      "supports_inside": 605,
+      "delivery_supported": 20,
+      "capture_supported": 82,
+      "exchange_supported": 17,
+      "both_solo_plans": 20
+    },
+    "halfway": {
+      "trials": 1000,
+      "delivery": 910,
+      "capture": 742,
+      "exchange": 641,
+      "supports_inside": 639,
+      "delivery_supported": 604,
+      "capture_supported": 534,
+      "exchange_supported": 472,
+      "both_solo_plans": 725
+    },
+    "fixed_axis": {
+      "trials": 1000,
+      "delivery": 412,
+      "capture": 468,
+      "exchange": 338,
+      "supports_inside": 621,
+      "delivery_supported": 339,
+      "capture_supported": 397,
+      "exchange_supported": 287,
+      "both_solo_plans": 351
+    },
+    "inward_with_deadband": {
+      "trials": 1000,
+      "delivery": 885,
+      "capture": 749,
+      "exchange": 671,
+      "supports_inside": 675,
+      "delivery_supported": 596,
+      "capture_supported": 575,
+      "exchange_supported": 497,
+      "both_solo_plans": 686
+    },
+    "nearest_axis_inward": {
+      "trials": 1000,
+      "delivery": 945,
+      "capture": 765,
+      "exchange": 752,
+      "supports_inside": 823,
+      "delivery_supported": 823,
+      "capture_supported": 691,
+      "exchange_supported": 678,
+      "both_solo_plans": 765
+    },
+    "axis_with_deadband": {
+      "trials": 1000,
+      "delivery": 938,
+      "capture": 765,
+      "exchange": 739,
+      "supports_inside": 823,
+      "delivery_supported": 816,
+      "capture_supported": 691,
+      "exchange_supported": 665,
+      "both_solo_plans": 758
+    },
+    "nearest_diagonal_inward": {
+      "trials": 1000,
+      "delivery": 837,
+      "capture": 705,
+      "exchange": 599,
+      "supports_inside": 524,
+      "delivery_supported": 459,
+      "capture_supported": 443,
+      "exchange_supported": 378,
+      "both_solo_plans": 655
+    },
+    "parked_bias": {
+      "trials": 1000,
+      "delivery": 926,
+      "capture": 756,
+      "exchange": 622,
+      "supports_inside": 664,
+      "delivery_supported": 628,
+      "capture_supported": 572,
+      "exchange_supported": 481,
+      "both_solo_plans": 736
+    },
+    "inward_with_drift": {
+      "trials": 1000,
+      "delivery": 922,
+      "capture": 751,
+      "exchange": 684,
+      "supports_inside": 661,
+      "delivery_supported": 625,
+      "capture_supported": 561,
+      "exchange_supported": 506,
+      "both_solo_plans": 716
+    },
+    "axis_with_drift": {
+      "trials": 1000,
+      "delivery": 919,
+      "capture": 752,
+      "exchange": 727,
+      "supports_inside": 770,
+      "delivery_supported": 759,
+      "capture_supported": 653,
+      "exchange_supported": 628,
+      "both_solo_plans": 741
+    }
+  },
+  "zone": {
+    "within_30cm_of_edge": {
+      "random": {
+        "trials": 434,
+        "delivery": 129,
+        "capture": 90,
+        "exchange": 83,
+        "supports_inside": 47,
+        "delivery_supported": 33,
+        "capture_supported": 23,
+        "exchange_supported": 23,
+        "both_solo_plans": 89
+      },
+      "inward": {
+        "trials": 434,
+        "delivery": 398,
+        "capture": 273,
+        "exchange": 273,
+        "supports_inside": 114,
+        "delivery_supported": 114,
+        "capture_supported": 101,
+        "exchange_supported": 101,
+        "both_solo_plans": 273
+      },
+      "toward_rover": {
+        "trials": 434,
+        "delivery": 224,
+        "capture": 164,
+        "exchange": 155,
+        "supports_inside": 50,
+        "delivery_supported": 50,
+        "capture_supported": 50,
+        "exchange_supported": 50,
+        "both_solo_plans": 160
+      },
+      "outward": {
+        "trials": 434,
+        "delivery": 0,
+        "capture": 0,
+        "exchange": 0,
+        "supports_inside": 60,
+        "delivery_supported": 0,
+        "capture_supported": 0,
+        "exchange_supported": 0,
+        "both_solo_plans": 0
+      },
+      "halfway": {
+        "trials": 434,
+        "delivery": 378,
+        "capture": 260,
+        "exchange": 230,
+        "supports_inside": 99,
+        "delivery_supported": 98,
+        "capture_supported": 77,
+        "exchange_supported": 77,
+        "both_solo_plans": 260
+      },
+      "fixed_axis": {
+        "trials": 434,
+        "delivery": 105,
+        "capture": 77,
+        "exchange": 71,
+        "supports_inside": 108,
+        "delivery_supported": 60,
+        "capture_supported": 42,
+        "exchange_supported": 42,
+        "both_solo_plans": 71
+      },
+      "inward_with_deadband": {
+        "trials": 434,
+        "delivery": 398,
+        "capture": 273,
+        "exchange": 273,
+        "supports_inside": 114,
+        "delivery_supported": 114,
+        "capture_supported": 101,
+        "exchange_supported": 101,
+        "both_solo_plans": 273
+      },
+      "nearest_axis_inward": {
+        "trials": 434,
+        "delivery": 379,
+        "capture": 259,
+        "exchange": 259,
+        "supports_inside": 262,
+        "delivery_supported": 262,
+        "capture_supported": 187,
+        "exchange_supported": 187,
+        "both_solo_plans": 259
+      },
+      "axis_with_deadband": {
+        "trials": 434,
+        "delivery": 379,
+        "capture": 259,
+        "exchange": 259,
+        "supports_inside": 262,
+        "delivery_supported": 262,
+        "capture_supported": 187,
+        "exchange_supported": 187,
+        "both_solo_plans": 259
+      },
+      "nearest_diagonal_inward": {
+        "trials": 434,
+        "delivery": 336,
+        "capture": 228,
+        "exchange": 190,
+        "supports_inside": 0,
+        "delivery_supported": 0,
+        "capture_supported": 0,
+        "exchange_supported": 0,
+        "both_solo_plans": 228
+      },
+      "parked_bias": {
+        "trials": 434,
+        "delivery": 396,
+        "capture": 266,
+        "exchange": 228,
+        "supports_inside": 108,
+        "delivery_supported": 108,
+        "capture_supported": 89,
+        "exchange_supported": 89,
+        "both_solo_plans": 266
+      },
+      "inward_with_drift": {
+        "trials": 434,
+        "delivery": 393,
+        "capture": 273,
+        "exchange": 263,
+        "supports_inside": 103,
+        "delivery_supported": 103,
+        "capture_supported": 87,
+        "exchange_supported": 87,
+        "both_solo_plans": 271
+      },
+      "axis_with_drift": {
+        "trials": 434,
+        "delivery": 364,
+        "capture": 255,
+        "exchange": 255,
+        "supports_inside": 217,
+        "delivery_supported": 217,
+        "capture_supported": 161,
+        "exchange_supported": 161,
+        "both_solo_plans": 255
+      }
+    },
+    "interior": {
+      "random": {
+        "trials": 566,
+        "delivery": 330,
+        "capture": 332,
+        "exchange": 261,
+        "supports_inside": 495,
+        "delivery_supported": 305,
+        "capture_supported": 309,
+        "exchange_supported": 245,
+        "both_solo_plans": 283
+      },
+      "inward": {
+        "trials": 566,
+        "delivery": 494,
+        "capture": 476,
+        "exchange": 410,
+        "supports_inside": 561,
+        "delivery_supported": 489,
+        "capture_supported": 474,
+        "exchange_supported": 408,
+        "both_solo_plans": 420
+      },
+      "toward_rover": {
+        "trials": 566,
+        "delivery": 409,
+        "capture": 523,
+        "exchange": 332,
+        "supports_inside": 510,
+        "delivery_supported": 381,
+        "capture_supported": 482,
+        "exchange_supported": 312,
+        "both_solo_plans": 407
+      },
+      "outward": {
+        "trials": 566,
+        "delivery": 20,
+        "capture": 82,
+        "exchange": 17,
+        "supports_inside": 545,
+        "delivery_supported": 20,
+        "capture_supported": 82,
+        "exchange_supported": 17,
+        "both_solo_plans": 20
+      },
+      "halfway": {
+        "trials": 566,
+        "delivery": 532,
+        "capture": 482,
+        "exchange": 411,
+        "supports_inside": 540,
+        "delivery_supported": 506,
+        "capture_supported": 457,
+        "exchange_supported": 395,
+        "both_solo_plans": 465
+      },
+      "fixed_axis": {
+        "trials": 566,
+        "delivery": 307,
+        "capture": 391,
+        "exchange": 267,
+        "supports_inside": 513,
+        "delivery_supported": 279,
+        "capture_supported": 355,
+        "exchange_supported": 245,
+        "both_solo_plans": 280
+      },
+      "inward_with_deadband": {
+        "trials": 566,
+        "delivery": 487,
+        "capture": 476,
+        "exchange": 398,
+        "supports_inside": 561,
+        "delivery_supported": 482,
+        "capture_supported": 474,
+        "exchange_supported": 396,
+        "both_solo_plans": 413
+      },
+      "nearest_axis_inward": {
+        "trials": 566,
+        "delivery": 566,
+        "capture": 506,
+        "exchange": 493,
+        "supports_inside": 561,
+        "delivery_supported": 561,
+        "capture_supported": 504,
+        "exchange_supported": 491,
+        "both_solo_plans": 506
+      },
+      "axis_with_deadband": {
+        "trials": 566,
+        "delivery": 559,
+        "capture": 506,
+        "exchange": 480,
+        "supports_inside": 561,
+        "delivery_supported": 554,
+        "capture_supported": 504,
+        "exchange_supported": 478,
+        "both_solo_plans": 499
+      },
+      "nearest_diagonal_inward": {
+        "trials": 566,
+        "delivery": 501,
+        "capture": 477,
+        "exchange": 409,
+        "supports_inside": 524,
+        "delivery_supported": 459,
+        "capture_supported": 443,
+        "exchange_supported": 378,
+        "both_solo_plans": 427
+      },
+      "parked_bias": {
+        "trials": 566,
+        "delivery": 530,
+        "capture": 490,
+        "exchange": 394,
+        "supports_inside": 556,
+        "delivery_supported": 520,
+        "capture_supported": 483,
+        "exchange_supported": 392,
+        "both_solo_plans": 470
+      },
+      "inward_with_drift": {
+        "trials": 566,
+        "delivery": 529,
+        "capture": 478,
+        "exchange": 421,
+        "supports_inside": 558,
+        "delivery_supported": 522,
+        "capture_supported": 474,
+        "exchange_supported": 419,
+        "both_solo_plans": 445
+      },
+      "axis_with_drift": {
+        "trials": 566,
+        "delivery": 555,
+        "capture": 497,
+        "exchange": 472,
+        "supports_inside": 553,
+        "delivery_supported": 542,
+        "capture_supported": 492,
+        "exchange_supported": 467,
+        "both_solo_plans": 486
+      }
+    }
+  },
+  "yaw_sensitivity": {
+    "two_supported_headings_or_more": 676,
+    "delivery_varies_on_supported_headings": 661,
+    "delivery_varies": 972,
+    "delivery_all_headings": 6,
+    "delivery_no_heading": 22,
+    "capture_varies_on_supported_headings": 521,
+    "capture_varies": 750,
+    "capture_all_headings": 81,
+    "capture_no_heading": 169,
+    "exchange_varies_on_supported_headings": 601,
+    "exchange_varies": 817,
+    "exchange_all_headings": 0,
+    "exchange_no_heading": 183
+  },
+  "mean_capture_polyline_m": {
+    "inward": 1.7116435082638801,
+    "toward_rover": 1.3111104733582868,
+    "halfway": 1.454398221837703,
+    "inward_with_deadband": 1.7215149806792487,
+    "nearest_axis_inward": 1.7742375264604402,
+    "axis_with_deadband": 1.7818333270901265,
+    "nearest_diagonal_inward": 1.752327033038301,
+    "parked_bias": 1.5275584594590648,
+    "inward_with_drift": 1.725412387266741,
+    "axis_with_drift": 1.7771266573485147,
+    "random": 1.8908447090883345,
+    "fixed_axis": 1.9467440777459435,
+    "outward": 1.9115531912089045
+  },
+  "matched_capture_count": 364,
+  "matched_mean_capture_polyline_m": {
+    "random": 1.9344740156737124,
+    "inward": 1.7137924273147136,
+    "toward_rover": 1.274327740498753,
+    "halfway": 1.427218496130194
+  }
+}
