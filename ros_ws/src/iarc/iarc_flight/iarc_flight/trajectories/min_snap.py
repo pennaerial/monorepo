@@ -123,7 +123,7 @@ def _solve_min_derivative(
     band[2 * bw + rows - cols, cols] = entries
     rhs = np.zeros((M * n, D), order="F")
     rhs[r - 1 :: n] = w[:-1]
-    rhs[r :: n] = w[1:]
+    rhs[r::n] = w[1:]
     lu, pivots, info = dgbtrf(band, bw, bw, overwrite_ab=True)
     if info != 0:
         raise np.linalg.LinAlgError(f"Minimum-derivative factorization failed (LAPACK {info})")
