@@ -187,9 +187,29 @@ class FlightTests(unittest.TestCase):
                     stream.poll(t)
                 self.assertTrue(stream.incoming.ready(t))
                 self.assertEqual(stream.ready(t), expected)
+                if expected:
+                    self.assertEqual(stream.timing_failure(t), "")
+                else:
+                    self.assertIn("drive ticks", stream.timing_failure(t))
                 stream.observe(10**10, t, 0.25)
                 self.assertFalse(stream.ready(t))
                 self.assertFalse(stream.usable.frames)
+
+    def test_camera_gap_diagnostic_preserves_history(self):
+        stream = DriveFrames()
+        self.assertEqual(stream.timing_failure(1), "detector has no timely results")
+        for i in range(7):
+            t = 1 + i / 10
+            stream.observe(round(t * 1e9), t, 0.0)
+            stream.poll(t)
+        self.assertTrue(stream.ready(t))
+        windows = (list(stream.incoming.frames), list(stream.usable.frames))
+        self.assertEqual(
+            stream.timing_failure(t + 0.31),
+            "detector 7/7 results, gap 310 ms, image span 600 ms, sample span 600 ms",
+        )
+        self.assertEqual(windows, (list(stream.incoming.frames), list(stream.usable.frames)))
+        self.assertFalse(stream.ready(t + 0.31))
 
     def test_ground_and_support(self):
         inside_pad(landing(), 0.035)

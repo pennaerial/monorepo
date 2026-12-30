@@ -18,9 +18,9 @@ from dataclasses import dataclass
 import numpy as np
 
 from payload.delivery import FINS, FRONT, vector, write_record
-from payload.dlz import EDGE_RESERVE, PARK_GAP, SPAR_OFFSET, Landing, Survey
+from payload.dlz import EDGE_RESERVE, SPAR_OFFSET, Landing, Survey
 from payload.interlock import recorded_aircraft
-from payload.tracked import TrackedDelivery, alternate_perimeter
+from payload.tracked import TrackedDelivery
 
 PHASES = (
     "hold",
@@ -47,11 +47,12 @@ def floats(values, n):
 class Calibration:
     # Same defaults as the Gazebo rover. Real deployments must measure these.
     geometry: tuple = (0.01611839, 0.12132, 0.0425, 617)
-    vision_range_m: float = 1.42
+    # Zero disables only the geometric range estimate. The drive still needs live fixes.
+    vision_range_m: float = 0.0
     dock_tolerance: tuple = (0.02, 0.02, 0.10)
-    capture_range_m: float = 2.35
+    capture_range_m: float = 0.0
     standard_lens: bool = False
-    fallback_gap_m: float = PARK_GAP
+    fallback_gap_m: float = EDGE_RESERVE
 
 
 def parked_pose(record, landing, *, simulation):
@@ -141,7 +142,7 @@ class Parking:
         self.xy = (start if self.returning else self.dock)[:2].copy()
         self.yaw = (start if self.returning else self.dock)[2]
         corners = np.array([self.landing.local(p) for p in survey.corners])
-        if not hasattr(lib, "pilot_abi") or lib.pilot_abi() != 2:
+        if not hasattr(lib, "pilot_abi") or lib.pilot_abi() != 4:
             raise ValueError("Rebuild the pilot library for the current bridge")
         lib.pilot_bytes.argtypes = []
         lib.pilot_bytes.restype = c_size_t
@@ -149,55 +150,43 @@ class Parking:
         plan = lib.plan_maneuver
         plan.argtypes = [c_void_p, *([Floats] * 8), c_int]
         plan.restype = c_char_p
-        target = (c_float * 3)()
+        target = (c_float * 6)()
         route = (c_float * 28)()
 
-        def request_plan(initial, other):
-            return plan(
-                self.storage,
-                floats(corners.ravel(), 8),
-                floats(self.dock, 3),
-                floats(initial, 3),
-                floats(other, 2),
-                floats(calibration.geometry, 4),
-                floats(
-                    [
-                        calibration.vision_range_m,
-                        *calibration.dock_tolerance,
-                        calibration.capture_range_m,
-                    ],
-                    5,
-                ),
-                target,
-                route,
-                14,
-            )
-
-        def route_points():
-            return np.array(route[: 2 * int(target[2])]).reshape(-1, 2)
-
-        def approach(candidate):
-            if request_plan(waiting, candidate):
-                return None
-            return route_points()
-
-        self.park_gap_m = PARK_GAP
-        if not 0.65 <= calibration.fallback_gap_m <= PARK_GAP:
-            raise ValueError("Parking fallback must be between 0.65 and 0.80 m")
-        problem = request_plan(start, obstacle)
-        if (
-            self.tracker
-            and problem == b"No perimeter target with a clear exchange route"
-            and calibration.fallback_gap_m < PARK_GAP
-        ):
-            self.target = alternate_perimeter(self, corners, approach)
-            self.park_gap_m = calibration.fallback_gap_m
-            self.route = np.empty((0, 2))
-        elif problem:
+        if not EDGE_RESERVE <= calibration.fallback_gap_m <= 0.80:
+            raise ValueError("Parking fallback must be between 0.12 and 0.80 m")
+        problem = plan(
+            self.storage,
+            floats(corners.ravel(), 8),
+            floats(self.dock, 3),
+            floats(start, 3),
+            floats(obstacle, 2),
+            floats(calibration.geometry, 4),
+            floats(
+                [
+                    calibration.vision_range_m,
+                    *calibration.dock_tolerance,
+                    calibration.capture_range_m,
+                    calibration.fallback_gap_m,
+                    float(calibration.standard_lens),
+                ],
+                7,
+            ),
+            target,
+            route,
+            14,
+        )
+        if problem:
             raise ValueError(problem.decode())
-        else:
-            self.target = np.array(target[:2])
-            self.route = route_points()
+        self.target = np.array(target[:2])
+        self.route = np.array(route[: 2 * int(target[2])]).reshape(-1, 2)
+        self.park_gap_m = round(target[3], 6)
+        self.reverse_switch = target[4]
+        self.reverse_speed = target[5]
+        self.guidance = lib.delivery_guidance
+        self.guidance.argtypes = [c_void_p, *([c_float] * 5), c_bool, c_bool, Floats]
+        self.guidance.restype = c_bool
+        self.command = (c_float * 2)()
         self.navigate = lib.navigate
         self.navigate.argtypes = [
             c_void_p,

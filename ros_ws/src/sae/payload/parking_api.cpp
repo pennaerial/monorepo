@@ -8,7 +8,7 @@ using parking::Pilot;
 
 extern "C" int pilot_abi()
 {
-  return 2;
+  return 4;
 }
 
 extern "C" std::size_t pilot_bytes()
@@ -41,7 +41,7 @@ extern "C" const char* plan_maneuver(
   }
   parking::Pose station{{dock[0], dock[1]}, dock[2]};
   parking::Geometry vehicle{geometry[0], geometry[1], geometry[2], geometry[3]};
-  parking::Limits config{limits[0], limits[1], limits[2], limits[3], limits[4]};
+  parking::Limits config{limits[0], limits[1], limits[2], limits[3], limits[4], limits[5], limits[6] != 0};
   bool ok = start ? pilot.capture(corners, station, {{start[0], start[1]}, start[2]}, other, vehicle, config)
                   : pilot.prepare(corners, station, vehicle, other, config);
   if (!ok) {
@@ -53,11 +53,32 @@ extern "C" const char* plan_maneuver(
   target[0] = pilot.target().x;
   target[1] = pilot.target().y;
   target[2] = static_cast<float>(pilot.route().count);
+  target[3] = pilot.park_gap();
+  target[4] = pilot.reverse_switch();
+  target[5] = pilot.reverse_speed();
   for (int i = 0; i < pilot.route().count; ++i) {
     route[2 * i] = pilot.route().points[i].x;
     route[2 * i + 1] = pilot.route().points[i].y;
   }
   return nullptr;
+}
+
+extern "C" bool delivery_guidance(
+    void* storage,
+    float x,
+    float y,
+    float yaw,
+    float wx,
+    float wy,
+    bool final,
+    bool stale,
+    float* command
+)
+{
+  auto plan = static_cast<Pilot*>(storage)->guidance({{x, y}, yaw}, {wx, wy}, final, stale);
+  command[0] = plan.speed;
+  command[1] = plan.turn;
+  return plan.settle;
 }
 
 extern "C" const char* navigate(

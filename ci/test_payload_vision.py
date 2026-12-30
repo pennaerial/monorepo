@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import cv2
 import numpy as np
-from test_payload_capture import DOCK, record
+from test_payload_capture import DOCK, follow, record
 from test_payload_parking import MOUNT, PKG, ROOT, ControllerTest, aircraft, survey
 
 sys.path.insert(0, str(ROOT / "analysis/delivery-replay"))
@@ -19,7 +19,7 @@ from mission import MODEL, support_gap, time_budget
 from mount import board_points, extrinsics
 from payload.capture import capture_pose
 from payload.delivery import Delivery, FrontCamera
-from payload.dlz import PARK_GAP, SPAR_OFFSET, airframe_gap, planar_rotation
+from payload.dlz import EDGE_RESERVE, PARK_GAP, SPAR_OFFSET, airframe_gap, planar_rotation
 from payload.pilot import Calibration, Parking
 from payload.tag_image import band, detect, image_view
 from payload.tag_map import load_tag_map
@@ -146,6 +146,153 @@ class CameraTests(unittest.TestCase):
         self.assertEqual(tag.center, (4, 326))
         self.assertEqual(tag.homography[5], 320)
 
+    def test_full_frame_retry_only_recovers_large_clipped_fins(self):
+        image = np.zeros((960, 1280, 3), np.uint8)
+        k = [540, 0, 640, 0, 540, 480, 0, 0, 1]
+        image[40, 70, :] = 121
+        observations = []
+
+        def candidate(tag=26, top=140, width=48, hamming=0, margin=48):
+            xy = np.array([[0, 0], [1, 0], [1, 1], [0, 1]]) * width + [300, top]
+            return SimpleNamespace(
+                tag_id=tag,
+                tag_family=b"tag36h11",
+                hamming=hamming,
+                decision_margin=margin,
+                corners=xy,
+                center=xy.mean(axis=0),
+                homography=np.eye(3),
+            )
+
+        def fake(gray):
+            observations.append(gray.shape)
+            if len(observations) == 1:
+                return []
+            self.assertEqual(gray[20, 35], 121)
+            return [
+                candidate(),
+                candidate(tag=21),
+                candidate(top=172),
+                candidate(width=30),
+                candidate(hamming=1),
+                candidate(margin=29),
+            ]
+
+        (tag,) = detect(SimpleNamespace(detect=fake), image, k, bgr=True)
+        self.assertEqual(observations, [(320, 1280), (480, 640)])
+        self.assertEqual(tag.id, 26)
+        self.assertEqual(tag.center, (648, 328))
+        self.assertEqual((tag.corners[0].x, tag.corners[0].y), (600, 280))
+        np.testing.assert_array_equal(tag.homography, np.diag([2, 2, 1]).ravel())
+
+        # Do not spend another decode on an already full-frame image.
+        observations.clear()
+        self.assertEqual(list(detect(SimpleNamespace(detect=fake), image)), [])
+        self.assertEqual(observations, [(960, 1280)])
+
+    def test_recover_edge_on_spar_beside_a_single_fin(self):
+        # The detector sees the front of the spar narrowest when a fin is
+        # prominent. Recover calibrated coordinates, including the crop.
+        image = np.zeros((450, 800), np.uint8)
+        k = [620, 0, 400, 0, 620, 225, 0, 0, 1]
+        top = band(450, k)[0]
+
+        def marker(tag, width, height, center, errors=0):
+            corners = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) * [width / 2, height / 2]
+            return SimpleNamespace(
+                tag_id=tag,
+                tag_family=b"tag36h11",
+                hamming=errors,
+                decision_margin=42,
+                corners=corners + center,
+                center=np.asarray(center),
+                homography=np.eye(3),
+            )
+
+        for side, left in [(26, 312), (27, 88)]:
+            fin = marker(side, 38, 45, [300, 190])
+            spar = marker(21, 24, 36, [160, 62])
+
+            def recovered(tags):
+                frames = iter([[fin], tags])
+
+                def fake(patch):
+                    matches = next(frames)
+                    if matches is tags:
+                        self.assertEqual(patch.shape, (144, 400))
+                    return matches
+
+                return list(detect(SimpleNamespace(detect=fake), image, k))
+
+            a, b = recovered([spar])
+            self.assertEqual((a.id, b.id), (side, 21))
+            self.assertEqual(b.center, (left + 80, top + 168))
+            self.assertEqual((b.corners[0].x, b.corners[0].y), (left + 74, top + 150))
+            np.testing.assert_array_equal(b.homography, [0.5, 0, left, 0, 1, top + 106, 0, 0, 1])
+            # No duplicate ID, bit correction or unresolved sliver may
+            # supply the second print needed by parking verification.
+            for tags in (
+                [fin],
+                [spar, spar],
+                [marker(21, 24, 36, [160, 62], 1)],
+                [marker(21, 18, 36, [160, 62])],
+            ):
+                self.assertEqual([t.id for t in recovered(tags)], [side])
+
+    def test_small_tag_retry_is_a_single_consistent_read(self):
+        image = np.zeros((960, 1280), np.uint8)
+        k = [500, 0, 640, 0, 500, 480, 0, 0, 1]
+        xy = np.array([[95, 95], [105, 95], [105, 105], [95, 105]], dtype=float)
+        original = SimpleNamespace(
+            tag_id=21,
+            tag_family=b"tag36h11",
+            hamming=1,
+            decision_margin=39,
+            corners=xy,
+            center=np.array([100, 100]),
+            homography=np.eye(3),
+        )
+        retry = dict(
+            tag_id=21,
+            tag_family=b"tag36h11",
+            hamming=0,
+            decision_margin=41,
+            corners=2 * (xy - 64),
+            center=np.array([72, 72]),
+            homography=np.eye(3),
+        )
+        for change in (
+            {},
+            {"tag_id": 20},
+            {"tag_family": b"other"},
+            {"hamming": 1},
+            {"decision_margin": 29},
+            {"corners": retry["corners"] + 8},
+        ):
+
+            def fake(img):
+                if img.shape == (320, 1280):
+                    return [original]
+                self.assertEqual(img.shape, (144, 144))
+                return [SimpleNamespace(**(retry | change))]
+
+            (tag,) = detect(SimpleNamespace(detect=fake), image, k)
+            self.assertEqual(tag.hamming, int(bool(change)))
+            self.assertEqual(tag.id, 21)
+            self.assertEqual(tag.center, (100, 420))
+            self.assertEqual((tag.corners[0].x, tag.corners[0].y), (95, 415))
+            if not change:
+                np.testing.assert_allclose(tag.homography, [0.5, 0, 64, 0, 0.5, 384, 0, 0, 1])
+
+        calls = []
+
+        def many(img):
+            calls.append(img.shape)
+            return [original] * 5 if len(calls) == 1 else []
+
+        self.assertEqual(len(list(detect(SimpleNamespace(detect=many), image, k))), 5)
+        self.assertEqual(len(calls), 4)
+
     def test_offset_yaw_pitch_roll_and_visible_fin(self):
         k = np.array([[1000.0, 0, 640.0], [0, 1000.0, 480.0], [0, 0, 1.0]])
         pitch, roll, yaw = np.radians([4.0, -2.0, -6.0])
@@ -242,6 +389,242 @@ class TrackingTests(ControllerTest):
             p.step(t + 0.1, [0, 0], 0, aircraft([0, 0], now=t + 0.1), observation), (0, 0)
         )
 
+    def borderline_stop(self):
+        p = self.launch()
+        p.phase = "settle"
+        p.tracker.first_fix = True
+        p.park_gap_m = 0.65
+        p.target = np.array([-0.93, 0.0])
+        p.xy = np.array([-0.898, 0.0])
+        p.yaw = 0
+        return p
+
+    def test_biased_parking_range_gets_one_measured_correction(self):
+        for fault in ("none", "lost", "stalled", "turned", "blocked"):
+            with self.subTest(fault=fault):
+                p = self.borderline_stop()
+                if fault == "blocked":
+                    p.peer = p.xy - [0.29, 0]
+                radius, _, _, ticks = p.calibration.geometry
+                count = 0
+                cmd = (0, 0)
+                last_motion = None
+                for i in range(45):
+                    now = 1 + 0.1 * i
+                    if cmd[0] and fault != "stalled":
+                        count += round(cmd[0] * 0.1 * ticks / math.tau)
+                        last_motion = now
+                    xy = np.array([-0.898 + count * math.tau * radius / ticks, 0])
+                    pair = (round(now * 1e9), np.r_[xy - SPAR_OFFSET, -0.06], 0, [20, 21])
+                    if p.tracker.trimmed and fault == "lost":
+                        pair = None
+                    gyro = 1.9 if p.tracker.trimmed and fault == "turned" else 0
+                    cmd = p.step(now, [count, count], gyro, aircraft([0, 0], now=now), pair)
+                    if cmd != (0, 0):
+                        self.assertGreaterEqual(i, 9)
+                        self.assertEqual(cmd[0], cmd[1])
+                        self.assertLess(cmd[0], 0)
+                        self.assertFalse(p.delivery.samples)
+                        self.assertFalse(p.ready)
+                    if p.phase in ("hold", "ready"):
+                        break
+                self.assertEqual(cmd, (0, 0))
+                self.assertEqual(p.tracker.trimmed, fault != "blocked")
+                if fault == "none":
+                    self.assertTrue(p.ready, p.reason)
+                    self.assertAlmostEqual(p.xy[0], p.target[0], delta=0.003)
+                    self.assertGreaterEqual(now - last_motion, 0.85)
+                    self.assertGreater(p.delivery.samples[0][1], last_motion)
+                    p.record(now)
+                else:
+                    self.assertEqual(p.phase, "hold")
+                    with self.assertRaises(ValueError):
+                        p.record(now)
+
+    def test_stop_turning_on_a_pair_and_resume_if_lost(self):
+        p = self.borderline_stop()
+        p.xy = p.target.copy()
+        p.yaw = 0.15
+        t = p.tracker
+        t.view_offset = 0.34
+        t.last_fix = t.last_pair = 1.0
+        self.assertEqual(t.parking_view(p, 1.1, 0.0), 0.0)
+        t.last_fix = 1.3
+        self.assertAlmostEqual(t.parking_view(p, 1.3, 0.0), 0.19)
+
+    def test_brake_before_swinging_toward_a_neighbor(self):
+        p = self.borderline_stop()
+        p.xy = p.target.copy()
+        p.yaw = 0.35
+        t = p.tracker
+        t.last_fix = t.last_pair = 1.0
+        p.peer = p.xy + [0.0, 0.34]
+        self.assertEqual(t.parking_view(p, 1.1, 0.0), 0.0)
+        self.assertFalse(p.ready)
+        # A turn away from the neighbor is still useful. Losing the
+        # pair also permits the normal search to continue.
+        p.peer = p.xy - [0.0, 0.34]
+        self.assertAlmostEqual(t.parking_view(p, 1.1, 0.0), -0.35)
+        p.peer = p.xy + [0.0, 0.34]
+        t.last_fix = 1.3
+        self.assertAlmostEqual(t.parking_view(p, 1.3, 0.0), -0.35)
+
+    def test_adjustment_requires_agreement_and_never_repeats(self):
+        p = self.borderline_stop()
+        self.assertAlmostEqual(p.tracker.adjustment_distance(p, p.xy), 0.032)
+        self.assertEqual(p.tracker.adjustment_distance(p, p.target), 0)
+        p.tracker.trimmed = True
+        self.assertEqual(p.tracker.adjustment_distance(p, p.xy), 0)
+
+    def test_shorter_correction_preserves_coasting_room(self):
+        p = self.borderline_stop()
+        p.landing = self.launch(xy=(-0.042, 0), gap=0.12).landing
+        travel = p.tracker.adjustment_distance(p, p.xy)
+        self.assertAlmostEqual(travel, 0.026)
+        self.assertFalse(p.tracker.clear(p, p.xy - [0.032 + 0.008, 0]))
+        self.assertTrue(p.tracker.clear(p, p.xy - [travel + 0.008, 0]))
+        # Every shorter step still needs permission from both measurements.
+        self.assertEqual(p.tracker.adjustment_distance(p, p.target), 0.0)
+        p.peer = p.xy - [0.29, 0]
+        self.assertEqual(p.tracker.adjustment_distance(p, p.xy), 0.0)
+
+    def test_close_spar_can_restore_a_view_but_never_certify_a_stop(self):
+        for case in ("pair", "occluded", "lost", "unstable", "wing"):
+            with self.subTest(case=case):
+                p = self.launch()
+                p.phase = "settle"
+                p.tracker.first_fix = True
+                p.park_gap_m = 0.12
+                start = np.array([-0.365, 0.146])
+                p.xy = start.copy()
+                p.target = np.array([-0.396, 0.20553])
+                heading = math.atan2(-start[1], -start[0])
+                p.yaw = heading
+                radius, _, _, ticks = p.calibration.geometry
+                count = 0
+                cmd = (0, 0)
+                last_motion = None
+                for i in range(45):
+                    now = 1 + 0.1 * i
+                    if cmd[0] < 0 and cmd[0] == cmd[1]:
+                        count += round(cmd[0] * 0.1 * ticks / math.tau)
+                        last_motion = now
+                    xy = start + np.array([math.cos(heading), math.sin(heading)]) * (
+                        count * math.tau * radius / ticks
+                    )
+                    if case == "unstable":
+                        xy[1] += 0.009 * (-1) ** i
+                    ids = [22] if case == "wing" else [21]
+                    if case == "pair" and p.tracker.trimmed and p.tracker.trim is None:
+                        ids.append(22)
+                    vision = (round(now * 1e9), np.r_[xy - SPAR_OFFSET, -0.06], heading, ids)
+                    if case == "lost" and p.tracker.trimmed:
+                        vision = None
+                    cmd = p.step(now, [count, count], 0, aircraft([0, 0], now=now), vision)
+                    if cmd[0] == cmd[1] and cmd[0]:
+                        self.assertGreaterEqual(i, 10)
+                        self.assertLess(cmd[0], 0)
+                        self.assertFalse(p.delivery.samples)
+                    if p.phase in ("hold", "ready") or (case == "occluded" and cmd[0] != cmd[1]):
+                        break
+                self.assertEqual(p.tracker.trimmed, case not in ("unstable", "wing"))
+                if case == "pair":
+                    self.assertTrue(p.ready, p.reason)
+                    self.assertGreaterEqual(now - last_motion, 0.85)
+                    self.assertGreater(p.delivery.samples[0][1], last_motion)
+                    p.record(now)
+                else:
+                    if case == "lost":
+                        self.assertEqual(p.phase, "hold")
+                    if case == "occluded":
+                        self.assertNotEqual(cmd[0], cmd[1])
+                    self.assertIsNone(p.tracker.last_pair)
+                    self.assertFalse(p.ready)
+                    with self.assertRaises(ValueError):
+                        p.record(now)
+
+    def test_one_disputed_stop_needs_a_new_stationary_window(self):
+        # The last pair lands just outside the 75 mm stop tolerance
+        # while the filtered pose and all earlier fixes still agree.
+        for after in ("fresh", "bad", "lost", "moving"):
+            with self.subTest(after=after):
+                p = self.launch(gap=0.65)
+                inward = -p.target / np.linalg.norm(p.target)
+                p.xy = p.target + 0.058 * inward
+                p.yaw = math.atan2(*inward[::-1])
+                p.phase = "settle"
+                p.tracker.first_fix = True
+                for i in range(30):
+                    now = 1 + i / 10
+                    retry = p.tracker.recheck_since is not None
+                    miss = i == 10 or (retry and after == "bad")
+                    xy = p.target + (0.078 if miss else 0.058) * inward
+                    pair = (round(now * 1e9), np.r_[xy - SPAR_OFFSET, -0.06], p.yaw, [20, 21])
+                    if retry and after == "lost":
+                        pair = None
+                    gyro = 0.08 if retry and after == "moving" else 0
+                    cmd = p.step(now, [0, 0], gyro, aircraft([0, 0], now=now), pair)
+                    self.assertEqual(cmd, (0, 0))
+                    if i == 10:
+                        self.assertEqual(p.phase, "settle")
+                        self.assertEqual(p.tracker.recheck_since, now)
+                        self.assertEqual(len(p.delivery.samples), 0)
+                    if p.phase in ("hold", "ready"):
+                        break
+                if after == "fresh":
+                    self.assertTrue(p.ready, p.reason)
+                    self.assertGreaterEqual(now - p.tracker.recheck_since, 0.85)
+                    self.assertGreater(p.delivery.samples[0][0], 2_000_000_000)
+                    p.record(now)
+                else:
+                    self.assertEqual(p.phase, "hold")
+                    with self.assertRaises(ValueError):
+                        p.record(now)
+
+    def test_fin_tracks_only_on_its_own_side_after_release(self):
+        p = self.launch()
+        # A far fin can constrain heading along an oblique reverse. It
+        # cannot supply range, start the reverse or save a parking fix.
+        p.xy = np.array([-0.70, -0.98])
+        p.yaw = 1.0
+        p.phase = "drive"
+        xyz = np.r_[p.xy + (0.02, 0) - SPAR_OFFSET, -0.06]
+        plane = aircraft([0, 0])
+        p.tracker.correct(p, 1, plane, (1, xyz, 1.02, [27]), 0.0)
+        self.assertIsNone(p.tracker.last_fix)
+        p.tracker.first_fix = True
+        p.tracker.correct(p, 1.1, plane, (2, xyz, 1.02, [26]), 0.0)
+        self.assertIsNone(p.tracker.last_fix)
+        before = p.xy.copy()
+        p.tracker.correct(p, 1.2, plane, (3, xyz, 1.02, [27]), 0.0)
+        self.assertEqual(p.tracker.last_fix, 1.2)
+        self.assertGreater(p.yaw, 1.0)
+        np.testing.assert_array_equal(p.xy, before)
+        self.assertFalse(p.delivery.samples)
+        with self.assertRaises(ValueError):
+            p.record(1.2)
+
+    def test_single_distant_wing_does_not_pull_the_estimate_sideways(self):
+        center = (0.5, 0)
+        p = self.launch(center)
+        p.xy = np.array([-1.20, -0.30])
+        p.yaw = -0.3
+        p.phase = "drive"
+        p.tracker.first_fix = True
+        plane = aircraft(center)
+        before = p.xy.copy()
+        for j in range(1, 21):
+            xyz = np.r_[p.xy + (0.0, 0.035) - SPAR_OFFSET, -0.0644]
+            p.tracker.correct(p, j / 10, plane, (round(j * 1e8), xyz, -0.28, [22]), 0.05)
+        self.assertGreater(p.yaw, -0.3)
+        np.testing.assert_array_equal(p.xy, before)
+        self.assertIsNone(p.tracker.last_pair)
+        self.assertFalse(p.delivery.samples)
+        xyz = np.r_[before + (0.0, 0.035) - SPAR_OFFSET, -0.0644]
+        p.tracker.correct(p, 2.1, plane, (2_050_000_000, xyz, -0.28, [21, 22]), 0.05)
+        self.assertGreater(p.xy[1], before[1])
+        self.assertIsNotNone(p.tracker.last_pair)
+
     def test_no_marker_no_blind_motion(self):
         p = self.launch()
         for i in range(22):
@@ -260,7 +643,7 @@ class TrackingTests(ControllerTest):
             self.assertEqual(p.step(1.1, ticks, gyro, aircraft(center, now=1.1), None), (0, 0))
             self.assertEqual(p.phase, "hold")
 
-    def test_fallback_is_opt_in_and_keeps_capture_corridor(self):
+    def test_configured_floor_keeps_capture_corridor(self):
         peer = record(survey(), [0.9144, 0.9144], -3 * math.pi / 4)
         args = ([-0.0361971, 0.113246], math.radians(-73.17879), peer)
         with self.assertRaisesRegex(ValueError, "No perimeter"):
@@ -272,7 +655,57 @@ class TrackingTests(ControllerTest):
         self.assertGreater(np.linalg.norm(p.landing.enu(p.target)), 1.0)
         with self.assertRaises(ValueError):
             self.launch(*args, gap=0.1)
-        self.assertEqual(self.launch(gap=0.65).park_gap_m, PARK_GAP)
+        self.assertEqual(self.launch(gap=0.65).park_gap_m, 0.65)
+        self.assertEqual(self.launch(gap=PARK_GAP).park_gap_m, PARK_GAP)
+
+    def test_tight_perimeter_is_last_resort(self):
+        peer = record(survey(), [0.9144, 0.9144], -3 * math.pi / 4)
+        # The extra outer stop can preserve the requested gap at this heading.
+        wide = self.launch([0.2, 0.2], math.radians(-114.13), peer, gap=0.65)
+        self.assertGreaterEqual(airframe_gap(wide.target), 0.68)
+        self.assertGreaterEqual(wide.park_gap_m, 0.65)
+
+        args = ([0.20, 0.20], math.radians(-116), peer)
+        with self.assertRaisesRegex(ValueError, "No perimeter"):
+            self.launch(*args, gap=0.65)
+        p = self.launch(*args, gap=Calibration().fallback_gap_m)
+        self.assertEqual(p.park_gap_m, 0.35)
+        self.assertGreaterEqual(airframe_gap(p.target), 0.38)
+        self.assertLess(airframe_gap(p.target), 0.68)
+        self.assertGreater(p.landing.edge_gap(p.target), 0.18)
+
+    def test_close_stop_turns_for_a_second_tag_before_saving(self):
+        # Both north-facing stops now have room for a 350 mm gap.
+        # Farther up the pad the reverse needs an intermediate turn.
+        for north in (0.53, 0.54, 0.56):
+            wide = self.launch((0, north), -math.pi / 2, gap=0.35)
+            self.assertGreaterEqual(airframe_gap(wide.target), 0.38)
+            follow(self, wide, (0, north), -math.pi / 2)
+            self.assertTrue(wide.ready, wide.reason)
+        self.assertGreater(len(wide.route), 1)
+
+        # At this oblique landing only the close stop fits.
+        center, yaw = (-0.32827869, 0.6852252), -1.07701613
+        with self.assertRaisesRegex(ValueError, "No perimeter"):
+            self.launch(center, yaw, gap=0.35)
+
+        def narrow_view(_pilot, vision):
+            angle = vision[2]
+            return (*vision[:3], [21] if abs(angle) < 0.21 else [21, 22 if angle < 0 else 20])
+
+        p = self.launch(center, yaw, gap=Calibration().fallback_gap_m)
+        self.assertEqual(p.park_gap_m, EDGE_RESERVE)
+        path, now = follow(self, p, center, yaw, glitch=narrow_view)
+        self.assertTrue(p.ready, p.reason)
+        self.assertGreater(abs(path[-1][2]), 0.21)
+        self.assertGreaterEqual(airframe_gap(path[-1][1]), EDGE_RESERVE)
+        self.assertEqual(len(p.record(now)["tag_ids"]), 2)
+
+        single = self.launch(center, yaw, gap=Calibration().fallback_gap_m)
+        _, now = follow(self, single, center, yaw, glitch=lambda _, v: (*v[:3], [21]))
+        self.assertEqual(single.phase, "hold")
+        with self.assertRaises(ValueError):
+            single.record(now)
 
 
 if __name__ == "__main__":

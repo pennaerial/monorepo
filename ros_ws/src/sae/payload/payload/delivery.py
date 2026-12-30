@@ -216,6 +216,23 @@ class Delivery:
         self.saved = write_record(directory, self.record(now, **options))
         return self.saved
 
+    def pending_stop(self, now):
+        """Report why another stationary fix is needed before a handoff."""
+        if not self.samples or now - self.samples[-1][1] > MAX_AGE_S:
+            return "No fresh delivery fix"
+        stamp, _, position, *_ = self.samples[-1]
+        if len(self.samples) < 5 or stamp - self.samples[0][0] < 500_000_000:
+            return "Wait for at least five fixes spanning half a second"
+        # This consistency check cannot detect a constant calibration error.
+        # The mission must still explicitly confirm that the rover has stopped.
+        for _, _, fix, _, _, _ in self.samples:
+            dn = (fix["latitude_deg"] - position["latitude_deg"]) * 111320
+            de = (fix["longitude_deg"] - position["longitude_deg"] + 180) % 360 - 180
+            de *= 111320 * math.cos(math.radians(position["latitude_deg"]))
+            if math.hypot(dn, de) > 0.04:
+                return "Parking fixes still moving or inconsistent"
+        return None
+
     def record(
         self,
         now,
@@ -227,19 +244,10 @@ class Delivery:
     ):
         if self.saved:
             raise ValueError(f"Already saved {self.saved}")
-        if not self.samples or now - self.samples[-1][1] > MAX_AGE_S:
-            raise ValueError("No fresh delivery fix")
+        pending = self.pending_stop(now)
+        if pending:
+            raise ValueError(pending)
         stamp, _, position, aircraft, base, ids = self.samples[-1]
-        if len(self.samples) < 5 or stamp - self.samples[0][0] < 500_000_000:
-            raise ValueError("Wait for at least five fixes spanning half a second")
-        # This consistency check cannot detect a constant calibration error.
-        # The mission must still explicitly confirm that the rover has stopped.
-        for _, _, fix, _, _, _ in self.samples:
-            dn = (fix["latitude_deg"] - position["latitude_deg"]) * 111320
-            de = (fix["longitude_deg"] - position["longitude_deg"] + 180) % 360 - 180
-            de *= 111320 * math.cos(math.radians(position["latitude_deg"]))
-            if math.hypot(dn, de) > 0.04:
-                raise ValueError("Parking fixes still moving or inconsistent")
         record = dict(
             payload_id=self.payload_id,
             saved_utc=datetime.now(timezone.utc).isoformat(),

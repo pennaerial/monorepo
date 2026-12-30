@@ -4,13 +4,13 @@ import cv2
 import rclpy
 from geometry_msgs.msg import Point32
 from pennair_vision.msg import AprilTag, AprilTagArray
-from pupil_apriltags import Detector
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
 
+from payload.tag_detector import Detector
 from payload.tag_image import detect, image_view
 
 

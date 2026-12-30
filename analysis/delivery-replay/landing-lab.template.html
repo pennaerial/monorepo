@@ -1,0 +1,751 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DLZ landing planner · Penn AiR</title>
+<style>
+:root{--ink:#142e50;--slate:#4e647c;--border:#d7e1ec;--pale:#f2f6fa;--blue:#1564cc;--green:#0b8566;--orange:#be500e;--warning:#a83d18;color:var(--ink);font:15px/1.45 "Segoe UI",system-ui,-apple-system,sans-serif;background:#f4f7fa;font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}body{margin:0;border-top:4px solid #183b67}main{max-width:1120px;margin:auto;padding:0 26px}h1,h2,h3,p{margin:0}h1{font-size:clamp(24px,3.6vw,34px);line-height:1.17;letter-spacing:-.9px;font-weight:740}h2{font-size:16px;letter-spacing:-.22px}p{color:var(--slate)}button,input,select{font:inherit;color:inherit;border:1px solid #c8d4e0;background:white;border-radius:7px;min-width:0;font-variant-numeric:tabular-nums}button,select{cursor:pointer;font-size:13px;font-weight:600;padding:7px 12px;min-height:34px}input:focus-visible,button:focus-visible,select:focus-visible,svg:focus-visible,summary:focus-visible{outline:3px solid #65acf5;outline-offset:3px}button:hover,select:hover{border-color:#7f96b4;background:#f6f9fe}button:disabled{cursor:default;opacity:.45}button:active{transform:translateY(1px)}header,.brand,.headBtns,.lead,.maphead,.key,.key span,.preset,.peer,footer,.arcKey,.seg,.units,.deg{display:flex;align-items:center;gap:10px}header,.lead,.peer,footer{justify-content:space-between}header{padding:13px 0;border-bottom:1px solid var(--border)}.brand{font-size:18px;font-weight:750;letter-spacing:-.4px}.brand span{border-left:1px solid #c9d6e1;padding-left:14px;margin-left:4px;font-size:12px;letter-spacing:.35px;font-weight:600;color:var(--slate)}.headBtns span{font-size:16px;line-height:1}#random{color:white;background:var(--ink);border-color:var(--ink)}#random:hover{background:#23528c}.lead{margin:18px 0}.lead p{margin-top:4px;font-size:14px}.preset{font-size:13px;color:var(--slate)}select{color:var(--ink);padding-right:6px}.workspace{display:grid;grid-template-columns:minmax(0,1.51fr) minmax(346px,1fr);gap:18px;align-items:start}.mapcard,.controls,#outcome,details{background:white;border:1px solid var(--border);border-radius:15px;box-shadow:0 2px 5px #13386305}.mapcard{overflow:hidden}.maphead{padding:14px 19px;border-bottom:1px solid #e5edf4}.maphead>span,.subtle,.arcKey,footer,small{color:var(--slate);font-size:12px}.flag{padding:5px 10px;color:#08664f;background:#dff6ed;font-size:12px;border-radius:50px;margin-left:auto;white-space:nowrap}.flag:before{content:"";display:inline-block;width:7px;height:7px;background:var(--green);border-radius:50%;margin-right:6px;vertical-align:1px}.flag.warn{background:#ffefe5;color:var(--warning)}.flag.warn:before{background:#c3501c}.mapfield{display:flex;justify-content:center;background:#fbfdff}
+#map{display:block;width:100%;max-height:clamp(420px,57vh,576px);aspect-ratio:600/588;cursor:crosshair;touch-action:none;user-select:none}#map:active{cursor:grabbing}#scene{font-family:"Segoe UI",system-ui,sans-serif}
+.key{justify-content:center;gap:21px;padding:9px 8px 13px;background:#fbfdff;color:var(--slate);font-size:12px}.key span{gap:6px}.key i{width:19px;display:inline-block}.blue{border-top:3px solid var(--blue)}.gold{border-top:3px dashed var(--orange)}.hatched{height:11px;border:1px solid #bfccdc;background:repeating-linear-gradient(-45deg,#dae4ee,#dae4ee 2px,white 2px, white 5px)}
+#readings{display:grid;grid-template-columns:1.2fr 1fr 1fr;padding:15px 0;border-top:1px solid var(--border)}#readings div{padding:0 18px;min-width:0}#readings div+div{border-left:1px solid var(--border)}#readings strong{font-size:19px;display:block;font-weight:650;letter-spacing:-.35px}#readings small{display:block}
+.controls{padding:19px 21px;position:relative}.units,.seg{border-radius:8px;background:#edf2f8;gap:1px;padding:3px}.units{position:absolute;top:14px;right:19px}.units button,.seg button{flex:1;border:1px solid transparent;background:transparent;font-size:13px;min-height:29px;padding:4px 9px;color:var(--slate)}.seg button{min-height:33px}.seg{margin:11px 0 0}.units button[aria-pressed=true],.seg button[aria-pressed=true]{background:white;color:var(--ink);border-color:#d7e1ec;box-shadow:0 1px 3px #18396815}.units button:hover,.seg button:hover{color:var(--blue)}
+.axis{display:grid;grid-template-columns:44px 1fr 85px;align-items:center;gap:10px;margin:10px 0;font-size:13px;font-weight:600}.units+.axis{margin-top:18px}input[type=number]{width:100%;text-align:right;background:#fbfcff;padding:6px 5px;font-size:14px;font-weight:600;min-height:34px}input[type=range]{accent-color:#225998;margin:0;cursor:pointer;width:100%;height:21px;padding:0}.axis input[type=range]{background:none}
+hr{margin:15px 0;border:none;border-top:1px solid #e0e8ef}.bearing{display:grid;grid-template-columns:1fr minmax(135px,45%);align-items:center;gap:10px}.deg{gap:3px;margin:8px 0}.deg b{font-size:14px;margin-left:5px}.deg input{width:86px;font-size:18px}.deg span{font-size:18px}.bearing button{padding:4px 10px;min-height:30px;font-size:12px;margin-top:9px}.bearing .subtle{max-width:180px}#dial{width:100%;max-height:166px;user-select:none;touch-action:none;cursor:crosshair}#dial:active{cursor:grabbing}.arcKey{margin-top:9px;gap:7px}.arcKey i{width:8px;height:8px;border-radius:50%;background:var(--green);flex-shrink:0}.peer{margin-top:11px;font-size:13px}.peer select{min-width:122px}#outcome{margin-top:14px;padding:16px 20px;border:1px solid #bfdfd4;background:#ecf8f2}#outcome h2{color:#12604f}#outcome p{margin-top:4px;color:#325c54;font-size:13px}#outcome.warn{background:#fff5ee;border-color:#f1d9c8}#outcome.warn h2{color:#963a14}#outcome.warn p{color:#72432a}#fix,#nextCapture{margin:10px 6px 0 0}#customPoint{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:10px;font-size:13px}#customPoint label{display:flex;align-items:center;gap:6px}#customPoint input{min-width:0;width:100%}#customPoint .subtle{grid-column:1/-1}details{margin:16px 0;padding:13px 19px;font-size:13px}summary{cursor:pointer;font-weight:620}.explain{margin-top:13px;display:grid;grid-template-columns:repeat(3,1fr);gap:23px}h3{font-size:14px}details p{margin-top:6px}footer{margin-bottom:18px}[hidden]{display:none!important}
+@media(max-width:910px){main{padding:0 16px}.workspace{gap:12px;grid-template-columns:minmax(0,1.3fr) minmax(318px,1fr)}.controls{padding:16px}.maphead{padding:13px}.key{gap:11px}.key span{font-size:11px}#readings div{padding:0 11px}#readings strong{font-size:16px}.lead{align-items:flex-start}.preset{margin-top:5px}.brand span{display:none}}
+@media(max-width:735px){main{max-width:570px;padding:0 12px}.workspace{display:block}header{padding:10px 0}.brand{font-size:16px;gap:4px}.brand svg{width:27px;height:27px}.headBtns{gap:6px}.headBtns button{padding:6px 9px;font-size:12px}.lead{display:block;margin:14px 0}.lead p{font-size:13px}.preset{justify-content:space-between;margin-top:10px}.controls,#outcome{margin-top:12px}#map{max-height:none}.maphead{padding:9px 12px;gap:8px}.maphead h2{font-size:14px}.flag{font-size:11px;padding:4px 8px}.key{justify-content:space-evenly;gap:5px}.key span{gap:4px;font-size:10px}.key i{width:14px}#readings{padding:11px 0;grid-template-columns:repeat(3,1fr)}#readings small{font-size:11px}.explain{display:block}.explain>div+div{margin-top:15px}input[type=number]{font-size:16px}.axis{grid-template-columns:45px 1fr 94px}footer{font-size:10px}.units{top:11px}}
+@media(max-width:375px){.brand svg{display:none}.maphead>span{font-size:10px}#readings div{padding:0 7px}.seg button{padding-inline:4px}.key i{width:10px}.bearing{grid-template-columns:1fr 125px}.headBtns button{padding:5px 7px}}
+#driveBudget{margin-top:14px;padding:12px 14px;background:var(--pale);border-radius:9px}
+#driveBudget h3{font-size:14px;margin:0}
+#clockFields{display:flex;flex-wrap:wrap;gap:9px 22px;margin:9px 0 12px}
+#clockFields label{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px}
+#clockFields input{width:106px;text-align:right}
+#driveBudget p{margin:7px 0 0}
+#clockReport{display:grid;gap:4px;font-size:14px;font-variant-numeric:tabular-nums}
+#clockReport .unload{display:block;font-size:13px;color:var(--slate)}
+#clockReport .over{color:var(--warning)}
+#trials table{border-collapse:collapse;width:100%;margin-top:12px;font-variant-numeric:tabular-nums}
+#trials :is(td,th){text-align:right;padding:7px 5px;border-bottom:1px solid var(--border)}
+#trials tr>:first-child{text-align:left}
+#trials th{color:var(--slate);font-size:12px;font-weight:600}
+#trials p{font-size:12px;line-height:1.5;color:var(--slate)}
+@media(max-width:620px){
+ #trials{padding:12px}
+ #clockFields label{width:100%}
+ #trials :is(th,td){font-size:11px;padding:7px 2px}
+ #trials .extra{display:none}
+}
+#replay{padding:10px 18px 12px;border-top:1px solid var(--border);background:#f6f9fd}
+.runHead,.runTime,.runInfo{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px}
+.runHead strong{font-size:14px;margin-right:auto}
+.runHead button,.runHead select{font-size:12px;min-height:32px;padding:5px 9px}
+#playRun{color:#fff;background:var(--ink);min-width:80px;border-color:var(--ink)}
+#playRun:hover{background:#215789}
+.runTime{flex-wrap:nowrap;margin:9px 0 7px;font-variant-numeric:tabular-nums}
+#cursor{flex:1;margin:0;min-width:74px;border:none}
+.runInfo{gap:3px 13px;justify-content:space-between;color:var(--slate)}
+#runPhase{font-weight:650;color:var(--ink)}
+#replay p{font-size:11px;margin-top:5px}
+#map.replaying #scene polyline{opacity:.42}
+#map.capturing #waitingIcon{display:none}
+@media(max-width:480px){#replay{padding:9px 11px}.runHead{gap:5px}.runHead button,.runHead select{padding:4px 6px}.runHead strong{font-size:12px}#playRun{min-width:63px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="brand"><svg viewBox="0 0 40 40" width="34" height="34" aria-hidden="true"><path fill="#152f53" d="M1 6 17 11 20 3 23 11 39 6 32 24 24 26 20 37 16 26 8 24Z"/><path fill="#d84043" d="M2 10 17 16 19 24 9 19ZM38 10 23 16 21 24 31 19Z"/><path fill="white" d="M20 7 22 19 20 32 18 19Z"/></svg>Penn AiR <span>Advanced Class · 2027</span></div>
+<div class="headBtns"><button id="reset" title="Return to the initial landing"><span aria-hidden="true">↺</span> Reset</button><button id="random">Random landing</button></div>
+</header>
+<div class="lead"><div><h1>DLZ landing planner</h1><p>Drag the aircraft or click the pad. Turn the dial to aim the dock.</p></div>
+<label class="preset">Example <select id="preset"><option value="custom" disabled>Custom landing</option><option value="apollo" selected>Apollo XI · baseline</option><option value="center">Centered · north</option><option value="angled">Rotated · 33°</option><option value="southeast">Southeast · long reverse</option><option value="exchangeSE">Southeast · full exchange</option><option value="far">Opposite corners · long sightline</option><option value="detour">A* · around the waiting rover</option><option value="pass">A* · pass a rover along the edge</option><option value="opposite">Opposite corner · clear lane</option><option value="fin">A* · around a fin</option><option value="long">Around both fins · long return</option><option value="shortcut">Same landing · shorter return</option><option value="strip">Narrow passage · slow capture</option><option value="tight">Tight edge fallback</option><option value="finView">Parking · leave room to see the spar</option><option value="inboard">Parking · farther inside the edge</option><option value="pivot">Tight pivot · around a fin</option><option value="refine">Narrow gap · finer search</option><option value="close">Close stop · two-tag turn</option><option value="creep">Short reverse · corner</option><option value="edgeExit">Tight exit · short reverse</option><option value="lastExit">Tight exit · 14 mm target</option><option value="westTurn">Same position · dock at 286°</option><option value="sideCapture">Tight capture · rolling turn</option><option value="early">Edge · earlier turn</option><option value="short">Edge · short capture</option><option value="blocked">Blocked reverse</option><option value="edge">At the east edge</option></select></label></div>
+<div class="workspace">
+<section class="mapcard">
+<div class="maphead"><h2>Landing zone</h2><span id="dimension">8 ft × 8 ft</span><strong class="flag" id="flag" aria-live="polite">Loading planner…</strong></div>
+<div class="mapfield">
+<svg viewBox="0 0 600 588" id="map" role="group" tabindex="0" aria-label="North-up landing pad. Click to position the aircraft or use the arrow keys. Hold Shift for larger steps.">
+<defs>
+<pattern id="smallgrid" width="30" height="30" x="60" y="54" patternUnits="userSpaceOnUse"><path d="M0 30V0H30" stroke="#e8eef4" stroke-width="1" fill="none"/></pattern>
+<pattern id="biggrid" width="60" height="60" x="60" y="54" patternUnits="userSpaceOnUse"><path d="M0 60V0H60" stroke="#d2dee8" stroke-width="1.4" fill="none"/></pattern>
+<pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path stroke="#cddae7" stroke-width="1.6" d="M1 0V6"/></pattern>
+<linearGradient id="wing" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#3a638e"/><stop offset=".48" stop-color="#173b65"/><stop offset="1" stop-color="#0b2546"/></linearGradient>
+</defs>
+<rect x="60" y="54" width="480" height="480" fill="white"/>
+<rect x="60" y="54" width="480" height="480" fill="url(#smallgrid)"/><rect x="60" y="54" width="480" height="480" fill="url(#biggrid)"/>
+<path fill="url(#hatch)" fill-rule="evenodd" d="M60 54h480v480H60Z M103.31 97.31h393.38v393.38H103.31Z"/>
+<rect x="103.31" y="97.31" width="393.38" height="393.38" stroke="#afbdcd" fill="none" stroke-dasharray="3 4"/>
+<path d="M60 294H540M300 54V534" stroke="#aebed0" stroke-width="1.4" stroke-dasharray="4 4"/>
+<path d="M293 294h14M300 287v14" stroke="#617993" stroke-width="2"/>
+<rect x="60" y="54" width="480" height="480" fill="none" stroke="#8199b1" stroke-width="1.6"/>
+<path d="M60 73V54H79M521 54H540V73M60 515V534H79M521 534H540V515" stroke="#17375e" stroke-width="4" fill="none"/>
+<g font-size="13" fill="#566e86" font-weight="650" text-anchor="middle" letter-spacing=".6">
+<text x="300" y="26">N</text><path d="M300 31l-5 14 5-3 5 3z" fill="#153658"/>
+<text x="300" y="578">S</text><text x="27" y="299">W</text><text x="573" y="299">E</text></g>
+<g id="mapTicks" font-size="12" fill="#58718c" text-anchor="middle"></g>
+<g id="scene" pointer-events="none"></g><g id="motion" pointer-events="none"></g></svg>
+</div>
+<div class="key"><span><i class="blue"></i>Delivery guide</span><span><i class="gold"></i>Capture route</span><span><i class="hatched"></i>Edge reserve</span></div>
+<div id="replay" hidden>
+ <div class="runHead">
+  <strong>Gazebo replay</strong>
+  <select id="runCam" aria-label="Recorded camera model"></select>
+  <button type="button" id="playRun">Play</button>
+  <button type="button" id="exitRun" hidden>Plan only</button>
+ </div>
+ <div id="scrub" hidden>
+  <div class="runTime">
+   <input type="range" id="cursor" min="0" value="0" step="1" aria-label="Recorded drive time">
+   <span id="runClock"></span>
+  </div>
+  <div class="runInfo"><span id="runPhase"></span><span id="runTags"></span><span id="runError"></span></div>
+  <p>The dark line follows the rover. The dotted ring shows its estimated position. The clock counts drive time only.</p>
+ </div>
+</div>
+<div id="readings"></div>
+</section>
+<aside>
+<section class="controls">
+<h2>Aircraft position</h2><div class="units" role="group" aria-label="Position units"><button data-u="ft" aria-pressed="true">ft</button><button data-u="m" aria-pressed="false">m</button></div>
+<div class="axis"><label for="er">East</label><input id="er" type="range" aria-label="East offset slider"><input id="e" aria-label="East offset" type="number" step="0.01"></div>
+<div class="axis"><label for="nr">North</label><input id="nr" type="range" aria-label="North offset slider"><input id="n" aria-label="North offset" type="number" step="0.01"></div>
+<div class="subtle">From pad center. Negative values go west or south.</div>
+<hr>
+<div class="bearing"><div><h2>Dock heading</h2><div class="deg"><input type="number" id="heading" min="0" max="360" step="0.1" aria-label="Dock bearing clockwise from north"><span>°</span><b id="cardinal"></b></div>
+<div class="subtle">Clockwise from north, looking out from tag 21.</div>
+<button id="face">Face center</button></div>
+<svg id="dial" viewBox="0 0 176 176" tabindex="0" role="slider" aria-label="Dock heading" aria-valuemin="0" aria-valuemax="360" aria-orientation="horizontal"></svg>
+</div>
+<div class="arcKey"><i></i><span id="count"></span></div>
+<hr>
+<h2>Rover mission</h2>
+<div class="seg" role="group" aria-label="Rover mission"><button data-mode="out">Delivery</button><button data-mode="both" aria-pressed="true">Exchange</button><button data-mode="in">Capture</button></div>
+<label class="peer" id="peerRow">Waiting rover<select id="corner"><option value="NW">Northwest</option><option value="NE">Northeast</option><option value="SE">Southeast</option><option value="SW">Southwest</option><option value="point">Custom point</option></select></label>
+<div id="customPoint" hidden><label>East<input type="number" id="waitingE" step="0.01" aria-label="Waiting rover east offset"></label><label>North<input type="number" id="waitingN" step="0.01" aria-label="Waiting rover north offset"></label><div class="subtle" id="pointHelp"></div></div>
+</section>
+<section id="outcome" aria-live="polite"><h2 id="reason">Checking position…</h2><p id="hint"></p><button id="fix" hidden></button><button id="nextCapture" hidden>Test pickup on a later flight</button></section>
+</aside>
+</div>
+<details id="trials" open hidden>
+<summary>Gazebo measurements for this landing</summary>
+<table aria-label="Moving-camera simulation with the selected aircraft and waiting rover">
+<thead><tr><th>Camera</th><th>Park<br>[s]</th><th>Park miss<br>[mm]</th><th class="extra">Saved fix error<br>[mm]</th><th>Capture<br>[s]</th><th>Dock miss<br>[mm]</th><th class="extra">Dock angle error<br>[°]</th></tr></thead>
+<tbody id="measures"></tbody></table>
+<div id="stops" aria-live="polite"></div>
+<p>Each row is one drive at 800 px wide, 10 frames/s and 50 ms delay. Park miss and dock miss measure distance to the parking and pre-winch targets. A stopped run shows its time and distance when it stopped. Times exclude lowering and winching. Changing the landing hides measurements unless that case was also tested.</p>
+<section id="driveBudget" hidden>
+<h3>Time left for this exchange</h3>
+<div id="clockFields">
+<label>Mission limit [s] <input id="limitSeconds" type="number" min="0.01" step="any" required value="240"></label>
+<label>Flight [s] <input id="flightSeconds" type="number" min="0" step="any" required value="__APOLLO_SECONDS__"></label>
+<label>Before A drives [s] <input id="unloadSeconds" type="number" min="0" step="any" placeholder="Unknown"></label>
+<label>Other time [s] <input id="extraSeconds" type="number" min="0" step="any" placeholder="Unknown"></label>
+</div>
+<div id="clockReport" aria-live="polite"></div>
+<p>The flight estimate combines two separate still-air Apollo XI simulations through runway contact. Count settling, lowering and disconnect once under <b>Before A drives</b>. Put the clock offset, handoff, attachment, winch, relaunch and rollout under <b>Other time</b>. Blank fields leave those steps uncounted.</p>
+<p>2027 §8.5(4) requires unloading in under 60 s. This estimate counts DLZ contact through A’s final stop, including parking. Confirm the timing endpoints and permission to park with SAE.</p>
+</section>
+</details>
+<details><summary>What the map checks</summary>
+<div class="explain">
+<div><h3>Heading and scale</h3><p>The aircraft is upright with its nose up. The dock points away from the landing gear. Its compass bearing differs from Gazebo yaw, which points toward the gear. The pad is level and aligned with north. Each large grid square is one foot.</p><p>Green marks whole degrees where the planner found a route at this position. Suggested headings favor a route that also works 1° and 2° either way. When the only opening is narrower, the planner still shows it.</p><p id="xyz"></p></div>
+<div><h3>Planner geometry</h3><p>Runs the rover’s C++ route planner offline. The map uses its 0.85 × 0.29 m aircraft envelope and the 35 mm inset from the automatic support check. Hatching shows the 0.10 m rover radius plus the 0.12 m edge reserve. The drive checks a further 25 mm while moving.</p><p>The parking gap runs from the rover’s rim to the aircraft envelope. The planner tries corners about a foot from each edge first. It can favor an edge for a clearer two-tag view or a wider turn. A stop 0.435 m in can leave room to pass a rover. When a fin hides the spar the planner can also try 0.52 m in.</p><p>The planner tries gaps of 0.80, 0.65 and 0.35 m. If those fail it can search closer. At a 0.12 m gap it normally plans an extra 30 mm, or 20 mm on a last attempt with the shortest exit. Verify these experimental clearances on hardware.</p><p>Waiting corners start 1 ft from both edges. <b>Custom point</b> accepts a measured position. <b>Use park for next capture</b> keeps the planned stop fixed while you move the aircraft. The actual controller uses the measured stop.</p></div>
+<div><h3>How to read a route</h3><p>Blue shows delivery. White dots mark turns. In an exchange, A parks and stays still throughout Capture. Only B, delivered on an earlier flight, drives to the aircraft. Orange shows B’s plan if A parks exactly on target. The controller replans using A’s measured stop.</p><p>When the straight path is blocked, A* tests routes around fins, along the pad edge and past a waiting rover. A hold means none of the tested routes passed. Wheel slip, turns and camera readings can change what the rover actually does.</p><p>Parking after separation is a simulation assumption. Confirm when Delivery ends under 2027 rules §§8.4 and 8.5(7) before enabling it on hardware. The map cannot certify a landing or a drive.</p></div>
+</div></details>
+<footer>Penn Aerial Robotics <span>Ground planning only · Offline</span></footer>
+<noscript>This page requires JavaScript and WebAssembly. Open it in a current desktop browser.</noscript>
+</main>
+<!-- Offline build from the payload pilot. Regenerate with uv run landing_lab.py. -->
+<script id="planner" type="application/octet-stream">__PLANNER_WASM__</script>
+<script>
+"use strict";
+// Flight branch convention: heading is the outward dock bearing, not airplane yaw.
+const FT=.3048, H=4*FT, DEG=Math.PI/180, D=[-.28,0], CORNERS=[[-H,-H],[H,-H],[H,H],[-H,H]];
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x)), norm=a=>(a%360+360)%360, length2=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+const turns=['N','NE','E','SE','S','SW','W','NW'];
+const dir=h=>turns[Math.round(norm(h)/45)%8];
+const fixed=(x,n=2)=>Math.abs(x)<.5*Math.pow(10,-n)?(0).toFixed(n):x.toFixed(n);
+const gap=([x,y])=>Math.hypot(Math.max(0,Math.abs(x)-.145),Math.max(0,Math.abs(y)-.425))-.1;
+const edge=([x,y])=>H-Math.max(Math.abs(x),Math.abs(y));
+const waiting=c=>[(c.includes('E')?1:-1)*3*FT,(c.includes('N')?1:-1)*3*FT];
+const returnCase={e:.109858,n:.497521,corner:'NW',mode:'both'};
+const presets={
+ apollo:{e:-.05037,n:-.01533,h:356.667,corner:'NW',mode:'both'},
+ center:{e:0,n:0,h:0,corner:'NW',mode:'both'},
+ angled:{e:-.0363001,n:.0483136,h:323.7703955,corner:'NE',mode:'both'},
+ southeast:{e:.692,n:-.965,h:356.667,corner:'NW',mode:'out'},
+ exchangeSE:{e:.692,n:-.965,h:356.667,corner:'NW',mode:'both'},
+ far:{e:.776,n:.776,h:225,corner:'SW',mode:'both'},
+ detour:{e:.696778,n:-.068749,h:163.14227,corner:'SE',mode:'both'},
+ pass:{e:.02608,n:.58924,h:153.947,corner:'point',peer:[.92949,-.41619],mode:'both'},
+ opposite:{e:-.255099,n:.418231,h:141.647129,corner:'point',peer:[.896673,-.441694],mode:'both'},
+ fin:{e:-.15,n:-.444,h:147.7,corner:'NW',mode:'both'},
+ long:{...returnCase,h:21.16287},
+ shortcut:{...returnCase,h:15},
+ strip:{e:-.62956,n:.57153,h:179.481,corner:'NW',mode:'both'},
+ tight:{e:.208,n:.176,h:24.13,corner:'NE',mode:'both'},
+ refine:{e:-.6038800896,n:.5585150486,h:356.812898833,corner:'NE',mode:'both'},
+ inboard:{e:-0.2544358443,n:-0.6228752577,h:162.537848772,corner:'SE',mode:'both'},
+ finView:{e:0.3118062437,n:-0.6163110272,h:195.684685595,corner:'SW',mode:'both'},
+ pivot:{e:0.5911710070,n:-0.3981670025,h:208.927639062,corner:'SE',mode:'both'},
+ close:{e:-.32827869,n:.6852252,h:331.708478573,corner:'NW',mode:'out'},
+ creep:{e:0,n:.5,h:0,corner:'NW',mode:'out'},
+ edgeExit:{e:.74394801,n:.35658123,h:47.26877918,corner:'NE',mode:'out'},
+ lastExit:{e:-.62771908,n:-.60402830,h:270.56280071,corner:'NE',mode:'both'},
+ westTurn:{e:-.62771908,n:-.60402830,h:286,corner:'NE',mode:'both'},
+ sideCapture:{e:-.47244928,n:.64966514,h:351.74985087,corner:'NW',mode:'in'},
+ early:{e:.682,n:.6165,h:133.9,corner:'SW',mode:'out'},
+ short:{e:0,n:.52,h:0,corner:'NW',mode:'in'},
+ blocked:{e:.683,n:.15,h:90,corner:'NW',mode:'both'},
+ edge:{e:1.2192,n:0,h:270,corner:'NW',mode:'both'}
+};
+function axes(s){
+ const co=Math.cos(s.h*DEG),si=Math.sin(s.h*DEG);
+ const world=([x,y])=>[s.e-si*x+co*y,s.n-co*x-si*y];
+ const local=([e,n])=>[-si*(e-s.e)-co*(n-s.n),co*(e-s.e)-si*(n-s.n)];
+ return {world,local};
+}
+const code=Uint8Array.from(atob(document.getElementById('planner').textContent.trim()),c=>c.charCodeAt(0));
+const wasm=new WebAssembly.Instance(new WebAssembly.Module(code)).exports;
+wasm._initialize();
+const mem=new Float32Array(wasm.memory.buffer,wasm.work(),96);
+const firstReverse=mem[50], dockGap=mem[51], roverRadius=mem[52], driveEdge=mem[53];
+const bytes=new Uint8Array(wasm.memory.buffer),decode=new TextDecoder();
+function nativePlan(corners,start,other,draw=false){
+ mem[13]=+draw;
+ mem.set(corners.flat());
+ if(start)mem.set([start[0],start[1],0],8);
+ if(other)mem.set(other,11);
+ const p=wasm.run(+!!start,+!!other);
+ if(p)return {error:decode.decode(bytes.subarray(p,bytes.indexOf(0,p)))};
+ const route=[];
+ for(let i=0;i<mem[18];i++)route.push([mem[20+2*i],mem[21+2*i]]);
+ const curve=[];
+ if(draw&&mem[48]){
+  const v=new Float32Array(wasm.memory.buffer,wasm.work()+96*4,mem[48]*2);
+  for(let i=0;i<v.length;i+=2)curve.push([v[i],v[i+1]]);
+ }
+ return {goal:[mem[16],mem[17]],route,curve,narrow:!!mem[54],choice:mem[49],requiredGap:mem[19],turn:[mem[14],mem[15]]};
+}
+function plan(s,draw=false){
+ const {world,local}=axes(s), station=world(D);
+ const body=[[-.145,-.425],[-.145,.425],[.145,.425],[.145,-.425]].map(world);
+ const margin=Math.min(...body.map(edge));
+ const peer=s.mode==='out'?null:(s.peer||waiting(s.corner));
+ const p=peer&&local(peer), boundary=CORNERS.map(local);
+ const a={world,local,station,body,peer,margin,goal:null,back:[],out:[],error:''};
+ const reject=err=>({...a,error:err});
+ if(margin<.035-1e-10)return reject('Aircraft support margin');
+ if(p&&(edge(peer)<.22 || gap(p)<.06))return reject('Parked rover overlaps aircraft or DLZ margin');
+ let goal=null;
+ if(s.mode!=='in'){
+  const delivery=nativePlan(boundary,null,p,draw);
+  if(delivery.error)return reject(delivery.error);
+  goal=delivery.goal;
+  a.goal=world(goal);
+  a.clearance=gap(goal);
+  a.requiredGap=delivery.requiredGap;
+  a.choice=delivery.choice;
+  a.narrow=delivery.narrow;
+  if(draw)a.curve=[station,world(delivery.turn),...delivery.curve.map(world)];
+  a.out=[station,world(delivery.turn),...delivery.route.map(world)];
+ }
+ if(p){
+  const back=nativePlan(boundary,p,goal);
+  if(back.error)return reject(back.error);
+  a.narrow=!!a.narrow||back.narrow;
+  a.back=[peer,...back.route.map(world),station];
+  a.routeLength=a.back.slice(1).reduce((acc,pt,i)=>acc+length2(pt,a.back[i]),0);
+ }
+ return a;
+}
+// Show the actual limiting point. A physically overhanging rover is a
+// different issue from a rover that fits but lacks turning clearance.
+function reverseBlock(a){
+ const atDock=edge(a.station)<roverRadius+dockGap;
+ const point=atDock?a.station:a.world([firstReverse,0]);
+ const side=Math.abs(point[0])>Math.abs(point[1])?(point[0]>0?'east':'west'):(point[1]>0?'north':'south');
+ const room=edge(point)-roverRadius, required=atDock?dockGap:driveEdge;
+ const detail=d=>unit==='ft'?fixed(d/FT*12,1)+' in':fixed(d*1000,0)+' mm';
+ let message;
+ if(atDock&&room<0)message='At the dock the rover would extend '+detail(-room)+' past the '+side+' edge.';
+ else if(room<required)message=(atDock?'The dock position':'Even the shortest reverse')+' needs '+detail(required-room)+' more clearance from the '+side+' edge.';
+ else message='The waiting rover blocks the initial reverse.';
+ return {point,message};
+}
+// Use the same planner for the displayed path and the dial. Yield
+// between groups so a hard search cannot block the next drag.
+function sweep(s,result={open:[],corners:[],routes:[],count:0},budget=Infinity){
+ const {open,corners,routes}=result,until=performance.now()+budget;
+ for(let h=open.length;h<360;h++){
+  const a=plan({...s,h});
+  open.push(!a.error);
+  corners.push(!a.error&&!!a.goal&&a.choice===0);
+  routes.push(a.error?null:{length:a.routeLength,gap:a.requiredGap});
+  if(!a.error)result.count++;
+  if(h<359&&performance.now()>=until)return null;
+ }
+ return result;
+}
+function withNeighbours(mask){
+ return mask.map((ok,i)=>ok&&[-2,-1,1,2].every(d=>mask[norm(i+d)]));
+}
+function suggestedHeading(mask,h){
+ // Keep isolated openings available where no wider window exists.
+ return closestHeading(withNeighbours(mask),h)??closestHeading(mask,h);
+}
+// Preview only. Preserve the parking clearance class and check both
+// neighboring degrees on each side before suggesting a shorter return.
+function shorterCapture(angles,route,h){
+ if(route.back.length<5||route.routeLength<1.5)return null;
+ const shorter=angles.routes.map((test,i)=>test&&test.length<=route.routeLength*2/3&&
+   (!route.goal||(angles.corners[i]&&test.gap>=route.requiredGap)));
+ return closestHeading(withNeighbours(shorter),h);
+}
+function closestHeading(mask,h){
+ let best=null,d=Infinity;
+ for(let i=0;i<mask.length;i++)if(mask[i]){
+  const separation=Math.abs(norm(i-h+180)-180);
+  if(separation<d){best=i;d=separation}
+ }
+ return best;
+}
+
+const $=id=>document.getElementById(id);
+let state={...presets.apollo}, unit='ft', preset='apollo';
+const trials=__GAZEBO_TRIALS__;
+const scale=60/FT, X=p=>300+scale*p[0],Y=p=>294-scale*p[1],xy=p=>X(p)+','+Y(p);
+const vunit=()=>unit==='ft'?FT:1;
+const measure=(m,d=2)=>m==null?'—':fixed(m/vunit(),d)+' '+unit;
+const coordinates=(p,d=2)=>fixed(p[0]/vunit(),d)+', '+fixed(p[1]/vunit(),d)+' '+unit;
+const textAt=(x,y,txt,colour='#244464',size=13)=>'<text x="'+x+'" y="'+y+'" font-size="'+size+'" text-anchor="middle" fill="'+colour+'" font-weight="650" paint-order="stroke" stroke="white" stroke-width="4" stroke-linejoin="round">'+txt+'</text>';
+function route(points,color,dashed,nodes=points){
+ if(!points.length)return '';
+ const coords=points.map(xy).join(' ');
+ let html='<polyline points="'+coords+'" fill="none" stroke="white" stroke-width="7" stroke-linejoin="round"/><polyline points="'+coords+'" fill="none" stroke="'+color+'" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" '+(dashed?'stroke-dasharray="7 6"':'')+'/>';
+ const lengths=points.slice(1).map((q,i)=>length2(points[i],q));
+ const total=lengths.reduce((a,b)=>a+b,0);
+ const count=Math.ceil(total/.95),step=total/count;
+ let offset=step/2;
+ for(let i=0;i<lengths.length;i++){
+  const p=points[i],q=points[i+1];
+  while(total>.25&&offset<=lengths[i]&&lengths[i]>0){
+   const k=offset/lengths[i],mark=[p[0]+k*(q[0]-p[0]),p[1]+k*(q[1]-p[1])];
+   if(nodes.every(n=>length2(n,mark)>.09))
+    html+='<path transform="translate('+xy(mark)+') rotate('+(Math.atan2(Y(q)-Y(p),X(q)-X(p))/DEG)+')" d="M-6-6L5 0-6 6" fill="none" stroke="'+color+'" stroke-linecap="round" stroke-linejoin="round" stroke-width="3.5"/>';
+   offset+=step;
+  }
+  offset-=lengths[i];
+ }
+ for(const q of nodes.slice(dashed?1:2,-1))html+='<circle cx="'+X(q)+'" cy="'+Y(q)+'" r="4.4" fill="white" stroke="'+color+'" stroke-width="2.5"/>';
+ return html;
+}
+function baseMap(){
+ let parts='';
+ for(let j=-4;j<=4;j+=2){
+   if(!j)continue;
+   const t=unit==='ft'?String(j):fixed(j*FT);
+   parts+=textAt(300+60*j,557,t,'#6c8096',12)+textAt(36,298-60*j,t,'#6c8096',12);
+ }
+ $('mapTicks').innerHTML=parts+textAt(300,554,'0','#6c8096',12)+textAt(508,576,'E / N ('+unit+')','#647c91',11);
+}
+function drawMap(a){
+ const s=state,orange='#bc510d',blue='#1564cc',red='#be431b';
+ let out='';
+ for(let c of ['NW','NE','SE','SW']){
+  const pt=waiting(c);
+  if(a.peer&&length2(pt,a.peer)<.10)continue;
+  if(a.goal&&length2(pt,a.goal)<.10)continue;
+  out+='<g transform="translate('+xy(pt)+')" stroke="#a2b7cb" stroke-width="1.3"><circle r="6" fill="none"/><path d="M-2 0H2M0-2V2"/></g>';
+ }
+ if(a.error==='No clear initial reverse corridor'){
+   const {point}=reverseBlock(a);
+   out+='<circle cx="'+X(point)+'" cy="'+Y(point)+'" r="'+(roverRadius*scale)+'" fill="'+red+'" fill-opacity=".13" stroke="'+red+'" stroke-width="1.5" stroke-dasharray="4 3"/>';
+ }
+ if(!a.error){
+  out+=route(a.back,orange,true)+route(a.curve||a.out,blue,false,a.out);
+ }
+ const loc=[s.e,s.n],b=a.margin<.035-1e-10;
+ const radius=.10*scale;
+ const goal=a.error?null:a.goal;
+ function rover(p,color,label,solid){
+  const x=X(p),y=Y(p);
+  const py=y>294?y+36:y-27;
+  return '<g transform="translate('+x+' '+y+')"><circle r="'+radius+'" fill="'+color+'" fill-opacity=".1" stroke="'+color+'" stroke-width="1.6" '+(solid?'':'stroke-dasharray="4 3"')+'/>'+(solid?'<rect x="-14" y="-11" width="28" height="22" rx="6" fill="white"/><rect x="-13" y="-9" width="26" height="18" rx="4" fill="'+color+'"/><path d="M-9-10H9M-9 10H9" stroke="#713a1a" stroke-width="4" stroke-linecap="round"/><circle r="3.5" fill="white"/>':'<circle r="10" fill="white" stroke="'+color+'" stroke-width="2.5"/><circle r="4" fill="'+color+'"/>')+'</g>'+textAt(x,py,label,color,14)
+ }
+ if(a.peer)out+='<g id="waitingIcon">'+rover(a.peer,orange,'Waiting',true)+'</g>';
+ if(goal)out+=rover(goal,blue,'Park',false);
+ const arrowColor=b?red:'#1767c6';
+ out+='<g transform="translate('+xy(loc)+') rotate('+s.h+')">';
+ out+='<rect x="-83.6614" y="-28.5433" width="167.3228" height="57.0866" rx="2" fill="'+(b?'#f9bda3':'#86a9cf')+'" opacity=".27"/><rect x="-83.6614" y="-28.5433" width="167.3228" height="57.0866" rx="2" stroke="'+(b?red:'#657d98')+'" stroke-width="'+(b?2:1)+'" fill="none" stroke-dasharray="4 3"/>';
+ out+='<g stroke="#142f52" stroke-linejoin="round"><path d="M-79-5L-26-10H26L79-5V6L22 11H-22L-79 6Z" fill="url(#wing)" stroke-width="1.8"/><path d="M-78-23V9M78-23V9" stroke-width="6" stroke-linecap="round"/><path d="M-72-1H72" stroke="#7491ad" stroke-width="1.8"/><g fill="#415974"><rect x="-29" y="6" width="9" height="14" rx="3"/><rect x="20" y="6" width="9" height="14" rx="3"/></g><rect x="-13" y="-13" width="26" height="27" rx="6" fill="#2d5076"/><circle r="8.2" fill="#fff"/><circle r="3.4" fill="#193e65"/></g>';
+ out+='<path d="M-5-13H5" stroke="#64bfff" stroke-width="4" stroke-linecap="round"/><path d="M0-17V-41 M-7-34L0-42L7-34" stroke="white" stroke-width="7" stroke-linejoin="round" fill="none"/><path d="M0-17V-41 M-7-34L0-42L7-34" stroke="'+arrowColor+'" stroke-width="3.6" stroke-linejoin="round" fill="none"/>';
+ out+='</g>';
+ if(!b){
+  out+='<g transform="translate('+xy(a.station)+')"><circle r="8.5" fill="white" stroke="#143453" stroke-width="2.5"/><circle r="3" fill="#173956"/></g>';
+  const labelPos=a.world([-.283,Math.sin(s.h*DEG)*Math.cos(s.h*DEG)>.0?-.195:.195]);
+  if(edge(labelPos)>-.035 && (!goal||length2(labelPos,goal)>.23)&&(!a.peer||length2(labelPos,a.peer)>.25))
+   out+=textAt(X(labelPos),Y(labelPos)+4,'Dock','#152f53',13);
+ }
+ if(a.error==='No clear initial reverse corridor'){
+  const {point}=reverseBlock(a);out+='<g transform="translate('+xy(point)+')"><circle r="8.5" fill="white" stroke="'+red+'" stroke-width="2"/><path d="M-3-3L3 3M-3 3L3-3" stroke="'+red+'" stroke-width="2.5"/></g>';
+ }
+ $('scene').innerHTML=out;
+}
+function dial(s,avail){
+ const pol=(h,r)=>[88+Math.sin(h*DEG)*r,88-Math.cos(h*DEG)*r];
+ let t='<circle cx="88" cy="88" r="61" fill="#f6f9fc" stroke="#dae3ec" stroke-width="10"/>';
+ for(let j=0;j<360;j+=5)t+='<path d="M'+pol(j,j%30?50:46)+'L'+pol(j,54)+'" stroke="'+(j%30?'#acbed0':'#456381')+'" stroke-width="'+(j%30?1:1.5)+'"/>';
+ let arcs='';
+ if(avail)for(let i=0;i<360;i++)if(avail.open[i])arcs+='M'+pol(i-.51,61)+'L'+pol(i+.51,61);
+ t+='<path d="'+arcs+'" stroke="#098569" stroke-width="10" fill="none"/>';
+ for(const [j,v] of ['N','E','S','W'].entries()){const pt=pol(j*90,78);t+=textAt(pt[0],pt[1]+4.1,v,'#415a77',12)}
+ t+='<g transform="rotate('+s.h+' 88 88)"><path fill="#1d4d87" d="M88 31L96 94 88 90 80 94Z"/><path fill="#a4bad3" d="M88 131L81 91 88 96 95 91Z"/><circle cx="88" cy="27" r="6" fill="#1467c7" stroke="white" stroke-width="2.5"/></g><circle cx="88" cy="88" r="7" stroke="white" stroke-width="2.5" fill="#1a3e67"/>';
+ $('dial').innerHTML=t;
+ $('dial').setAttribute('aria-valuenow',s.h.toFixed(2));
+ $('dial').setAttribute('aria-valuetext',s.h.toFixed(1)+' degrees '+dir(s.h));
+ $('dial').setAttribute('aria-busy',String(!avail));
+ $('count').textContent=!avail?'Checking other headings…':avail.count?'Green marks '+avail.count+' of 360 tested headings with a route.':'No route at any of the 360 tested headings.';
+ $('count').previousElementSibling.style.background=!avail?'#acbed0':avail.count?'#0b8566':'#b34d22';
+}
+
+const problems={
+ 'Aircraft support margin':['Aircraft too close to the boundary','The aircraft envelope needs 35 mm inside the pad. Try rotating it or moving it inward.'],
+ 'No clear initial reverse corridor':['Initial reverse blocked'],
+ 'No perimeter target with a clear exchange route':['No usable parking spot','No corner or edge spot met the clearance and route checks.'],
+ 'Parked rover overlaps aircraft or DLZ margin':['Waiting rover too close','Move the plane away from the waiting rover or select another waiting corner.'],
+ 'Waiting rover beyond acquisition range':['Waiting rover out of range','The start lies outside the configured acquisition range.'],
+ 'No clear approach to the payload side of the spar':['Capture path blocked','The waiting rover needs a clear turn and a straight final approach to the dock. Try another landing position or heading.']
+};
+let sweepKey='',available,sweepTimer;
+function startSweep(s,key){
+ clearTimeout(sweepTimer);
+ sweepKey=key;
+ available=null;
+ const input={...s},partial={open:[],corners:[],routes:[],count:0};
+ function next(){
+  if(sweepKey!==key)return;
+  available=sweep(input,partial,9);
+  if(available)redraw();
+  else sweepTimer=setTimeout(next,0);
+ }
+ sweepTimer=setTimeout(next,0);
+}
+function setFrom(s,choice='custom'){state={...s};preset=choice;redraw()}
+function update(patch){Object.assign(state,patch);preset='custom';redraw()}
+// Each frame is a recorded 100 ms control tick. Join the two drive clocks
+// at the handoff without drawing a jump between the two different rovers.
+const runPhase={reverse:'Initial reverse',drive:'Backing up',settle:'Checking stop',
+ acquire:'Looking for tags',transit:'Driving',align:'Lining up',dock:'Approaching spar',
+ verify:'Checking alignment',ready:'Stopped',hold:'On hold'};
+let choices=[],recording=null,runTimer=0;
+function pauseRun(){
+ cancelAnimationFrame(runTimer);
+ runTimer=0;
+ $('playRun').textContent='Play';
+}
+function clearRun(){
+ pauseRun();
+ $('cursor').value=0;
+ $('scrub').hidden=$('exitRun').hidden=true;
+ $('map').classList.remove('replaying','capturing');
+ $('motion').replaceChildren();
+}
+function offerRuns(rows){
+ const available=rows.filter(t=>t.samples?.length);
+ if(available.length===choices.length&&available.every((r,i)=>r===choices[i]))return;
+ clearRun();
+ choices=available;
+ recording=choices[0]||null;
+ $('replay').hidden=!recording;
+ $('runCam').replaceChildren(...choices.map((r,i)=>new Option('Camera '+r.camera.toUpperCase(),String(i))));
+ $('runCam').disabled=choices.length<2;
+}
+function showTick(i){
+ if(!recording)return;
+ const ticks=recording.samples,total=ticks.length,split=Math.round((recording.delivery_s||0)*10);
+ const j=Math.min(i,total-1),r=ticks[j],position=t=>[t[0]/1000,t[1]/1000];
+ const actual=position(r),estimated=[r[3]/1000,r[4]/1000];
+ const line=(start,end)=>end-start<2?'':'<polyline points="'+ticks.slice(start,end).map(t=>xy(position(t))).join(' ')+'" fill="none" stroke="#102949" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6"/>';
+ let path=line(0,Math.min(split,j+1))+line(split,j+1);
+ if(j>=split&&split){
+  const parked=position(ticks[split-1]);
+  path+='<circle id="parkedRover" cx="'+X(parked)+'" cy="'+Y(parked)+'" r="5.6" fill="#225998" stroke="white" stroke-width="1.6"><title>A stays parked during Capture</title></circle>';
+ }
+ $('map').classList.toggle('capturing',j>=split);
+ const marker='<g transform="translate('+xy(actual)+') rotate('+(-r[2])+')"><circle r="6.6" fill="#152f50" stroke="white" stroke-width="1.6"/><path d="M12 0L4 -4V4Z" fill="#152f50" stroke="white" stroke-width="1"/></g>';
+ const estimate='<circle cx="'+X(estimated)+'" cy="'+Y(estimated)+'" r="10.5" stroke="#102949" stroke-width="1.8" stroke-dasharray="2 2.5" fill="none"/>';
+ $('motion').innerHTML=path+marker+estimate;
+ $('map').classList.add('replaying');
+ $('scrub').hidden=$('exitRun').hidden=false;
+ $('cursor').max=total;$('cursor').value=i;
+ $('runClock').textContent=fixed(i/10,1)+' / '+fixed(total/10,1)+' s';
+ $('runPhase').textContent=(j<split?'Delivery':'Capture')+' · '+(runPhase[r[5]]||r[5]);
+ $('runTags').textContent=(r[6].length?'Tags '+r[6].join(', '):'No tags')+(r[7]?' · Fix used':' · No fix');
+ $('runError').textContent='Position error '+Math.round(length2(actual,estimated)*1000)+' mm';
+ $('cursor').setAttribute('aria-valuetext',$('runClock').textContent+' · '+$('runPhase').textContent);
+}
+$('runCam').onchange=()=>{clearRun();recording=choices[Number($('runCam').value)]};
+$('exitRun').onclick=clearRun;
+$('cursor').oninput=()=>{pauseRun();showTick(+$('cursor').value)};
+$('playRun').onclick=()=>{
+ if(!recording)return;
+ if(runTimer){pauseRun();return}
+ const n=recording.samples.length;
+ const initial=+$('cursor').value>=n?0:+$('cursor').value;
+ const start=performance.now();
+ showTick(initial);
+ $('playRun').textContent='Pause';
+ function tick(now){
+  const i=Math.min(n,initial+Math.max(0,Math.floor((now-start)/100)));
+  if(i!==+$('cursor').value)showTick(i);
+  if(i===n){pauseRun();$('playRun').textContent='Replay'}
+  else runTimer=requestAnimationFrame(tick);
+ }
+ runTimer=requestAnimationFrame(tick);
+};
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&runTimer)pauseRun()});
+// Only attach a recording to its own landing, waiting rover and parking target.
+function sameLanding(t,s){
+ return t.mode===s.mode&&Math.abs(t.east_m-s.e)<1e-6&&Math.abs(t.north_m-s.n)<1e-6&&
+  Math.abs(norm(t.dock_deg-s.h+180)-180)<1e-5&&(s.mode==='out'||
+   (t.peer ? s.peer&&length2(t.peer,s.peer)<1e-6 : !s.peer&&t.corner===s.corner));
+}
+const extraRuns=document.createElement('optgroup');
+extraRuns.label='More Gazebo landings';
+const stoppedRuns=document.createElement('optgroup');
+stoppedRuns.label='Stopped in Gazebo';
+for(const [index,t] of trials.entries()){
+ if(Object.values(presets).some(s=>sameLanding(t,s)))continue;
+ const id='trial'+index;
+ presets[id]={e:t.east_m,n:t.north_m,h:t.dock_deg,corner:t.corner||'NW',mode:t.mode,peer:t.peer};
+ const action={out:'Delivery',in:'Capture',both:'Exchange'}[t.mode];
+ const position=(t.north_m>=0?'N':'S')+(t.east_m>=0?'E':'W');
+ const group=trials.some(r=>r.passed&&sameLanding(r,presets[id]))?extraRuns:stoppedRuns;
+ group.append(new Option(action+' · '+position+' landing · '+fixed(t.dock_deg,1)+'°',id));
+}
+for(const group of [extraRuns,stoppedRuns])if(group.children.length)$('preset').append(group);
+// Only a complete two-rover replay provides both drive times.
+// Keep the user's timing assumptions while trying other landings.
+const clockInputs=['limitSeconds','flightSeconds','unloadSeconds','extraSeconds'].map(id=>$(id));
+let timedRuns=[];
+function updateClock(){
+ const report=$('clockReport');
+ report.replaceChildren();
+ $('driveBudget').hidden=!timedRuns.length;
+ if(!timedRuns.length)return;
+ const [limit,flight,unload,extra]=clockInputs;
+ if(clockInputs.some(field=>!field.validity.valid)){
+  report.textContent='Enter a positive mission limit and nonnegative times in seconds.';
+  return;
+ }
+ const before=unload.value===''?0:unload.valueAsNumber;
+ const unknown=extra.value===''||unload.value==='';
+ const available=limit.valueAsNumber-flight.valueAsNumber-before-(extra.value===''?0:extra.valueAsNumber);
+ for(const t of timedRuns){
+  const drive=t.delivery_s+t.capture_s;
+  const left=Math.round((available-drive)*100)/100;
+  const line=document.createElement('div');
+  const result=document.createElement('strong');
+  line.textContent=t.camera.toUpperCase()+' · '+fixed(drive,1)+' s driving · ';
+  result.className=left<0?'over':'';
+  result.textContent=left<0?fixed(-left)+' s over':(unknown?'at most ':'')+fixed(left)+' s left';
+  const windowNote=document.createElement('span');
+  const unloadTime=before+t.delivery_s;
+  windowNote.className='unload';
+  if(unloadTime>=60){
+   windowNote.classList.add('over');
+   windowNote.textContent='Unloading reaches or exceeds 60 s ('+fixed(unloadTime)+' s).';
+  }else if(unload.value===''){
+   windowNote.textContent='Unloading allows less than '+fixed(60-t.delivery_s,1)+' s before A drives.';
+  }else{
+   windowNote.textContent='Estimated unloading takes '+fixed(unloadTime)+' s including parking.';
+  }
+  line.append(result,windowNote);report.append(line);
+ }
+}
+clockInputs.forEach(field=>field.oninput=updateClock);
+function measurements(s,a){
+ const matches=a.error?[]:trials.filter(t=>sameLanding(t,s) &&
+  (!a.goal||(t.target_m&&length2(t.target_m,a.goal)<.001)));
+ offerRuns(matches);
+ timedRuns=matches.filter(t=>t.passed&&t.mode==='both'&&Number.isFinite(t.delivery_s)&&Number.isFinite(t.capture_s));
+ updateClock();
+ $('trials').hidden=!matches.length;
+ $('measures').replaceChildren();
+ $('stops').replaceChildren();
+ for(const t of matches){
+  const row=$('measures').insertRow();
+  row.insertCell().textContent=t.camera.toUpperCase()+(t.passed?'':' · stopped');
+  if(!t.passed){
+   const note=document.createElement('p');
+   note.textContent=t.camera.toUpperCase()+' stopped during '+(t.stopped_on||'the run')+'. '+(t.reason||'');
+   $('stops').append(note);
+  }
+  const values=[t.delivery_s,t.park_mm,t.saved_mm,t.capture_s,t.dock_mm,t.dock_error_deg];
+  values.forEach((v,i)=>{
+   const c=row.insertCell();if(i===2||i===5)c.className='extra';
+   c.textContent=v==null?'—':fixed(Math.abs(v),1);
+  });
+ }
+ return matches;
+}
+function redraw(){
+ const s=state,a=plan(s,true),hold=!!a.error,key=[s.e,s.n,s.mode,s.corner,s.peer].join(',');
+ if(key!==sweepKey)startSweep(s,key);
+ const h=(Math.round(norm(s.h)*10)%3600)/10;
+ $('preset').value=preset;
+ const u=vunit(),rng=H/u;
+ for(const k of ['e','n']){
+  const r=$(k+'r'),n=$(k);
+  r.min=n.min=-rng;r.max=n.max=rng;r.step='any';n.step='any';
+  r.value=s[k]/u;
+  if(document.activeElement!==n)n.value=(Math.abs(Math.abs(s[k])-H)<.000001&&unit==='m')?fixed(s[k],4):fixed(s[k]/u,unit==='m'?3:2);
+  r.setAttribute('aria-valuetext',measure(s[k],3));
+ }
+ if(document.activeElement!==$('heading'))$('heading').value=h;
+ $('cardinal').textContent=dir(h);
+ $('dimension').textContent=unit==='ft'?'8 ft × 8 ft':'2.4384 m square';
+ $('corner').value=s.corner;$('peerRow').hidden=s.mode==='out';
+ $('customPoint').hidden=!s.peer||s.mode==='out';
+ if(s.peer){
+  for(const [i,id] of ['waitingE','waitingN'].entries()){
+   const input=$(id);
+   input.min=-rng;input.max=rng;
+   if(document.activeElement!==input)input.value=fixed(s.peer[i]/u,unit==='m'?4:3);
+  }
+  $('pointHelp').textContent=(s.fromPark?'Later flight, starting at the previous target. Move the plane to test a new landing. ':'')+'Waiting rover offsets in '+unit+' from pad center.';
+ }
+ $('nextCapture').hidden=hold||!a.goal;
+ $('nextCapture').onclick=()=>{if(!hold&&a.goal)update({corner:'point',peer:[...a.goal],mode:'in',fromPark:true})};
+ $('face').disabled=Math.hypot(s.n,s.e)<.0001;
+ for(const el of document.querySelectorAll('[data-mode]'))el.setAttribute('aria-pressed',el.dataset.mode===s.mode);
+ for(const el of document.querySelectorAll('[data-u]'))el.setAttribute('aria-pressed',el.dataset.u===unit);
+ drawMap(a);dial(s,available);
+ const samples=measurements(s,a);
+ const close=!hold&&a.goal&&a.requiredGap<.34;
+ const stopped=samples.length>0&&samples.every(t=>!t.passed);
+ $('flag').textContent=hold?'Hold':stopped?'Drive stopped':close?'Close route':a.narrow?'Tight clearance':'Route available';
+ $('flag').classList.toggle('warn',!!(hold||stopped||close||a.narrow));$('outcome').classList.toggle('warn',!!(hold||stopped||close||a.narrow));
+ $('fix').hidden=true;
+ $('fix').onclick=null;
+ if(hold){
+  const [label,reason]=problems[a.error]||['Hold',a.error];
+  $('reason').textContent=label;
+  const closest=available&&suggestedHeading(available.open,s.h);
+  const detail=a.error==='No clear initial reverse corridor'?reverseBlock(a).message:reason;
+  $('hint').textContent=detail+(available&&closest==null?' No whole-degree heading works here.':'');
+  if(closest!=null){$('fix').hidden=false;$('fix').textContent='Try a clear heading · '+closest+'° '+dir(closest);$('fix').onclick=()=>update({h:closest})}
+ }else{
+  const sector=a.goal?((a.goal[1]>=0?'North':'South')+(a.goal[0]>=0?'east':'west')):'';
+  const corner=a.goal&&a.choice===0;
+  const where=a.goal&&(Math.abs(a.goal[0])>Math.abs(a.goal[1])?(a.goal[0]>0?'east':'west'):(a.goal[1]>0?'north':'south'));
+  const nearCorner=a.goal&&Math.min(Math.abs(a.goal[0]),Math.abs(a.goal[1]))>.70;
+  const label=a.goal?(corner?sector+' corner':nearCorner?'Park near the '+sector.toLowerCase()+' corner':'Park along the '+where+' edge'):'Approach to tag 21';
+  $('reason').textContent=label;
+  const inset=!a.goal?'':' That’s '+measure(edge(a.goal),2)+(corner?' from both edges.':' from the '+where+' edge.');
+  const park=a.goal?'Park at '+coordinates(a.goal)+' (east, north).'+inset+' ':'';
+  const path=!a.back.length?'Delivery only.':a.goal?'A stays parked while B follows the orange route to the spar.':'Orange leads the waiting rover to the spar.';
+  const note=close?' Close stop. Check the loaded rover, tether clearance and two-tag view.':a.goal&&a.requiredGap<.79?' The minimum gap for this spot is '+measure(a.requiredGap)+'.':'';
+  const range=a.goal?length2([s.e,s.n],a.goal):0;
+  const view=range>1.4?' Check that two tags are readable at '+measure(range)+' from the aircraft center.':'';
+  const via=a.out.length>3?' A* adds '+(a.out.length-3)+' intermediate '+(a.out.length===4?'turn':'turns')+' on the blue route.':'';
+  const early=a.out.length&&length2(a.station,a.out[1])<.1?' Planned first turn at '+measure(length2(a.station,a.out[1]),3)+' of reverse.':'';
+  const why=['',' No corner fit this reverse and clearance check.',' This spot offers a better predicted two-tag view than the available corners.',' This spot leaves more clearance or turning room than a tight corner.',' The first pass found no opening. Searching between the original edge targets found this stop.'][a.choice]||'';
+  if(available&&a.goal&&!corner){
+   const alternative=suggestedHeading(available.corners,s.h);
+   if(alternative!=null){
+    $('fix').hidden=false;$('fix').textContent='Try a corner heading · '+alternative+'° '+dir(alternative);
+    $('fix').onclick=()=>preset==='lastExit'&&alternative===presets.westTurn.h
+       ?setFrom(presets.westTurn,'westTurn'):update({h:alternative});
+   }
+  }
+  if(available&&$('fix').hidden){
+   const alternative=shorterCapture(available,a,s.h);
+   if(alternative!=null){
+    $('fix').hidden=false;$('fix').textContent='Try a shorter capture · '+alternative+'° '+dir(alternative);
+    $('fix').onclick=()=>preset==='long'&&alternative===presets.shortcut.h
+      ?setFrom(presets.shortcut,'shortcut'):update({h:alternative});
+   }
+  }
+  const final=a.back.length?length2(a.back[a.back.length-2],a.station):0;
+  const short=final&&final<.31?' Final approach is '+measure(final)+'.':'';
+  const measured=samples.length===1&&samples[0].passed&&samples[0].capture_s;
+  const timing=stopped?' The path fits on the map, but every recorded drive stopped. See the reasons below.':
+    samples.some(t=>!t.passed)?' A Gazebo test stopped early. Check the measurements below.':
+    measured?' Capture took '+fixed(measured,1)+' s in one Gazebo run, including stops to find the tags again.':
+    a.back.length>5?' Allow extra time for turns and stops to find the tags again.':'';
+  const narrow=a.narrow?' This route uses the smallest planning margins. A small position change can stop the drive.':'';
+  const proof=samples.length?'':' Geometry only. There’s no recorded drive at this pose.';
+  $('hint').textContent=park+path+why+via+early+short+note+view+narrow+timing+proof;
+ }
+ const values=[['Parking gap',!hold&&a.goal?measure(a.clearance):'—'],['Capture route',!hold&&a.back.length?measure(a.routeLength):'—'],['Plane to edge',measure(a.margin)]];
+ $('readings').innerHTML=values.map(([k,v])=>'<div><small>'+k+'</small><strong>'+v+'</strong></div>').join('');
+ $('xyz').textContent='Plane center (east, north) is '+fixed(s.e,4)+', '+fixed(s.n,4)+' m. Gazebo yaw is '+fixed(norm(-90-s.h+180)-180,3)+'°.';
+}
+function reset(){clockInputs.forEach(f=>{f.value=f.defaultValue});unit='ft';baseMap();setFrom(presets.apollo,'apollo')}
+$('reset').onclick=reset;
+$('preset').onchange=e=>{const k=e.target.value;if(presets[k])setFrom(presets[k],k)};
+$('random').onclick=()=>update({e:(2*Math.random()-1)*H,n:(2*Math.random()-1)*H,h:Math.random()*360});
+$('face').onclick=()=>update({h:norm(Math.atan2(-state.e,-state.n)/DEG)});
+$('corner').onchange=e=>{
+ const c=e.target.value;
+ update({corner:c,peer:c==='point'?(state.peer||waiting(state.corner)):null,fromPark:false});
+};
+for(const [i,id] of ['waitingE','waitingN'].entries()){
+ const field=$(id);
+ field.oninput=()=>{
+  if(!Number.isFinite(field.valueAsNumber)||!state.peer)return;
+  const p=[...state.peer];p[i]=clamp(field.valueAsNumber*vunit(),-H,H);
+  update({peer:p,fromPark:false});
+ };
+ field.onblur=()=>requestAnimationFrame(redraw);
+ field.onkeydown=e=>{if(e.key==='Enter')field.blur()};
+}
+document.querySelectorAll('[data-mode]').forEach(el=>el.onclick=()=>update({mode:el.dataset.mode}));
+document.querySelectorAll('[data-u]').forEach(el=>el.onclick=()=>{unit=el.dataset.u;baseMap();redraw()});
+for(const k of ['e','n']){
+ const r=$(k+'r'),n=$(k);
+ r.oninput=()=>update({[k]:clamp(Number(r.value)*vunit(),-H,H)});
+ r.onkeydown=e=>{if(!['ArrowRight','ArrowLeft','ArrowUp','ArrowDown'].includes(e.key))return;e.preventDefault();update({[k]:clamp(state[k]+(e.shiftKey?.1:.01)*vunit()*(['ArrowUp','ArrowRight'].includes(e.key)?1:-1),-H,H)})};
+ n.oninput=()=>{if(Number.isFinite(n.valueAsNumber))update({[k]:clamp(n.valueAsNumber*vunit(),-H,H)})};
+ n.onchange=()=>{n.value=fixed(state[k]/vunit(),unit==='m'?4:2)};
+ n.onblur=()=>requestAnimationFrame(redraw);
+ n.onkeydown=e=>{
+  if(e.key==='Enter')n.blur();
+  if(e.key==='ArrowUp'||e.key==='ArrowDown'){
+   e.preventDefault();
+   const v=clamp(state[k]+(e.shiftKey?.1:.01)*vunit()*(e.key==='ArrowUp'?1:-1),-H,H);
+   n.value=fixed(v/vunit(),unit==='m'?4:2);update({[k]:v});
+  }
+ };
+}
+$('heading').oninput=e=>{const t=e.target.valueAsNumber;if(Number.isFinite(t))update({h:norm(t)})};
+$('heading').onblur=()=>requestAnimationFrame(redraw);
+$('heading').onkeydown=e=>{if(e.key==='Enter')e.target.blur()};
+function drag(id,apply){
+ const el=$(id);
+ let active=null;
+ function move(e){
+  if(active!==e.pointerId)return;
+  const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(el.getScreenCTM().inverse());
+  apply(p.x,p.y);
+ }
+ el.onpointerdown=e=>{if(active!==null||e.button!==0)return;el.focus({preventScroll:true});active=e.pointerId;el.setPointerCapture(active);move(e)};
+ el.onpointermove=move;
+ el.onlostpointercapture=el.onpointercancel=el.onpointerup=()=>{active=null};
+}
+drag('map',(x,y)=>update({e:clamp((x-300)/scale,-H,H),n:clamp((294-y)/scale,-H,H)}));
+drag('dial',(x,y)=>{if(Math.hypot(x-88,y-88)>8)update({h:norm(Math.round(Math.atan2(x-88,88-y)/DEG))})});
+for(const elm of [$('map'),$('dial')])elm.onkeydown=e=>{
+ const step=e.shiftKey?10:1,d={ArrowRight:[1,0],ArrowLeft:[-1,0],ArrowUp:[0,1],ArrowDown:[0,-1]}[e.key];
+ if(!d)return;
+ e.preventDefault();
+ if(elm.id==='dial')update({h:norm(state.h+step*(d[0]+d[1]))});
+ else update({e:clamp(state.e+d[0]*step*vunit()*.01,-H,H),n:clamp(state.n+d[1]*step*vunit()*.01,-H,H)});
+};
+reset();
+
+</script>
+</body>
+</html>

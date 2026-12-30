@@ -122,7 +122,11 @@ class ParkingNode(DeliveryNode):
         self.imu_origin = None
         self.last_imu = -1
         self.last_state = ""
-        self.writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="parking_record")
+        # The native planner releases the GIL. Keep the single ROS executor
+        # available to process feedback even on a long search. This worker
+        # is also used for storage, after the maneuver is complete.
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="parking")
+        self.planning = None
         self.saving = None
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.target = (
@@ -154,6 +158,13 @@ class ParkingNode(DeliveryNode):
         else:
             self.saved = self.create_publisher(String, "~/parked", 1)
         self.create_service(Trigger, "~/abort", self.abort)
+        # First use of rclpy logging can scan the import paths. Do this at
+        # startup, before preparation has to service the gyro watchdog.
+        self.get_logger().info(
+            "Waiting for aircraft and rover feedback"
+            if self.enabled
+            else "Planning only, motor output disabled"
+        )
         self.last_control = 0
         self.create_timer(0.025, self.control)
 
@@ -161,16 +172,23 @@ class ParkingNode(DeliveryNode):
         if message != self.last_state:
             self.last_state = message
             self.status.publish(String(data=message))
-            self.get_logger().info(message)
+            # Console and disk logging can block the same thread that samples
+            # the gyro. Keep live phase updates on ~/status. stop() inhibits
+            # the drive before it reports a hold, so log that reason by default.
+            if message.startswith("hold - "):
+                self.get_logger().warning(message)
+            else:
+                self.get_logger().debug(message)
 
     def aircraft_imu(self, msg):
         self.permission.imu.update(msg, monotonic())
-        if self.permission.imu.reason and self.pilot:
+        if self.permission.imu.reason and (self.pilot or self.planning is not None):
             self.stop(self.permission.imu.reason)
 
     def receive(self, key, msg):
         now = monotonic()
-        if key == "camera" and self.pilot and self.enabled:
+        monitoring = self.pilot is not None or self.planning is not None
+        if key == "camera" and monitoring and self.enabled:
             try:
                 if camera_signature(msg) != self.calibration_at_start:
                     raise ValueError("Camera stream or calibration changed during maneuver")
@@ -181,7 +199,7 @@ class ParkingNode(DeliveryNode):
             self.permission.flight.receive(key, msg, now)
         self.ground.receive(key, msg, now)
         super().receive(key, msg)
-        if self.pilot and self.ground.failure:
+        if monitoring and self.ground.failure:
             self.stop(self.ground.failure)
 
     def encoders(self, msg):
@@ -202,7 +220,7 @@ class ParkingNode(DeliveryNode):
             self.imu.clear()
             if self.permission:
                 self.permission.rover.gyro(monotonic(), (math.inf,))
-            if self.pilot:
+            if self.pilot or self.planning is not None:
                 self.stop("Invalid gyro update")
             return
         if stamp == self.last_imu:
@@ -225,7 +243,7 @@ class ParkingNode(DeliveryNode):
             self.imu_origin = None
             if self.permission:
                 self.permission.rover.gyro(now, (math.inf,))
-            if self.pilot:
+            if self.pilot or self.planning is not None:
                 self.stop(error)
             return
         if self.imu_origin is None:
@@ -304,6 +322,17 @@ class ParkingNode(DeliveryNode):
             calibration=self.calibration,
         )
 
+    def accept_plan(self, pilot, plane, now):
+        """Only the ROS executor may install a plan, after checking live inputs."""
+        if self.returning and self.peer:
+            confirm_peer(self.peer, pilot, plane)
+        self.pilot = pilot
+        if self.enabled:
+            self.check(now)
+            self.calibration_at_start = camera_signature(self.fresh("camera", now))
+            self.require_feedback(now)
+        self.state("prepared" if self.enabled else "plan only - drive disabled")
+
     def prepare(self, request, response):
         if self.started:
             response.message = (
@@ -317,20 +346,11 @@ class ParkingNode(DeliveryNode):
             self.ground.check(now)
             plane = self.aircraft(now)
             pilot = self.plan(plane, self.peer)
-            if self.returning and self.peer:
-                confirm_peer(self.peer, pilot, plane)
-            self.pilot = pilot
-            if self.enabled:
-                # Detect missing local sensors and competing drive endpoints
-                # while the delivery can still be cancelled before release.
-                self.check(now)
-                self.calibration_at_start = camera_signature(self.fresh("camera", now))
-                self.require_feedback(now)
+            self.accept_plan(pilot, plane, monotonic())
             response.message = f"Target east/north [m] {pilot.landing.enu(pilot.target)}"
             if not self.enabled:
                 response.message = "Plan only, drive disabled. " + response.message
             response.success = True
-            self.state("prepared" if self.enabled else "plan only - drive disabled")
         except ValueError as exc:
             response.message = str(exc)
             self.stop(str(exc))
@@ -428,6 +448,11 @@ class ParkingNode(DeliveryNode):
             self.stop(str(exc))
 
     def stop(self, reason=""):
+        if self.planning is not None:
+            # cancel() cannot interrupt an active C++ call. Drop the future
+            # too, so a late result can never install a pilot after an abort.
+            self.planning.cancel()
+            self.planning = None
         if self.saving:
             self.saving[2].cancel()
             self.saving = None
@@ -472,13 +497,25 @@ class ParkingNode(DeliveryNode):
             if not self.started and not gate.frames.ready(now):
                 self.permission_outputs()
                 if gate.allow_lower or gate.released:
-                    raise ValueError("Camera stream interrupted during release")
+                    detail = gate.frames.timing_failure(now)
+                    raise ValueError(f"Camera stream interrupted during release ({detail})")
                 self.state("waiting for 5 Hz of usable camera frames at drive ticks")
                 return False
             if self.pilot is None:
-                reply = self.prepare(None, Trigger.Response())
-                if not reply.success:
-                    raise ValueError(reply.message)
+                self.permission_outputs()
+                self.require_feedback(now)
+                if self.planning is None:
+                    self.ground.clear()
+                    self.ground.check(now)
+                    self.calibration_at_start = camera_signature(self.fresh("camera", now))
+                    self.planning = self.worker.submit(self.plan, plane, self.peer)
+                    self.state("checking route")
+                elif self.planning.done():
+                    self.accept_plan(self.planning.result(), plane, now)
+                    self.planning = None
+                # A separate timer tick checks the permission inputs after
+                # acceptance, even if the plan took less than a single tick.
+                return False
             self.check(now)
             inputs = self.contacts.read()
             if not self.started:
@@ -510,7 +547,13 @@ class ParkingNode(DeliveryNode):
             self.permission_outputs()
             return True
         except (ValueError, OSError, OverflowError, RuntimeError) as exc:
-            if self.pilot is not None or self.started or gate.fault or gate.flight.fault:
+            if (
+                self.pilot is not None
+                or self.planning is not None
+                or self.started
+                or gate.fault
+                or gate.flight.fault
+            ):
                 self.stop(str(exc))
             else:
                 self.ground.clear()
@@ -526,7 +569,7 @@ class ParkingNode(DeliveryNode):
         record = self.pilot.record(
             now, attempt_id=self.permission.attempt if self.permission else None
         )
-        self.saving = now, record, self.writer.submit(write_record, self.directory, record)
+        self.saving = now, record, self.worker.submit(write_record, self.directory, record)
         self.state("parked - saving coordinates")
 
     def finish_save(self, now):
@@ -600,7 +643,8 @@ class ParkingNode(DeliveryNode):
                     record = self.pending_peer[1]
                     confirm_peer(record, self.pilot, plane, after_us=self.ground.reference)
                     if self.permission and not self.permission.frames.ready(now):
-                        raise ValueError("Camera stream too slow for capture")
+                        detail = self.permission.frames.timing_failure(now)
+                        raise ValueError(f"Camera stream too slow for capture ({detail})")
                     self.pilot = self.plan(plane, record)
                     self.fresh("camera", now)
                     self.begin()
@@ -632,7 +676,7 @@ class ParkingNode(DeliveryNode):
             self.stop(str(exc))
 
     def destroy_node(self):
-        self.writer.shutdown(wait=False, cancel_futures=True)
+        self.worker.shutdown(wait=False, cancel_futures=True)
         if self.contacts:
             self.contacts.close()
         return super().destroy_node()

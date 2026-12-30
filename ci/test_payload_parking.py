@@ -21,7 +21,16 @@ sys.path.insert(0, str(ROOT / "analysis/delivery-replay"))
 
 from odometry import fit  # noqa: E402
 from payload.delivery import Aircraft, Delivery, metres_per_degree  # noqa: E402
-from payload.dlz import EDGE_RESERVE, PARK_GAP, SPAR_OFFSET, Survey, airframe_gap, planar_rotation  # noqa: E402
+from payload.dlz import (  # noqa: E402
+    EDGE_RESERVE,
+    HALF_PLANE,
+    PARK_GAP,
+    ROVER_RADIUS,
+    SPAR_OFFSET,
+    Survey,
+    airframe_gap,
+    planar_rotation,
+)
 from payload.pilot import Parking  # noqa: E402
 
 ORIGIN = np.array([40.0, -75.0])
@@ -117,10 +126,20 @@ class ControllerTest(unittest.TestCase):
                 util / "pwmcontroller.cpp",
                 util / "feedforward.cpp",
                 util / "pid.cpp",
+                "-x",
+                "c++",
+                "-",
                 "-o",
                 path,
             ],
             check=True,
+            input=b"""
+#include "parking.hpp"
+extern "C" bool swept_wing(float ax, float ay, float bx, float by, float gap)
+{
+    return parking::crosses_wing({ax, ay}, {bx, by}, gap);
+}
+""",
         )
         cls.lib = ctypes.CDLL(str(path))
 
@@ -129,6 +148,41 @@ class ParkingTests(ControllerTest):
     def launch(self, pos=(0, 0), yaw=0, pad=None):
         delivery = Delivery(3, [0, 0, 0], MOUNT)
         return Parking(self.lib, pad or survey(), delivery, aircraft(pos, yaw), [-0.28, 0, 0])
+
+    def test_segment_clearance_at_wings_and_fin_tips(self):
+        swept = self.lib.swept_wing
+        swept.argtypes = [ctypes.c_float] * 5
+        swept.restype = ctypes.c_bool
+        # Cross the straight edge, start or finish inside it, and pivot
+        # on the spot just outside the rounded corner.
+        top = HALF_PLANE[1] + ROVER_RADIUS + 0.10
+        self.assertTrue(swept(-1, top, 1, top, 0.10))
+        self.assertFalse(swept(-1, top + 0.0001, 1, top + 0.0001, 0.10))
+        self.assertTrue(swept(0, 0, 0.8, 0.8, 0.10))
+        self.assertTrue(swept(0.8, 0.8, 0, 0, 0.10))
+        outside = HALF_PLANE + (ROVER_RADIUS + 0.1001) / math.sqrt(2)
+        self.assertFalse(swept(*outside, *outside, 0.10))
+
+        # Independent check of the closest point by interval search.
+        # Ask on both sides of the true gap so a square inflation, a
+        # missed tip or checking only endpoints cannot pass by accident.
+        points = np.random.default_rng(74).uniform(-1.2, 1.2, (2, 4096, 2))
+        start, end = points
+        left, right = start, end
+
+        def obstacle_distance(xy):
+            return np.linalg.norm(np.maximum(np.abs(xy) - HALF_PLANE, 0), axis=1)
+
+        for _ in range(44):
+            third = (right - left) / 3
+            closer = obstacle_distance(left + third) < obstacle_distance(right - third)
+            left = np.where(closer[:, None], left, left + third)
+            right = np.where(closer[:, None], right - third, right)
+        gap = obstacle_distance(0.5 * (left + right)) - ROVER_RADIUS
+        for a, b, margin in zip(start, end, gap):
+            if margin > 0.0001:
+                self.assertFalse(swept(*a, *b, margin - 0.0001))
+            self.assertTrue(swept(*a, *b, max(0, margin + 0.0001)))
 
     def test_rotated_survey_and_relanding(self):
         zone = survey(0.5)

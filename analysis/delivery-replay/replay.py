@@ -20,7 +20,6 @@ import cv2
 import numpy as np
 from geographiclib.geodesic import Geodesic
 from parking import check_stop, margins, validate_route
-from pupil_apriltags import Detector
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -28,6 +27,7 @@ PACKAGE = ROOT / "ros_ws/src/sae/payload"
 sys.path.insert(0, str(PACKAGE))
 
 from payload.delivery import Aircraft, Delivery, FrontCamera  # noqa: E402
+from payload.tag_detector import Detector  # noqa: E402
 from payload.tag_image import detect  # noqa: E402
 from payload.tag_map import load_tag_map  # noqa: E402
 

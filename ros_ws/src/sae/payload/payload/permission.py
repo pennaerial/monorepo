@@ -164,6 +164,23 @@ class DriveFrames:
     def ready(self, now):
         return self.incoming.ready(now) and self.usable.ready(now)
 
+    def timing_failure(self, now):
+        """Describe the first failed window without consuming another frame."""
+        for label, stream in (("detector", self.incoming), ("drive ticks", self.usable)):
+            if stream.ready(now):
+                continue
+            frames = stream.frames
+            if not frames:
+                return f"{label} has no timely results"
+            first, last = frames[0], frames[-1]
+            return (
+                f"{label} {len(frames)}/{frames.maxlen} results, "
+                f"gap {(now - last[1]) * 1000:.0f} ms, "
+                f"image span {(last[0] - first[0]) / 1e6:.0f} ms, "
+                f"sample span {(last[1] - first[1]) * 1000:.0f} ms"
+            )
+        return ""
+
 
 class RoverRest:
     """Watch the encoders and all measured gyro axes, including before the first command."""

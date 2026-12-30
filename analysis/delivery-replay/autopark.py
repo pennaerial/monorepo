@@ -13,7 +13,6 @@ import cv2
 import numpy as np
 from gazebo import build_drive, server, stamp
 from geographiclib.geodesic import Geodesic
-from pupil_apriltags import Detector
 from replay import PACKAGE, Aircraft, Delivery, FrontCamera, load_tag_map, summary
 
 # replay locates the local ROS sources without requiring a colcon install.
@@ -21,7 +20,6 @@ from replay import PACKAGE, Aircraft, Delivery, FrontCamera, load_tag_map, summa
 from payload.capture import capture_pose
 from payload.dlz import (
     EDGE_RESERVE,
-    PARK_GAP,
     SIDE_M,
     SPAR_OFFSET,
     Survey,
@@ -29,6 +27,7 @@ from payload.dlz import (
     planar_rotation,
 )
 from payload.pilot import Calibration, Parking
+from payload.tag_detector import Detector
 from payload.tag_image import detect
 
 GOAL_TOLERANCE = 0.075
@@ -106,7 +105,7 @@ def sweep(survey, count, folder):
                 outcomes[str(exc)] += 1
                 continue
             assert pilot.landing.edge_gap(pilot.target) >= EDGE_RESERVE
-            assert airframe_gap(pilot.target) >= PARK_GAP
+            assert airframe_gap(pilot.target) >= pilot.park_gap_m
             outcomes["plan available"] += 1
         print("Dock inward" if inward else "Random yaw", dict(outcomes))
 
@@ -269,7 +268,10 @@ def run(args, survey, center, yaw, folder):
     points = (poses - center) @ rotation
     if min(map(airframe_gap, points)) <= 0 or min(map(survey.edge_gap, poses)) < EDGE_RESERVE:
         raise ValueError("Simulated rover crossed an envelope")
-    if airframe_gap(points[-1]) < PARK_GAP or math.dist(points[-1], pilot.target) > GOAL_TOLERANCE:
+    if (
+        airframe_gap(points[-1]) < pilot.park_gap_m
+        or math.dist(points[-1], pilot.target) > GOAL_TOLERANCE
+    ):
         raise ValueError("Simulated stop outside parking constraints")
     stats = summary(frames)
     trail = np.array([[f["dlz_x_m"], f["dlz_y_m"]] for f in frames])

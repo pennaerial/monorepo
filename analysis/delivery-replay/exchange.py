@@ -29,7 +29,7 @@ from autopark import (
 )
 
 # isort: split
-from payload.dlz import EDGE_RESERVE, PARK_GAP, ROVER_RADIUS, Survey, airframe_gap
+from payload.dlz import EDGE_RESERVE, ROVER_RADIUS, Survey, airframe_gap
 from payload.interlock import confirm_peer
 from payload.pilot import Calibration
 
@@ -123,7 +123,7 @@ def run_leg(args, sim, pilot, survey, center, yaw, detector, camera, frames):
                 if (np.abs(err) > pilot.calibration.dock_tolerance).any():
                     raise RuntimeError(f"False alignment outside handoff tolerance {err}")
                 print("ALIGNED error [m, m, rad]", err, flush=True)
-            elif airframe_gap(local) < PARK_GAP or math.dist(local, pilot.target) > 0.075:
+            elif airframe_gap(local) < pilot.park_gap_m or math.dist(local, pilot.target) > 0.075:
                 raise RuntimeError("Simulated delivery stop outside parking constraints")
             return now
     raise RuntimeError("Pilot failed to stop within its time budget")
@@ -135,6 +135,8 @@ def score(rover, waiting, survey, center, yaw):
     paths = []
     stats = {}
     for name, vehicle in (("delivery", rover), ("capture", waiting)):
+        if vehicle is None:
+            continue
         poses = np.asarray(vehicle.truth)
         xy = poses[:, 1:3]
         frame = (xy - center) @ rot
@@ -150,6 +152,8 @@ def score(rover, waiting, survey, center, yaw):
         stats[name + "_min_airframe_m"] = float(frame_gaps.min())
         stats[name + "_min_edge_m"] = float(edge_gaps.min())
         paths.append(poses)
+    if len(paths) == 1:
+        return stats
     _, a, b = np.intersect1d(paths[0][:, 0], paths[1][:, 0], return_indices=True)
     if len(a) < 2:
         raise RuntimeError("No paired ground truth for peer scoring")
@@ -312,7 +316,7 @@ def main():
     )
     original.add_argument("--parked", type=Path, help="Simulation-only prior parking record")
     parser.add_argument("--new-id", type=int, default=0)
-    parser.add_argument("--range-m", type=float, default=1.42)
+    parser.add_argument("--range-m", type=float, default=Calibration().vision_range_m)
     parser.add_argument("--capture-range-m", type=float, default=Calibration().capture_range_m)
     parser.add_argument(
         "--offset", type=float, nargs=3, default=[0, 0, 0], metavar=("E", "N", "YAW_DEG")

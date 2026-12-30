@@ -107,7 +107,7 @@ def extrinsics(points, pixels, k, d):
 
 
 def calibrate(data, rows):
-    from pupil_apriltags import Detector
+    from payload.tag_detector import Detector
 
     k = vector(data["k"], 9).reshape(3, 3)
     d = np.asarray(data["d"], dtype=float)

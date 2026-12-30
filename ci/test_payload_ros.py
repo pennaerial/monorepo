@@ -38,7 +38,7 @@ if rclpy:
     from rclpy.executors import SingleThreadedExecutor
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import CameraInfo, Image, Imu
-    from std_msgs.msg import Bool
+    from std_msgs.msg import Bool, String
     from std_srvs.srv import Trigger
 
 AIRCRAFT = {
@@ -212,7 +212,7 @@ class TestRover:
 class RawCameraTest(unittest.TestCase):
     def test_native_tags_survive_crop_and_ros_serialization(self):
         from payload.camera_node import decode
-        from pupil_apriltags import Detector
+        from payload.tag_detector import Detector
         from rclpy.serialization import deserialize_message, serialize_message
 
         source = Path(__file__).resolve().parents[1] / "records/assets/wrapped-front.png"
@@ -258,6 +258,7 @@ class BridgeTest(ControllerTest):
         file = directory / "pad.json"
         file.write_text(json.dumps(pad.wgs84.tolist()))
         waiting = directory / "waiting.json"
+        self.parked_at_handoff = None
         self.auto = self._testMethodName.startswith("test_auto")
         waiting_record = record(pad, [-0.9144, 0.9144], -math.pi / 4)
         prior = dict(attempt_id="earlier", payload_id=1, saved_utc="2026-12-27T11:20:30Z")
@@ -431,8 +432,17 @@ class BridgeTest(ControllerTest):
             self.next_gps = now + 0.2
         for rover in self.rovers:
             rover.step(stamp)
-        if self.rovers[1].moved and not self.rovers[0].stopped:
-            raise AssertionError("Rovers active together")
+        # A completes Delivery before B starts. Keep checking A's pose
+        # for the whole return, even when B stops for another camera fix.
+        delivered, waiting = self.rovers
+        if self.inbound.pending_peer is not None or self.inbound.active or waiting.moved:
+            self.assertTrue(delivered.stopped and not delivered.cmd.any())
+            self.assertTrue(self.outbound.delivery.saved)
+            self.assertFalse(self.outbound.active)
+            pose = (*delivered.xy, delivered.yaw)
+            if self.parked_at_handoff is None:
+                self.parked_at_handoff = pose
+            self.assertEqual(pose, self.parked_at_handoff)
 
     def until(self, condition, seconds):
         end = time.monotonic() + seconds
@@ -461,7 +471,7 @@ class BridgeTest(ControllerTest):
             self.assertTrue(result.success, result.message)
         self.assertFalse(self.call(self.outbound, "released").success)
 
-    def airborne_and_land(self):
+    def land_and_settle(self):
         self.assertFalse(self.lower or self.winch or self.outbound.started)
         self.armed = self.air = True
         self.next_land = 0
@@ -475,6 +485,9 @@ class BridgeTest(ControllerTest):
         self.until(lambda: self.outbound.permission.flight.disarmed, 1)
         self.assertFalse(self.lower or self.winch or any(r.moved for r in self.rovers))
         self.shake = 0.0
+
+    def airborne_and_land(self):
+        self.land_and_settle()
         self.until(lambda: self.lower and self.inbound.waiting_since is not None, 6)
         self.assertFalse(self.winch or any(r.moved for r in self.rovers))
 
@@ -532,6 +545,7 @@ class BridgeTest(ControllerTest):
             90,
         )
         self.assertTrue(self.winch, (self.outbound.last_state, self.inbound.last_state))
+        self.assertIsNotNone(self.parked_at_handoff)
         self.assertTrue(all(r.stopped and r.moved and not r.cmd.any() for r in self.rovers))
         self.assertEqual(
             json.loads(self.outbound.delivery.saved.read_text())["attempt_id"], "test-1"
@@ -546,7 +560,8 @@ class BridgeTest(ControllerTest):
         self.until(lambda: self.outbound.last_state.startswith("hold"), 1.5)
         self.until(lambda: not self.lower, 0.5)
         self.assertFalse(self.outbound.started or self.rovers[0].moved)
-        self.assertIn("Camera", self.outbound.last_state)
+        self.assertIn("Camera stream interrupted during release", self.outbound.last_state)
+        self.assertRegex(self.outbound.last_state, r"\((detector|drive ticks) ")
 
     def test_auto_gyro_reset_stops_drive(self):
         self.airborne_and_land()
@@ -558,6 +573,62 @@ class BridgeTest(ControllerTest):
         self.until(lambda: self.rovers[0].stopped, 0.3)
         self.assertIn("Gyro clock", self.outbound.last_state)
         self.assertFalse(self.winch or self.lower or self.rovers[1].moved)
+
+    def pause_route_search(self):
+        started, resume = Event(), Event()
+        original = self.outbound.plan
+
+        def delayed_plan(*args):
+            started.set()
+            if not resume.wait(5):
+                raise RuntimeError("Planner blocked the ROS executor")
+            return original(*args)
+
+        with patch.object(self.outbound, "plan", delayed_plan):
+            self.addCleanup(resume.set)
+            self.land_and_settle()
+            self.until(started.is_set, 6)
+        self.assertIsNone(self.outbound.pilot)
+        return resume
+
+    def test_auto_checks_permission_after_planning(self):
+        gate = self.outbound.permission
+        with patch.object(gate, "sample", wraps=gate.sample) as check:
+            resume = self.pause_route_search()
+            baseline = self.outbound.last_imu
+            # Service several gyro deadlines while the planner is busy.
+            self.until(lambda: self.outbound.last_imu > baseline + 400_000_000, 2)
+            check.assert_not_called()
+            self.assertFalse(self.lower or self.winch or any(r.moved for r in self.rovers))
+            resume.set()
+            self.until(lambda: self.outbound.pilot is not None, 2)
+            check.assert_not_called()
+            accepted = time.monotonic()
+            self.until(lambda: self.lower and self.inbound.waiting_since is not None, 6)
+            self.assertGreater(check.call_args_list[0].args[0], accepted)
+
+    def test_auto_abort_discards_late_route(self):
+        resume = self.pause_route_search()
+        pending = self.outbound.planning
+        self.assertTrue(self.call(self.outbound, "abort").success)
+        self.assertIsNone(self.outbound.planning)
+        resume.set()
+        self.until(pending.done, 2)
+        self.assertIsNotNone(pending.result())
+        stamp = self.outbound.last_imu
+        self.until(lambda: self.outbound.last_imu > stamp + 200_000_000, 2)
+        self.assertIsNone(self.outbound.pilot)
+        self.assertIn("aborted", self.outbound.permission.fault)
+        self.assertFalse(self.lower or self.winch or any(r.moved for r in self.rovers))
+
+    def test_auto_infeasible_route_blocks_release(self):
+        with patch.object(self.outbound, "plan", side_effect=ValueError("No route")):
+            self.land_and_settle()
+            self.until(lambda: self.outbound.permission.fault, 6)
+        self.assertIn("No route", self.outbound.permission.fault)
+        self.assertIsNone(self.outbound.pilot)
+        self.assertIsNone(self.outbound.planning)
+        self.assertFalse(self.lower or self.winch or any(r.moved for r in self.rovers))
 
     def test_auto_rearm_cancels_lowering(self):
         self.airborne_and_land()
@@ -599,6 +670,11 @@ class BridgeTest(ControllerTest):
             self.assertFalse(self.inbound.active or self.inbound.pending_peer)
             self.assertIsNone(self.outbound.delivery.saved)
             release.set()
+        self.until(lambda: self.inbound.active, 3)
+        # A late duplicate release or prepare request must not move A
+        # out of the spot B has just used to plan its turn.
+        self.assertFalse(self.call(self.outbound, "released").success)
+        self.assertFalse(self.call(self.outbound, "prepare").success)
         self.until(
             lambda: (
                 self.rovers[1].stopped
@@ -663,6 +739,24 @@ class BridgeTest(ControllerTest):
         self.until(lambda: self.inbound.waiting_since is None, 1)
         self.assertIn("Waiting rover turned", self.inbound.last_state)
         self.assertFalse(self.rovers[1].moved)
+
+    def test_live_status_and_hold_warning(self):
+        # Even a slow console must not be needed to observe a drive phase.
+        node = self.outbound
+        seen = []
+        self.source.create_subscription(
+            String, node.status.topic_name, lambda msg: seen.append(msg.data), 1
+        )
+        self.until(lambda: node.status.get_subscription_count() == 1, 2)
+        with patch.object(node, "get_logger") as logger:
+            node.state("checking route")
+            self.until(lambda: "checking route" in seen, 1)
+            logger.return_value.info.assert_not_called()
+            logger.return_value.warning.assert_not_called()
+            node.stop("test abort")
+            self.until(lambda: "hold - test abort" in seen, 1)
+            logger.return_value.warning.assert_called_once_with("hold - test abort")
+        self.assertFalse(any(rover.moved for rover in self.rovers))
 
     def test_prepare_with_missing_feedback(self):
         self.rovers[0].send_wheels = False

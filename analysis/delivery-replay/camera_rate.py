@@ -35,7 +35,7 @@ from mission import support_gap
 from worker import Worker, costs_by_phase
 
 # isort: split
-from payload.dlz import PARK_GAP, airframe_gap
+from payload.dlz import airframe_gap
 from payload.interlock import confirm_peer
 from payload.permission import inside_pad
 
@@ -233,6 +233,23 @@ def prior_delivery(folder, pad):
     return record, [*(actual - position), yaw_error]
 
 
+def planning_hold(exc, leg="plan"):
+    """Keep the delivery trace when the measured stop closes the capture route."""
+    return dict(
+        leg=leg,
+        result="hold",
+        phase="hold",
+        reason=str(exc),
+        elapsed_s=0,
+        processed=0,
+        overwritten=0,
+        max_age_ms=None,
+        service_p95_ms=None,
+        accepted=0,
+        goal_error_mm=None,
+    )
+
+
 def run(args, folder, recording):
     pad = example_survey()
     east, north, degrees = args.pose if args.pose is not None else CASES[args.case]
@@ -244,6 +261,8 @@ def run(args, folder, recording):
     rot = planar_rotation(yaw)
     lib = build_drive(folder)
     initial = np.array([1 if "e" in args.corner else -1, 1 if "n" in args.corner else -1]) * 0.9144
+    if args.waiting_enu is not None:
+        initial = np.asarray(args.waiting_enu)
     initial_heading = math.atan2(-initial[1], -initial[0])
     waiting = fixture(pad, initial, initial_heading)
     if args.previous:
@@ -252,7 +271,9 @@ def run(args, folder, recording):
         initial_heading = waiting["parked_heading_enu_rad"]
     old_id = waiting["payload_id"]
     new_id = 1 - old_id
-    if recording:
+    solo_capture = args.solo and args.leg == "capture"
+    solo_delivery = args.solo and args.leg == "delivery"
+    if recording and not solo_delivery:
         (args.out / "waiting.json").write_text(json.dumps(waiting, indent=2) + "\n")
     error = {
         "center": (0, 0, 0),
@@ -277,7 +298,7 @@ def run(args, folder, recording):
         camera_pitch_deg=args.camera_pitch_deg,
         camera_roll_deg=args.camera_roll_deg,
         image_size=[args.width, image_height],
-        corner=args.corner
+        corner=("point" if args.waiting_enu is not None else args.corner)
         if not args.previous
         else ("n" if initial[1] >= 0 else "s") + ("e" if initial[0] >= 0 else "w"),
         previous=str(args.previous) if args.previous else None,
@@ -286,7 +307,8 @@ def run(args, folder, recording):
         wait_error=error,
         drop=args.drop,
         drop_leg=args.drop_leg,
-        waiting_enu_m=initial.tolist(),
+        waiting_enu_m=None if solo_delivery else initial.tolist(),
+        solo=args.solo,
         workload=str(args.workload) if args.workload else None,
         mips=args.mips,
         run=args.leg,
@@ -295,17 +317,18 @@ def run(args, folder, recording):
         delay_ms=args.delay_ms,
     )
     try:
-        delivery = prepare(
+        initial_pilot = prepare(
             lib,
             pad,
             center,
             yaw,
-            payload_id=new_id,
-            peer=waiting,
+            payload_id=old_id if solo_capture else new_id,
+            parked=waiting if solo_capture else None,
+            peer=None if args.solo else waiting,
             calibration=Calibration(standard_lens=args.tracked, fallback_gap_m=args.fallback_gap),
         )
         try:
-            inside_pad(delivery.landing, 0.035)
+            inside_pad(initial_pilot.landing, 0.035)
             if scenario["support_clearance_m"] < 0.035:
                 raise ValueError("Frame supports too close to a surveyed edge")
         except ValueError as exc:
@@ -318,29 +341,19 @@ def run(args, folder, recording):
             passed=False,
             checks={},
             required_gap_m=None,
-            legs=[
-                dict(
-                    leg="plan",
-                    result="hold",
-                    phase="hold",
-                    reason=str(exc),
-                    elapsed_s=0,
-                    processed=0,
-                    overwritten=0,
-                    max_age_ms=None,
-                    service_p95_ms=None,
-                    accepted=0,
-                    goal_error_mm=None,
-                )
-            ],
+            legs=[planning_hold(exc)],
         ), []
     release = center + rot @ (np.array(RELEASE[:2]) + [0, 0.018])
     parked_pose = initial + error[:2], initial_heading + math.radians(error[2])
     new = None
-    if args.leg == "capture":
-        release = delivery.landing.enu(delivery.target)
+    rover_yaw = yaw
+    if solo_capture:
+        release, rover_yaw = parked_pose
+    elif args.leg == "capture":
+        release = initial_pilot.landing.enu(initial_pilot.target)
         new = fixture(pad, release, math.atan2(*(center - release)[::-1]))
         new["payload_id"] = new_id
+        rover_yaw = new["parked_heading_enu_rad"]
     detector = Detector(families="tag36h11", quad_decimate=1.0)
     camera = FrontCamera(
         load_tag_map(PACKAGE / "config/aircraft_apriltag_map.yaml"),
@@ -358,8 +371,8 @@ def run(args, folder, recording):
         release,
         yaw,
         lib,
-        peer_pose=parked_pose,
-        rover_yaw=yaw if new is None else new["parked_heading_enu_rad"],
+        peer_pose=None if args.solo else parked_pose,
+        rover_yaw=rover_yaw,
         camera_hz=args.fps,
         camera_hfov=camera_hfov,
         image_width=args.width,
@@ -371,21 +384,10 @@ def run(args, folder, recording):
         rear_mu=args.rear_mu,
         phase_ms=args.phase_ms,
     ) as world:
-        if args.leg != "capture":
+        if args.leg != "capture" or solo_capture:
             result, new = run_leg(
-                world, delivery, pad, center, yaw, args, detector, camera, folder, trace, recording
-            )
-            legs.append(result)
-        if recording and new is not None:
-            (args.out / "parked.json").write_text(json.dumps(new, indent=2) + "\n")
-        if new is not None and args.leg != "delivery":
-            pilot = prepare(lib, pad, center, yaw, payload_id=old_id, parked=waiting, peer=new)
-            if args.leg == "exchange":
-                confirm_peer(new, pilot, telemetry(pad, center, yaw, world.ns), after_us=1)
-            world.peer.ns = world.ns
-            result, _ = run_leg(
-                world.peer,
-                pilot,
+                world,
+                initial_pilot,
                 pad,
                 center,
                 yaw,
@@ -397,14 +399,43 @@ def run(args, folder, recording):
                 recording,
             )
             legs.append(result)
-        checks = score(world, world.peer, pad, center, yaw)
+        if recording and new is not None:
+            (args.out / "parked.json").write_text(json.dumps(new, indent=2) + "\n")
+        if new is not None and args.leg != "delivery":
+            try:
+                pilot = prepare(lib, pad, center, yaw, payload_id=old_id, parked=waiting, peer=new)
+                if args.leg == "exchange":
+                    confirm_peer(new, pilot, telemetry(pad, center, yaw, world.ns), after_us=1)
+            except ValueError as exc:
+                legs.append(planning_hold(exc, "capture"))
+            else:
+                world.peer.ns = world.ns
+                result, _ = run_leg(
+                    world.peer,
+                    pilot,
+                    pad,
+                    center,
+                    yaw,
+                    args,
+                    detector,
+                    camera,
+                    folder,
+                    trace,
+                    recording,
+                )
+                legs.append(result)
+        checks = (
+            score(None, world, pad, center, yaw)
+            if solo_capture
+            else score(world, world.peer, pad, center, yaw)
+        )
         info = world.sensors["info"]
     return dict(
         **scenario,
-        required_gap_m=delivery.park_gap_m,
+        required_gap_m=None if solo_capture else initial_pilot.park_gap_m,
         k=list(info.intrinsics.k),
         d=list(info.distortion.k),
-        target_enu_m=delivery.landing.enu(delivery.target).tolist(),
+        target_enu_m=initial_pilot.landing.enu(initial_pilot.target).tolist(),
         legs=legs,
         checks=checks,
         passed=all(x["result"] == "pass" for x in legs),
@@ -440,12 +471,20 @@ def main():
         "--rear-mu", type=float, default=0.05, help="Effective rear contact friction"
     )
     parser.add_argument("--width", type=int, choices=(640, 800, 960, 1024, 1280), default=1280)
-    parser.add_argument(
+    waiting = parser.add_mutually_exclusive_group()
+    waiting.add_argument(
         "--previous",
         type=Path,
         help="Use an earlier camera trial with --record as the parked rover",
     )
-    parser.add_argument("--corner", choices=("nw", "ne", "se", "sw"), default="nw")
+    waiting.add_argument("--corner", choices=("nw", "ne", "se", "sw"), default="nw")
+    waiting.add_argument(
+        "--waiting-enu",
+        type=float,
+        nargs=2,
+        metavar=("EAST_M", "NORTH_M"),
+        help="Saved rover center relative to the surveyed pad center. Apply --wait-error only to the simulated body.",
+    )
     parser.add_argument(
         "--wait-error", type=float, nargs=3, metavar=("EAST_M", "NORTH_M", "YAW_DEG")
     )
@@ -456,7 +495,7 @@ def main():
     )
     parser.add_argument("--camera-pitch-deg", type=float, default=0)
     parser.add_argument("--camera-roll-deg", type=float, default=0)
-    parser.add_argument("--fallback-gap", type=float, default=PARK_GAP)
+    parser.add_argument("--fallback-gap", type=float, default=Calibration().fallback_gap_m)
     parser.add_argument("--camera", choices=LENSES, default="legacy")
     parser.add_argument(
         "--camera-yaw-deg", type=float, default=0.0, help="Lens left of chassis forward"
@@ -466,6 +505,9 @@ def main():
     )
     parser.add_argument("--mips", type=float, help="Assumed million guest instructions per second")
     parser.add_argument("--leg", choices=["delivery", "capture", "exchange"], default="exchange")
+    parser.add_argument(
+        "--solo", action="store_true", help="Run a single delivery or capture with no second rover"
+    )
     parser.add_argument(
         "--out", type=Path, help="New folder for the JSON result and tick-by-tick CSV"
     )
@@ -497,7 +539,13 @@ def main():
         parser.error("Saving images requires --out")
     if args.drop and not 0 <= args.drop[0] < args.drop[1] <= 112:
         parser.error("Specify a finite increasing outage interval")
-    if args.previous and (args.wait_error or args.leg != "exchange" or args.corner != "nw"):
+    if args.solo and (args.leg == "exchange" or (args.leg == "delivery" and args.wait_error)):
+        parser.error("--solo requires a single leg. Only a waiting rover has a parking error.")
+    if args.waiting_enu is not None and (
+        not all(map(math.isfinite, args.waiting_enu)) or (args.solo and args.leg == "delivery")
+    ):
+        parser.error("Supply a finite waiting position for a mission with a waiting rover")
+    if args.previous and (args.wait_error or args.leg != "exchange"):
         parser.error("Use a recorded stop instead of a corner, offset or single-leg test")
     if args.wait_error and not all(map(math.isfinite, args.wait_error)):
         parser.error("Supply finite parked position errors")
