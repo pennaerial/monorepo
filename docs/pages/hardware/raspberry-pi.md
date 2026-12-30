@@ -95,3 +95,23 @@ NetworkManager prompts for the password.
 ```bash
 sudo nmcli --ask device wifi connect "<network>"
 ```
+
+## Test a mission on the Pi in simulation
+
+`hitl:=<pi>` runs PX4 and Gazebo on your laptop, and `uav_mission` and
+`MicroXRCEAgent` on the Pi. It uses the aliases from `pennair ssh-config`. PX4
+reaches the Pi over the network, so a flight controller wired to the Pi isn't used.
+
+```bash
+pennair push 9usb --no-restart  # the Pi runs the code from its last push
+ros2 launch uav uav_sitl.launch.py mission:=basic hitl:=9usb
+```
+
+The mission file comes from your laptop, but its modes must be installed on the Pi.
+Camera images aren't sent to the Pi.
+
+To check that the Pi arms, takes off, and lands, run this from the monorepo root:
+
+```bash
+HITL_PI=9usb launch_test ros_ws/src/common/uav/test/sim_test_basic_quad.py
+```

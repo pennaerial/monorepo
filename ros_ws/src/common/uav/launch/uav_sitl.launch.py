@@ -1,4 +1,5 @@
 import logging
+import subprocess
 from enum import StrEnum
 from pathlib import Path
 
@@ -7,9 +8,11 @@ from launch.actions import (
     DeclareLaunchArgument,
     ExecuteProcess,
     OpaqueFunction,
+    Shutdown,
 )
 from launch_ros.actions import Node
 from pydantic import ValidationError
+from uav.hitl import pi_address, pi_command, pi_domain, px4_agent_ip
 from uav.utils import vehicle_camera_map
 from uav.vehicles.AirframeClass import PX4Airframe
 from vehicle_common.env import require_env
@@ -41,6 +44,7 @@ class Args(StrEnum):
     RUN_MW = "run_mw"
     RUN_PI_AGENT = "run_pi_agent"
     AUTO_LAUNCH = "auto_launch"
+    HITL = "hitl"
     LAUNCH_SIM = "launch_sim"
     STANDALONE = "standalone"
     HEADLESS = "headless"
@@ -55,6 +59,8 @@ def px4_sitl_action(
     world: str,
     model_pose: str,
     sim_model: str = "x500",  # TOOD: Make uav_sitl know whether or not to auto spawn a model
+    agent_ip: str = "127.0.0.1",
+    ros_domain_id: int | None = None,  # None keeps the laptop's ROS_DOMAIN_ID
 ) -> Action:
     env_export = {
         # "PX4_GZ_MODEL_NAME": vehicle_ns,
@@ -67,7 +73,11 @@ def px4_sitl_action(
         # Localhost-only DDS participant. The default one can take over PX4's 1 s setup timeout when several UAVs start
         # at once, leaving a UAV with no ROS topics
         "PX4_PARAM_UXRCE_DDS_PTCFG": "1",
+        # PX4 saves parameters between runs, so set this even when it's the default
+        "PX4_PARAM_UXRCE_DDS_AG_IP": px4_agent_ip(agent_ip),
     }
+    if ros_domain_id is not None:
+        env_export["ROS_DOMAIN_ID"] = str(ros_domain_id)
 
     return ExecuteProcess(
         # -i gives each PX4 instance its own ports, MAVLink system id and rootfs/<id> dir
@@ -115,6 +125,16 @@ def launch_setup(context) -> list[Action]:
     run_mw: bool = standalone or is_truthy(config[Args.RUN_MW])
     launch_sim: bool = standalone or is_truthy(config[Args.LAUNCH_SIM])
     headless: str = config[Args.HEADLESS]
+    hitl: str = config[Args.HITL]  # Pi that runs the mission, empty for the laptop
+    agent_ip, ros_domain_id = "127.0.0.1", None
+    if hitl:
+        try:
+            ros_domain_id = pi_domain(hitl)
+            agent_ip = pi_address(hitl)
+        except (ValueError, subprocess.SubprocessError) as e:
+            raise LaunchError(f"hitl:={hitl}: {e}")
+        if config[Args.TRACE] != "0":
+            logger.warning("trace only covers the laptop, not the mission on the Pi")
 
     # PRINTING HEADER
     logger.debug(f"ENV VAR DETECTED: PENNAIR_PX4_PATH={PENNAIR_PX4_PATH}")
@@ -125,6 +145,7 @@ def launch_setup(context) -> list[Action]:
     logger.debug(f"Sim World:           {world}")
     logger.debug(f"Model Pose:          {model_pose}")
     logger.debug(f"Standalone Mode:     {standalone}")
+    logger.debug(f"HITL Pi:             {f'{hitl} ({agent_ip})' if hitl else 'none'}")
     logger.debug(f"Middleware:          {run_mw}")
     logger.debug(f"Pi Agent:            {config[Args.RUN_PI_AGENT]}")
     logger.debug(f"Launch Sim:          {launch_sim}")
@@ -171,7 +192,14 @@ def launch_setup(context) -> list[Action]:
     )
 
     px4_sitl = px4_sitl_action(
-        airframe.id, vehicle_ns, ns_id, world, model_pose, sim_model=airframe.model
+        airframe.id,
+        vehicle_ns,
+        ns_id,
+        world,
+        model_pose,
+        sim_model=airframe.model,
+        agent_ip=agent_ip,
+        ros_domain_id=ros_domain_id,
     )
     include_sim_launch = include_launch(
         "sim",
@@ -214,8 +242,26 @@ def launch_setup(context) -> list[Action]:
     else:
         logger.debug(f"Vehicle model '{vehicle_name}' has no camera. Skipping camera bridge.")
 
-    actions.append(mode_manager)
-    actions.extend([middleware] if run_mw else [])
+    if hitl:
+        # The Pi runs both the mission and the middleware
+        actions.append(
+            ExecuteProcess(
+                cmd=pi_command(
+                    hitl,
+                    mission_path,
+                    vehicle_ns,
+                    airframe.airframe_class.name,
+                    auto_launch=is_truthy(auto_launch),
+                    debug=is_truthy(debug),
+                ),
+                output="screen",
+                name=f"{vehicle_ns}_pi",
+                on_exit=Shutdown(reason=f"The mission on Pi {hitl} exited"),
+            )
+        )
+    else:
+        actions.append(mode_manager)
+        actions.extend([middleware] if run_mw else [])
     if is_truthy(config[Args.RUN_PI_AGENT]):
         agent_binary = Path(require_env("PENNAIR_MONOREPO_PATH")) / "rust/target/debug/agent"
         actions.append(
@@ -284,6 +330,11 @@ def generate_launch_description():
                 default_value="true",
                 description="If true, attempts to auto start mode manager control loop once all preflight conditions have passed",
                 choices=["true", "false", "t", "f", "0", "1"],
+            ),
+            DeclareLaunchArgument(
+                Args.HITL,
+                default_value="",
+                description="Pi to run the mission and MicroXRCEAgent on, as an ssh alias from 'pennair ssh-config', e.g. 9 or 9usb. PX4 and Gazebo stay on this machine. Empty runs everything here.",
             ),
             DeclareLaunchArgument(
                 Args.LAUNCH_SIM,

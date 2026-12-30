@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Launch the basic sim mission and verify arm, takeoff, and landing."""
+"""Launch the basic sim mission and verify arm, takeoff, and landing.
+
+Set HITL_PI to an ssh alias, e.g. HITL_PI=9usb, to run the mission on that Pi.
+"""
 
 import os
 import unittest
@@ -24,7 +27,12 @@ def generate_test_description():
     uav_sitl = include_launch(
         pkg="uav",
         launch_file="uav_sitl.launch.py",
-        launch_arguments={"airframe": "quadcopter", "mission": "basic", "headless": "true"},
+        launch_arguments={
+            "airframe": "quadcopter",
+            "mission": "basic",
+            "headless": "true",
+            "hitl": os.environ.get("HITL_PI", ""),
+        },
     )
     return launch.LaunchDescription(
         [
