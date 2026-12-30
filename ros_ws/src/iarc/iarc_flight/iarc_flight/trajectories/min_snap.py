@@ -5,7 +5,7 @@ Position is one 7-deg polynomial per leg minimizing the integral of snap^2
 yaw is cubic per leg minimizing (d^2/dt^2 yaw)^2
 Leg times T come from the mission or min_snap_time.optimize_times
 
-With fixed leg times, the optimality conditions give a banded linear system.
+With fixed leg times, solve for the interior waypoint derivatives by banded Cholesky.
 
 Adapted from:
 D. Mellinger, V. Kumar, "Minimum Snap Trajectory Generation and Control for
@@ -21,9 +21,14 @@ from typing import Literal
 import numpy as np
 from numpy.polynomial import polynomial as P
 from pydantic import BaseModel, Field, PositiveFloat, model_validator
-from scipy.linalg.lapack import dgbtrf, dgbtrs
+from scipy.linalg.lapack import dpbtrf, dpbtrs
 
 from iarc_flight.trajectories.base import Trajectory, TrajectoryPoint
+
+try:
+    from iarc_flight.trajectories import _min_snap_native as _native
+except ImportError:
+    _native = None
 
 
 class Keyframe(BaseModel):
@@ -67,82 +72,129 @@ class MinSnapConfig(BaseModel):
         return MinSnap(self, start, yaw)
 
 
-@lru_cache(maxsize=16)
-def _derivative_system(M: int, r: int):
-    """Build the fixed equation layout and normalized-time basis entries."""
-    n = 2 * r
-    leg = np.arange(M)
-    base = leg * n
-    low = np.arange(1, r)
-    high = np.arange(r, n - 1)
+@lru_cache(maxsize=8)
+def _hermite(r: int):
+    """Unit-time basis for [displacement, left derivatives, right derivatives].
 
-    # Each leg owns start conditions, two position equations, then end conditions.
-    # At interior knots the preceding leg owns continuity orders 1..r-1, and the
-    # following leg owns orders r..2r-2. At the boundaries, orders 1..r-1 are zero.
-    start = np.full((M, n - 1), -1)
-    end = np.full_like(start, -1)
-    start[:, 0], end[:, 0] = base + r - 1, base + r
-    start[0, low], end[-1, low] = low - 1, base[-1] + r + low
-    end[:-1, low] = start[1:, low] = base[:-1, None] + r + low
-    end[:-1, high] = start[1:, high] = base[1:, None] + high - r
-
-    start_leg, start_order = np.nonzero(start >= 0)
-    start_sign = np.where((start_leg > 0) & (start_order > 0), -1, 1)
-    start_basis = np.array([math.factorial(m) for m in range(n - 1)])
-    start_values = start_sign * start_basis[start_order]
-    end_order, end_coeff = np.triu_indices(n - 1, m=n)
-    end_leg, entry = np.nonzero(end[:, end_order] >= 0)
-    end_values = np.array([math.perm(j, m) for m, j in zip(end_order, end_coeff)])
-    end_order, end_coeff = end_order[entry], end_coeff[entry]
-
-    rows = np.concatenate((start[start_leg, start_order], end[end_leg, end_order]))
-    cols = np.concatenate((base[start_leg] + start_order, base[end_leg] + end_coeff))
-    legs = np.concatenate((start_leg, end_leg))
-    orders = np.concatenate((start_order, end_order))
-    values = np.concatenate((start_values, end_values[entry]))
-    bandwidth = int(np.abs(rows - cols).max())
-    return rows, cols, legs, orders, values, bandwidth
-
-
-def _solve_min_derivative(
-    w: np.ndarray, T: np.ndarray, r: int, *, gradient: bool = False
-) -> tuple[np.ndarray, np.ndarray | None]:
-    """Solve the minimum-derivative problem, optionally differentiating over leg times.
-
-    Integration by parts gives continuity of derivatives r through 2r-2 at each
-    interior knot: the position there is fixed and variations of derivatives 1
-    through r-1 are free. Together with the waypoint and rest conditions this
-    determines the minimizing degree-(2r-1) polynomials directly.
+    The left basis for derivative j is s^j/j! times (1-s)^r times the
+    truncated series of (1-s)^-r. Mirror it for the right basis. This
+    avoids inverting an ill-conditioned Vandermonde matrix at startup.
     """
-    M, D, n = len(T), w.shape[1], 2 * r
-    rows, cols, legs, orders, values, bw = _derivative_system(M, r)
-    T = np.asarray(T, dtype=float)
-    entries = values * T[legs] ** -orders
-    # LAPACK stores A[i, j] at [2*bw + i - j, j], including space for LU fill.
-    band = np.zeros((3 * bw + 1, M * n), order="F")
-    band[2 * bw + rows - cols, cols] = entries
-    rhs = np.zeros((M * n, D), order="F")
-    rhs[r - 1 :: n] = w[:-1]
-    rhs[r::n] = w[1:]
-    lu, pivots, info = dgbtrf(band, bw, bw, overwrite_ab=True)
-    if info != 0:
-        raise np.linalg.LinAlgError(f"Minimum-derivative factorization failed (LAPACK {info})")
+    n = 2 * r
+    H = np.zeros((n, n - 1))
+    for j in range(r):
+        # Build s^j (1-s)^r sum_k binom(r+k-1,k) s^k, exactly in integers.
+        left = [0] * n
+        for k in range(r - j):
+            for i in range(r + 1):
+                left[i + j + k] += (-1) ** i * math.comb(r, i) * math.comb(r + k - 1, k)
+        right = [
+            (-1) ** (j + i) * sum(math.comb(k, i) * left[k] for k in range(i, n)) for i in range(n)
+        ]
+        if j:
+            H[:, j] = np.array(left) / math.factorial(j)
+        H[:, r + j - 1 if j else 0] = np.array(right) / math.factorial(j)
 
-    c, _ = dgbtrs(lu, bw, bw, rhs, pivots, overwrite_b=True)
+    # Integration by parts gives the cost gradient at endpoint derivative i
+    # as +/- 2 (-1)^(r-1-i) p^(2r-1-i). Drop the common factor of two.
+    orders = np.tile(np.arange(1, r), 2)
+    Q = np.empty((len(orders), n - 1))
+    for row, i in enumerate(orders):
+        m = n - 1 - i
+        sign = (-1) ** int(r - 1 - i)
+        if row < r - 1:
+            Q[row] = -sign * math.factorial(m) * H[m]
+        else:
+            # Time reversal swaps endpoints and negates displacement.
+            mirror = Q[row - r + 1]
+            Q[row, 0] = -((-1) ** int(i)) * mirror[0]
+            Q[row, 1:] = np.roll(mirror[1:], r - 1) * (-1.0) ** (orders + i)
+    # T exponents of the physical gradient terms are i+j-(2r-1).
+    dQ = Q * (orders[:, None] + np.r_[0, orders] - (n - 1))
+    return H, Q, dQ, orders
+
+
+@lru_cache(maxsize=16)
+def _band_layout(r: int):
+    """Two lookup tables for the lower Cholesky band, repeated at each knot."""
+    _, Q, _, orders = _hermite(r)
+    p = r - 1
+    # Column j at knot k couples to that knot and the next. Its own block
+    # receives the right end of leg k-1 and the left end of leg k.
+    prev = np.zeros((p, 2 * p))
+    curr = np.zeros_like(prev)
+    power = np.zeros_like(prev, dtype=int)
+    for j in range(p):
+        for i in range(j, 2 * p):
+            power[j, i - j] = 2 * r - 1 - orders[i] - orders[j]
+            curr[j, i - j] = Q[i, 1 + j]
+            if i < p:
+                prev[j, i - j] = Q[p + i, 1 + p + j]
+    return power, prev, curr
+
+
+def _solve_endpoints(w: np.ndarray, T: np.ndarray, r: int, *, gradient=False):
+    """Normalized Hermite data and optionally its Jacobian with respect to T."""
+    M, D, p = len(T), w.shape[1], r - 1
+    _, Q, dQ, orders = _hermite(r)
+    if _native is not None:
+        if r == 4 and D == 3:
+            return _native.position(w, T, Q, dQ, gradient)
+        if r == 2 and D == 1:
+            return _native.yaw(w, T, Q, dQ, gradient)
+    data = np.zeros((M, 2 * p + 1, D))
+    np.subtract(w[1:], w[:-1], out=data[:, 0])
+    if M == 1 or p == 0:
+        return data, np.zeros((*data.shape, M)) if gradient else None
+
+    # Inverse powers are shared by the matrix, the load and its derivative.
+    inv = np.empty((M, 2 * r))
+    inv[:, 0] = 1
+    inv[:, 1:] = (1.0 / T)[:, None]
+    np.cumprod(inv, axis=1, out=inv)
+    power, prev, curr = _band_layout(r)
+    factors = inv[:, power]
+    band = (factors[:-1] * prev + factors[1:] * curr).reshape(-1, 2 * p).T
+    chol, info = dpbtrf(band, lower=1, overwrite_ab=True)
+    if info:
+        raise np.linalg.LinAlgError(f"Endpoint Cholesky failed (LAPACK {info})")
+
+    def solve(rhs):
+        x, info = dpbtrs(chol, rhs, lower=1, overwrite_b=True)
+        if info:
+            raise np.linalg.LinAlgError(f"Endpoint solve failed (LAPACK {info})")
+        return x
+
+    load = (-Q[:, 0] * inv[:, 2 * r - 1 - orders])[:, :, None] * data[:, :1]
+    rhs = load[:-1, p:] + load[1:, :p]
+    u = solve(rhs.reshape(-1, D)).reshape(M - 1, p, D)
+    scale = T[:, None] ** np.arange(1, r)
+    data[1:, 1:r] = u * scale[1:, :, None]
+    data[:-1, r:] = u * scale[:-1, :, None]
     if not gradient:
-        return c.reshape(M, n, D), None
+        return data, None
 
-    # A(T)c = rhs, so A dc/dT_j = -(dA/dT_j)c. Each entry depends on one leg.
-    d_rhs = np.zeros((M * n, M, D))
-    factors = orders * entries / T[legs]
-    np.add.at(d_rhs, (rows, legs), factors[:, None] * c[cols])
-    dc, _ = dgbtrs(lu, bw, bw, d_rhs.reshape(M * n, M * D), pivots)
-    return c.reshape(M, n, D), dc.reshape(M, n, M, D).transpose(0, 1, 3, 2)
+    # Differentiate K u = b. Each T_j touches at most two adjacent knots.
+    local = -(dQ @ data) * inv[:, 2 * r - orders, None]
+    drhs = np.zeros((M - 1, p, D, M), order="C")
+    k = np.arange(M - 1)
+    drhs[k, :, :, k] = local[:-1, p:]
+    drhs[k, :, :, k + 1] = local[1:, :p]
+    du = solve(drhs.reshape(-1, D * M)).reshape(M - 1, p, D, M)
+    ddata = np.zeros((*data.shape, M))
+    ddata[1:, 1:r] = du * scale[1:, :, None, None]
+    ddata[:-1, r:] = du * scale[:-1, :, None, None]
+    # Converting physical knot derivatives to s derivatives also depends on T.
+    legs = np.arange(M)
+    ddata[legs, 1:, :, legs] += data[:, 1:] * (orders / T[:, None])[:, :, None]
+    return data, ddata
 
 
 def solve_min_derivative(w: np.ndarray, T: np.ndarray, r: int) -> np.ndarray:
-    """Coeffs (M, 2r, D); leg k is sum_i c[k, i] s^i with s = (t - t_k) / T_k. r=4: snap."""
-    c, _ = _solve_min_derivative(w, T, r)
+    """Coeffs (M, 2r, D) in increasing powers of normalized leg time."""
+    data, _ = _solve_endpoints(w, np.asarray(T, float), r)
+    c = _hermite(r)[0] @ data
+    c[:, 0] = w[:-1]
     return c
 
 
@@ -164,11 +216,14 @@ class PiecewisePolynomial:
             self._d[m] = P.polyder(self.c, m, axis=1)
         return self._d[m]
 
-    def __call__(self, t: float, m: int = 0) -> np.ndarray:
-        """m-th time derivative at t (clamped to the trajectory)."""
+    def _locate(self, t: float):
         t = min(max(t, 0.0), self.knots[-1])
         k = min(np.searchsorted(self.knots, t, side="right") - 1, len(self.T) - 1)
-        s = (t - self.knots[k]) / self.T[k]
+        return k, float((t - self.knots[k]) / self.T[k])
+
+    def __call__(self, t: float, m: int = 0) -> np.ndarray:
+        """m-th time derivative at t (clamped to the trajectory)."""
+        k, s = self._locate(t)
         return P.polyval(s, self._derivative(m)[k]) / self.T[k] ** m
 
     def peak(self, m: int, per_segment: int = 50) -> float:
@@ -207,5 +262,19 @@ class MinSnap(Trajectory):
         return t >= self.total_time
 
     def sample(self, t: float) -> TrajectoryPoint:  # past the end: last keyframe, at rest
-        p = self.position
-        return TrajectoryPoint(p(t), p(t, 1), p(t, 2), float(self.yaw(t)[0]))
+        # Both polynomials share the same knots. Evaluate all three position
+        # rows in one product, reusing the first four powers for yaw.
+        k, s = self.position._locate(t)
+        t_leg = self.durations[k]
+        s2, s3 = s * s, s * s * s
+        s4, s5, s6 = s2 * s2, s2 * s3, s3 * s3
+        basis = np.array(
+            [
+                [1.0, s, s2, s3, s4, s5, s6, s6 * s],
+                [0.0, 1.0, 2 * s, 3 * s2, 4 * s3, 5 * s4, 6 * s5, 7 * s6],
+                [0.0, 0.0, 2.0, 6 * s, 12 * s2, 20 * s3, 30 * s4, 42 * s5],
+            ]
+        )
+        p, v, a = basis @ self.position.c[k]
+        yaw = float(basis[0, :4] @ self.yaw.c[k, :, 0])
+        return TrajectoryPoint(p, v / t_leg, a / (t_leg * t_leg), yaw)
