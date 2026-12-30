@@ -37,7 +37,17 @@ def record(pad, xy, heading=0, rover=1):
 
 
 def follow(
-    test, pilot, pos, yaw, *, loss=(), glitch=None, offset=(0, 0, 0), noise=None, actual_peer=None
+    test,
+    pilot,
+    pos,
+    yaw,
+    *,
+    loss=(),
+    glitch=None,
+    offset=(0, 0, 0),
+    noise=None,
+    actual_peer=None,
+    tag_range=2.45,
 ):
     """Track the target shafts with an ideal differential drive and limited field of view."""
     xy = pilot.xy + offset[:2]
@@ -61,7 +71,7 @@ def follow(
         fin_view = math.remainder(math.atan2(fin[1], fin[0]) - angle, math.tau)
         if abs(xy[1]) > 0.5 and abs(fin_view) < 0.78 and np.linalg.norm(fin) < 1.9:
             ids = [26] if xy[1] > 0 else [27]
-        if abs(view) < 0.78 and math.hypot(*xy) < 2.45:
+        if abs(view) < 0.78 and math.hypot(*xy) < tag_range:
             if xy[0] > 0.2:
                 ids += [23, 24]
             elif xy[0] < -0.36:
@@ -90,7 +100,10 @@ def follow(
         test.assertTrue(np.isfinite([left, right]).all())
         test.assertLessEqual(max(abs(left), abs(right)), 7)
         test.assertGreater(airframe_gap(xy), 0.0)
-        test.assertGreaterEqual(pilot.landing.edge_gap(xy), EDGE_RESERVE)
+        # The standard-lens planner may spend the hatched reserve. The
+        # *whole disk* must still fit, including while the rear swings.
+        boundary = 0.0 if pilot.calibration.standard_lens else EDGE_RESERVE
+        test.assertGreaterEqual(pilot.landing.edge_gap(xy), boundary)
         if pilot.peer is not None:
             test.assertGreaterEqual(math.dist(xy, pilot.peer), 0.25)
         if actual_peer is not None:
@@ -444,32 +457,59 @@ class ExchangeTests(ControllerTest):
                     calibration=Calibration(standard_lens=True),
                 )
                 self.assertGreater(math.dist(p.target, p.peer), 0.5)
-                self.assertGreater(p.landing.edge_gap(p.target), 0.21)
-                follow(self, p, pos, yaw, actual_peer=p.peer)
+                # The stop can trade a little inset for an unobstructed view.
+                # It must still clear the reserve and permit a measured return.
+                self.assertGreater(p.landing.edge_gap(p.target), EDGE_RESERVE)
+                path, now = follow(self, p, pos, yaw, actual_peer=p.peer)
                 self.assertTrue(p.ready, p.reason)
+                back = self.launch(
+                    yaw,
+                    pos,
+                    old=record(self.pad, waiting),
+                    peer=p.record(now),
+                    calibration=Calibration(standard_lens=True),
+                )
+                follow(self, back, pos, yaw, actual_peer=path[-1][1])
+                self.assertTrue(back.ready, back.reason)
 
     def test_side_on_curve_reserves_a_pivot_after_losing_the_wing(self):
         center, yaw = (-0.3929, -0.5673), math.radians(107.831)
         peer = record(self.pad, [0.9144, -0.9144], 3 * math.pi / 4)
         p = self.launch(yaw, center, peer=peer, calibration=Calibration(standard_lens=True))
-        self.assertAlmostEqual(p.reverse_switch, -0.315)
+        self.assertLess(p.reverse_switch, p.dock[0])
 
         def drop(_pilot, frame):
             return None if 7_000_000_000 <= frame[0] < 7_600_000_000 else frame
 
         path, _ = follow(self, p, center, yaw, glitch=drop)
         self.assertTrue(p.ready, p.reason)
-        self.assertGreaterEqual(min(p.landing.edge_gap(xy) for _, xy, _ in path), EDGE_RESERVE)
+        # The corner uses the hatched reserve but leaves the whole disk inside.
+        margin = min(p.landing.edge_gap(xy) for _, xy, _ in path)
+        self.assertGreater(margin, 0.045)
+        self.assertLess(margin, EDGE_RESERVE)
 
-    def test_short_exchange_rechecks_measured_park(self):
+    def test_rear_corner_exchange_rechecks_measured_park(self):
         center, yaw = (-0.280723, 0.380442), math.radians(-66.76182)
         peer = record(self.pad, [-0.9144, 0.9144], -math.pi / 4)
-        p = self.launch(yaw, center, peer=peer, calibration=Calibration(standard_lens=True))
-        self.assertLess(math.hypot(*p.target), 1.1)
-        self.assertGreaterEqual(p.landing.edge_gap(p.target), 0.181 - 1e-6)
-        path, now = follow(self, p, center, yaw)
+        config = Calibration(standard_lens=True)
+        p = self.launch(yaw, center, peer=peer, calibration=config)
+        self.assertTrue(p.transit_delivery)
+        np.testing.assert_allclose(p.landing.enu(p.target), [-0.9144, -0.9144], atol=1e-4)
+        path, now = follow(self, p, center, yaw, actual_peer=p.peer)
         self.assertTrue(p.ready, p.reason)
-        back = self.launch(yaw, center, old=peer, peer=p.record(now))
+        saved = p.record(now)
+        self.assertEqual(saved["parking_face"], "rear")
+        back = self.launch(yaw, center, old=peer, peer=saved, calibration=config)
+        np.testing.assert_allclose(back.peer, path[-1][1], atol=0.01)
+        for changes in (
+            {"parking_face": "front"},
+            {"parking_face": "other"},
+            {"tag_ids": [21, 25]},
+            {"tag_ids": [26, 27]},
+            {"tag21_to_base_map_m": [-1.0, 0.0, 0.0]},
+        ):
+            with self.assertRaises(ValueError):
+                self.launch(yaw, center, old=peer, peer={**saved, **changes}, calibration=config)
         follow(self, back, center, yaw, actual_peer=path[-1][1])
         self.assertTrue(back.ready, back.reason)
 
@@ -496,22 +536,26 @@ class ExchangeTests(ControllerTest):
             peer=record(self.pad, [0.9144, -0.9144]),
             calibration=Calibration(standard_lens=True),
         )
-        self.assertGreater(len(p.route), 1)
+        # Exercise the recorded turn, even when a new landing plan
+        # would go straight to a corner instead of this edge stop.
+        edge_target = (-0.57864, -0.78011)
         for y in (-0.715, -0.709):
             self.assertFalse(
-                p.guidance(p.storage, -0.64, y, 0.34, *p.target, True, False, p.command)
+                p.guidance(p.storage, -0.64, y, 0.34, *edge_target, True, False, p.command)
             )
             self.assertGreater(p.command[0], 0.0)
-            p.guidance(p.storage, -0.64, y, 0.34, *p.target, True, True, p.command)
+            p.guidance(p.storage, -0.64, y, 0.34, *edge_target, True, True, p.command)
             self.assertEqual(p.command[0], 0.0)
 
-    def test_oblique_wing_and_fin_open_a_longer_route(self):
+    def test_nearer_corner_beats_a_long_oblique_edge_route(self):
         center, yaw = (0.455182, 0.380986), math.radians(-98.982145)
         p = self.launch(yaw, center, calibration=Calibration(standard_lens=True))
-        self.assertGreater(np.linalg.norm(p.target), 1.10)
-        self.assertGreaterEqual(airframe_gap(p.target), 0.35)
-        follow(self, p, center, yaw)
+        np.testing.assert_allclose(p.landing.enu(p.target), [0.9042, 0.9042], atol=1e-4)
+        self.assertGreaterEqual(airframe_gap(p.target), 0.33)
+        path, now = follow(self, p, center, yaw)
         self.assertTrue(p.ready, p.reason)
+        self.assertGreaterEqual(len(p.record(now)["tag_ids"]), 2)
+        self.assertLess(math.dist(path[-1][1], p.target), 0.035)
 
     def test_pivot_near_a_wing_makes_room_before_turning(self):
         center, yaw = (0.521414, -0.534686), math.radians(83.177488)
@@ -769,12 +813,12 @@ class ExchangeTests(ControllerTest):
         self.assertGreater(left, 0)
         self.assertAlmostEqual(left + right, 0.0)
 
-    def test_short_reverse_opens_a_wider_exchange_lane(self):
+    def test_corner_stop_preserves_a_wide_exchange_lane(self):
         center, yaw = (0.584614, -0.4973055), math.radians(88.8705642)
         waiting = record(self.pad, [0.9144, 0.9144], -3 * math.pi / 4)
         config = Calibration(standard_lens=True, fallback_gap_m=0.35)
         p = self.launch(yaw, center, peer=waiting, calibration=config)
-        self.assertAlmostEqual(p.reverse_switch, -0.315, places=5)
+        np.testing.assert_allclose(p.landing.enu(p.target), [-0.6792, 0.6792], atol=1e-4)
         path, now = follow(self, p, center, yaw)
         self.assertTrue(p.ready, p.reason)
         self.assertGreaterEqual(airframe_gap(path[-1][1]), config.fallback_gap_m)
@@ -799,22 +843,18 @@ class ExchangeTests(ControllerTest):
         # A wider wing-tracked turn or the outermost parking position
         # can open a route even when the larger airframe gap is required.
         waiting = record(self.pad, [0.9144, 0.9144], -3 * math.pi / 4)
-        for center, degrees, exchange, wide_ok in (
-            ((-0.5592431, 0.5285514), -86.0366836, True, True),
-            ((-0.1511732, 0.4926457), -91.0978622, True, True),
-            ((0.1582517, 0.5813845), -99.4644018, False, False),
-            ((0.5557312, -0.5613936), 84.9661022, False, True),
-            ((-0.5213122, 0.4160633), -3.5091647, True, True),
+        for center, degrees, exchange in (
+            ((-0.5592431, 0.5285514), -86.0366836, True),
+            ((-0.1511732, 0.4926457), -91.0978622, True),
+            ((0.1582517, 0.5813845), -99.4644018, False),
+            ((0.5557312, -0.5613936), 84.9661022, False),
+            ((-0.5213122, 0.4160633), -3.5091647, True),
         ):
             yaw = math.radians(degrees)
             peer = waiting if exchange else None
             for requested in (0.12, 0.35):
                 with self.subTest(center=center, gap=requested):
                     config = Calibration(standard_lens=True, fallback_gap_m=requested)
-                    if requested == 0.35 and not wide_ok:
-                        with self.assertRaisesRegex(ValueError, "No perimeter target"):
-                            self.launch(yaw, center, peer=peer, calibration=config)
-                        continue
                     p = self.launch(yaw, center, peer=peer, calibration=config)
                     path, now = follow(self, p, center, yaw)
                     self.assertTrue(p.ready, p.reason)
@@ -880,9 +920,11 @@ class ExchangeTests(ControllerTest):
             actual_peer=[-0.71900837, 0.48903680],
         )
         self.assertTrue(p.ready, p.reason)
-        # Allow a full swing about the driven axle, but no return to the fin.
-        lateral = np.array([y for _, (x, y), _ in path if x < -0.30 and y < 0.66])
-        self.assertGreater(np.max(lateral), 0.50)
+        # Either fin can be shorter. Check progress on the chosen side,
+        # allowing for the rear swinging on each visual reacquisition.
+        lateral = np.array([abs(y) for _, (x, y), _ in path if x < -0.30])
+        # The turn onto the front face can start inside the end of a fin.
+        self.assertGreater(np.max(lateral), 0.425)
         self.assertLess(np.max(lateral - np.minimum.accumulate(lateral)), 0.09)
 
     def test_stopped_fix_recovers_a_tight_passage_at_the_fin(self):
@@ -948,15 +990,66 @@ class ExchangeTests(ControllerTest):
         follow(self, back, center, yaw, actual_peer=path[-1][1])
         self.assertTrue(back.ready, back.reason)
 
+    def test_sequential_exchange_can_reuse_the_delivery_path(self):
+        """Drive A, then load its parked fix into B. Only the stopped disk is occupied."""
+        config = Calibration(standard_lens=True)
+        for center, heading, wait, max_distance in (
+            ((0.292608, -0.588264), 150, self.wait, 3.4),
+            ((0.292608, 0.4572), 356, self.wait, 1.45),
+            ((0.67056, 0.762), 357, self.wait, 2.0),
+            ((0.158, -0.076), 214, record(self.pad, [-0.9144, -0.9144], math.pi / 4), 1.45),
+        ):
+            with self.subTest(heading=heading):
+                yaw = math.radians(math.remainder(-90 - heading, 360))
+                out = self.launch(yaw, center, peer=wait, calibration=config)
+                start_b = out.peer.copy()
+                path, now = follow(self, out, center, yaw, actual_peer=start_b)
+                self.assertTrue(out.ready, out.reason)
+                stop_a = path[-1][1].copy()
+                if heading == 356:
+                    # No loop around the aircraft just to reach the north face.
+                    self.assertTrue((out.landing.enu(stop_a) > 0.8).all())
+                back = self.launch(yaw, center, old=wait, peer=out.record(now), calibration=config)
+                self.assertLess(math.dist(back.peer, stop_a), 0.045)
+                route = np.vstack([back.xy, back.route, back.dock[:2]])
+                self.assertLess(np.linalg.norm(np.diff(route, axis=0), axis=1).sum(), max_distance)
+                returned, _ = follow(self, back, center, yaw, actual_peer=stop_a)
+                self.assertTrue(back.ready, back.reason)
+                if heading in (150, 357):
+                    self.assertLess(
+                        min(out.landing.edge_gap(p) for _, p, _ in path + returned), EDGE_RESERVE
+                    )
+                if heading == 357:
+                    # Exclude the shared dock. Both tracks visit the same
+                    # patch of pavement, but at separate times.
+                    a = np.array([p for _, p, _ in path if math.dist(p, DOCK[:2]) > 0.25])
+                    b = np.array([p for _, p, _ in returned if math.dist(p, DOCK[:2]) > 0.25])
+                    self.assertLess(np.min(np.linalg.norm(a[:, None] - b, axis=2)), 0.05)
+
+    def test_short_bend_around_a_measured_stop(self):
+        # Same north landing with A already parked at the former west stop.
+        center, yaw = (0.292608, 0.4572), math.radians(-86)
+        saved = record(self.pad, [-0.4973, 0.9042], rover=0)
+        p = self.launch(
+            yaw, center, old=self.wait, peer=saved, calibration=Calibration(standard_lens=True)
+        )
+        fixed = p.peer.copy()
+        route = np.vstack([p.xy, p.route, p.dock[:2]])
+        self.assertLess(np.linalg.norm(np.diff(route, axis=0), axis=1).sum(), 1.85)
+        self.assertTrue(all(p.landing.enu(xy)[1] > center[1] for xy in route))
+        path, _ = follow(self, p, center, yaw, actual_peer=fixed)
+        self.assertTrue(p.ready, p.reason)
+        self.assertTrue(all(p.landing.enu(xy)[1] > center[1] for _, xy, _ in path))
+
     def test_sliver_open_for_both_legs(self):
-        # One gap between regular edge samples fits a sharp turn
-        # along the wing and still lets the other rover leave its corner.
+        # B used to take a long detour past the opposite fin. A can
+        # leave its lane clear by backing toward the other corner.
         center, yaw = (-0.60388009, 0.55851505), math.radians(-86.81289883)
         config = Calibration(standard_lens=True)
         waiting = record(self.pad, [0.9144, 0.9144], -3 * math.pi / 4)
         out = self.launch(yaw, center, peer=waiting, calibration=config)
-        self.assertGreater(len(out.route), 1)
-        np.testing.assert_allclose(out.landing.enu(out.target), [0.3401, 0.9382], atol=0.002)
+        self.assertLess(out.landing.enu(out.target)[0], -0.8)
+        self.assertGreater(out.landing.enu(out.target)[1], 0.8)
         path, now = follow(self, out, center, yaw)
         self.assertTrue(out.ready, out.reason)
         back = self.launch(yaw, center, old=waiting, peer=out.record(now), calibration=config)
@@ -994,7 +1087,8 @@ class ExchangeTests(ControllerTest):
             xy = base[:2] + SPAR_OFFSET
             off = math.remainder(angle - math.atan2(-xy[1], -xy[0]), math.tau)
             angles.append(off)
-            ids = [26, 21] if off < -0.40 else [26]
+            fin = 26 if xy[1] > 0 else 27
+            ids = [fin, 21] if off < -0.40 else [fin]
             return stamp, base, angle, ids
 
         follow(self, p, center, yaw, glitch=fin_only_at_center)
@@ -1070,22 +1164,21 @@ class ExchangeTests(ControllerTest):
                 self.assertTrue(p.ready, p.reason)
 
     def test_parking_around_a_peer_cutting_across_the_perimeter(self):
-        # A peer blocks the approach to the usual edge spot. Prefer
-        # a view from farther in front of the wing. At the most oblique
-        # stops the rendered cameras saw the fin but lost the spar.
+        # B occupies the old lane. A may park out in the reserve or
+        # pass a fin to reach the other face before B starts moving.
         calibration = Calibration(standard_lens=True)
-        for east, north, yaw_deg, sign, inset in [
-            (0.31180624, -0.61631103, 74.3153144, -1, 0.520),
-            (-0.25443584, -0.62287526, 107.4621512, 1, 0.520),
-            (0.65498217, 0.25801965, 158.6595594, 1, 0.435),
+        for east, north, yaw_deg, sign, goal in [
+            (0.31180624, -0.61631103, 74.3153144, -1, (1.0942, -1.0942)),
+            (-0.25443584, -0.62287526, 107.4621512, 1, (-0.9144, 0.9144)),
+            (0.65498217, 0.25801965, 158.6595594, 1, (-0.9144, 0.9144)),
         ]:
             with self.subTest(east=east):
                 center = (east, north)
                 yaw = math.radians(yaw_deg)
                 waiting = record(self.pad, [sign * 0.9144, -0.9144], math.atan2(1, -sign))
                 out = self.launch(yaw, center, peer=waiting, calibration=calibration)
-                self.assertLessEqual(out.target[0], -0.28)
-                self.assertAlmostEqual(out.landing.edge_gap(out.target), inset - 0.1, places=4)
+                np.testing.assert_allclose(out.landing.enu(out.target), goal, atol=1e-4)
+                self.assertGreaterEqual(out.landing.edge_gap(out.target), 0.024)
                 path, now = follow(self, out, center, yaw, actual_peer=out.peer)
                 self.assertTrue(out.ready, out.reason)
                 back = self.launch(
@@ -1116,29 +1209,174 @@ class ExchangeTests(ControllerTest):
                 follow(self, back, center, yaw, actual_peer=path[-1][1])
                 self.assertTrue(back.ready, back.reason)
 
-    def test_first_turn_while_still_reversing_from_the_spar(self):
-        # At this landing even the 31 mm turn would run out of pad.
-        # A needs an outward curve. B must still be able to return
-        # with A parked at the measured end of that curve.
+    def test_round_fin_when_first_corner_is_nearly_edge_on(self):
+        # The short turn to the northwest leaves the camera looking
+        # down the span. Drive around the fin to the southeast and
+        # require a fresh rear-side fix before handing off.
         center, yaw = (-0.62771908, -0.60402830), math.radians(-0.56280071)
         waiting = record(self.pad, [0.9144, 0.9144], -3 * math.pi / 4)
         with self.assertRaises(ValueError):
             self.launch(yaw, center, peer=waiting)
         config = Calibration(standard_lens=True)
         out = self.launch(yaw, center, peer=waiting, calibration=config)
-        self.assertAlmostEqual(out.reverse_switch, -0.286, places=5)
-        self.assertAlmostEqual(out.reverse_speed, 0.030, places=5)
-        # In the lane-88 camera trials a shallower view left only the fin
-        # visible. Both standard lenses kept a second print beyond 1:4.
-        self.assertGreaterEqual(-out.route[-1][0], 0.25 * abs(out.route[-1][1]))
+        self.assertTrue(out.transit_delivery)
+        self.assertLess(out.reverse_switch, -0.31)
+        self.assertGreater(len(out.route), 1)
+        np.testing.assert_allclose(out.landing.enu(out.target), [0.9144, -0.9144], atol=1e-4)
         path, now = follow(self, out, center, yaw, actual_peer=out.peer)
         self.assertTrue(out.ready, out.reason)
-        self.assertTrue(any(phase == "drive" and airframe_gap(xy) < 0.065 for phase, xy, _ in path))
+        self.assertEqual(out.record(now)["parking_face"], "rear")
+        self.assertGreaterEqual(len(out.record(now)["tag_ids"]), 2)
         self.assertGreaterEqual(min(airframe_gap(xy) for _, xy, _ in path), 0.030)
-        self.assertGreaterEqual(min(out.landing.edge_gap(xy) for _, xy, _ in path), 0.145)
+        self.assertGreaterEqual(min(out.landing.edge_gap(xy) for _, xy, _ in path), 0.10)
         back = self.launch(yaw, center, old=waiting, peer=out.record(now), calibration=config)
         follow(self, back, center, yaw, actual_peer=path[-1][1])
         self.assertTrue(back.ready, back.reason)
+
+    def test_deliver_first_even_when_the_wing_blocks_pickup(self):
+        # Plane center in feet, heading clockwise from north. B is
+        # waiting northwest. Crossing routes are separated in time.
+        setup = Calibration(standard_lens=True)
+        for east, north, heading, target in (
+            (3.69, -0.05, 356.7, (0.7842, 0.7842)),
+            (3.34, -1.86, 289, (0.8642, 0.8642)),
+            (1.47, -1.40, 174, (0.8642, -0.8642)),
+            (-1.65, 2.17, 164, (-0.9042, -0.9042)),
+            (-1.65, 2.17, 225, (-0.8642, -0.8642)),
+            (-2.62, 0.27, 298.6, (0.8642, 0.8642)),
+        ):
+            with self.subTest(heading=heading):
+                pos = np.array([east, north]) * 0.3048
+                yaw = math.radians(math.remainder(-90 - heading, 360))
+                out = self.launch(yaw, pos, peer=self.wait, calibration=setup)
+                self.assertEqual(out.delivery_only, heading == 225)
+                np.testing.assert_allclose(out.landing.enu(out.target), target, atol=1e-4)
+                with self.assertRaisesRegex(ValueError, "confirmed delivery"):
+                    out.record(1)
+                path, now = follow(self, out, pos, yaw, actual_peer=out.peer)
+                self.assertTrue(out.ready, out.reason)
+                file = out.save(now, self.folder.name)
+                saved = json.loads(file.read_text())
+                actual = out.landing.enu(path[-1][1])
+                self.assertLess(math.dist(actual, saved["parked_enu_m"]), 0.02)
+                if heading == 225:
+                    with self.assertRaisesRegex(ValueError, "No clear approach"):
+                        self.launch(yaw, pos, old=self.wait, peer=saved, calibration=setup)
+                    self.assertEqual(json.loads(file.read_text()), saved)
+                    continue
+                if heading == 298.6:
+                    self.assertTrue(out.transit_delivery)
+                    self.assertEqual(saved["parking_face"], "rear")
+                back = self.launch(yaw, pos, old=self.wait, peer=saved, calibration=setup)
+                follow(self, back, pos, yaw, actual_peer=path[-1][1])
+                self.assertTrue(back.ready, back.reason)
+
+    def test_one_delayed_wing_outlier_cannot_renew_odometry_at_the_rim(self):
+        a = self.launch(calibration=Calibration(standard_lens=True))
+        a.transit_delivery, a.phase, a.edge_floor = True, "drive", 0.0
+        a.xy, a.yaw = np.array([-0.36, -1.112]), -math.pi / 2
+        t = a.tracker
+        t.dt, t.last_turn, t.last_travel = 0.1, 0.0, -0.005
+        t.first_fix, t.last_fix, t.missing_m = True, 1.0, 0.05
+        original = a.xy.copy()
+        base = np.r_[[-0.36, -1.120] - SPAR_OFFSET, -0.0644]
+        fix = (1_100_000_000, base, a.yaw, [20])
+        self.assertIsNone(t.correct(a, 1.2, None, fix, 0.1))
+        np.testing.assert_array_equal(a.xy, original)
+        self.assertEqual((t.last_fix, t.missing_m), (1.0, 0.05))
+        self.assertEqual(t.last_seen_stamp, fix[0])
+        second = (1_200_000_000, base, a.yaw, [20])
+        with self.assertRaisesRegex(ValueError, "crosses a clearance margin"):
+            t.correct(a, 1.3, None, second, 0.1)
+
+    def test_distant_parking_retry_requires_another_stationary_pair_window(self):
+        a = self.launch(
+            math.radians(111.432593),
+            (0.5053764, 1.2192),
+            peer=self.wait,
+            calibration=Calibration(standard_lens=True),
+        )
+        a.xy = a.target - [0.0, 0.08]
+        a.yaw = math.atan2(-a.xy[1], -a.xy[0])
+        a.delivery.samples.append(None)
+        t = a.tracker
+        self.assertFalse(t.pivot_for_stop(a, a.target + [0.0, 0.08]))
+        self.assertTrue(t.pivot_for_stop(a, a.xy))
+        self.assertFalse(a.delivery.samples)
+        self.assertIsNone(t.last_pair)
+        self.assertFalse(t.pivot_for_stop(a, a.xy))
+        with self.assertRaisesRegex(ValueError, "No confirmed delivery stop"):
+            a.record(10.0)
+
+    def test_side_exit_when_the_straight_stop_cannot_clear_the_dock(self):
+        # Full-pad draw 8341. B cannot return. A has less than 1 mm
+        # to the north edge, but pivoting away from it opens a path.
+        center = (-0.3714968265, 0.8684268012)
+        yaw = math.radians(-63.439725386)
+        config = Calibration(standard_lens=True)
+        a = self.launch(yaw, center, peer=self.wait, calibration=config)
+        self.assertTrue(a.delivery_only)
+        self.assertLess(a.landing.edge_gap(a.xy), 0.001)
+        self.assertGreaterEqual(math.dist(a.target, a.dock[:2]), 0.206)
+        self.assertGreater(abs(a.target[1]), 0.19)
+        self.assertGreaterEqual(a.landing.edge_gap(a.target), 0)
+        with self.assertRaisesRegex(ValueError, "confirmed delivery"):
+            a.record(1.0)
+
+        # Draw 39 offers only short exits. Stay with the straight stop
+        # when a lateral move would still leave A in front of the dock.
+        center = (-0.9487597935, 0.8171515550)
+        yaw = math.radians(-55.713634221)
+        a = self.launch(yaw, center, peer=self.wait, calibration=config)
+        self.assertTrue(a.delivery_only)
+        self.assertLess(abs(a.target[1]), 0.035)
+        self.assertGreater(a.landing.edge_gap(a.target), 0.002)
+
+    def test_edge_landings_can_stop_short_of_a_blind_diagonal(self):
+        # Random-pad edge placements 354, 469 and 513. The far corner
+        # lost the prints. Check the new view and both drives, including
+        # B's final pivot around the *recorded* park.
+        config = Calibration(standard_lens=True)
+        for east, north, yaw_deg in (
+            (0.863528875, 1.2192, 131.049978),
+            (1.2192, -0.844479582, 41.055066),
+            (1.2192, 0.954121691, -28.447986),
+        ):
+            with self.subTest(yaw=yaw_deg):
+                center, yaw = (east, north), math.radians(yaw_deg)
+                a = self.launch(yaw, center, peer=self.wait, calibration=config)
+                self.assertFalse(a.delivery_only)
+                self.assertLess(math.hypot(*a.target), 2.0)
+                self.assertGreater(math.dist(a.target, a.dock[:2]), 0.35)
+                path, now = follow(self, a, center, yaw, actual_peer=a.peer)
+                self.assertTrue(a.ready, a.reason)
+                saved = a.record(now)
+                b = self.launch(yaw, center, old=self.wait, peer=saved, calibration=config)
+                if math.hypot(*b.xy) > 2.45:
+                    # The far diagonal puts B outside this fixture's normal
+                    # tag range. No blind escape is allowed. Run the drive
+                    # again with a visible pair, as in the rendered lens test.
+                    scan, _ = follow(self, b, center, yaw, actual_peer=path[-1][1])
+                    self.assertEqual(b.reason, "Cannot reacquire aircraft from parked pose")
+                    self.assertTrue(all(phase in ("acquire", "hold") for phase, _, _ in scan))
+                    b = self.launch(yaw, center, old=self.wait, peer=saved, calibration=config)
+                follow(self, b, center, yaw, actual_peer=path[-1][1], tag_range=2.85)
+                self.assertTrue(b.ready, b.reason)
+
+    def test_measured_clearing_stop_beside_the_wing(self):
+        # A parked beside the spar with 30 mm of space. B can drive
+        # straight in. A footprint actually touching the wing still fails.
+        config = Calibration(standard_lens=True)
+        waiting = record(self.pad, [-0.90, 0], 0)
+        for x in (-0.280, -0.275):
+            saved = record(self.pad, [x, 0.39], rover=0)
+            b = self.launch(old=waiting, peer=saved, calibration=config)
+            follow(self, b, (0, 0), 0, actual_peer=b.peer)
+            self.assertTrue(b.ready, b.reason)
+        with self.assertRaisesRegex(ValueError, "Parked rover overlaps"):
+            self.launch(
+                old=waiting, peer=record(self.pad, [-0.245, 0.39], rover=0), calibration=config
+            )
 
     def test_last_exit_still_requires_room_at_release(self):
         config = Calibration(standard_lens=True)
@@ -1148,10 +1386,14 @@ class ExchangeTests(ControllerTest):
         self.assertTrue((abs(p.landing.enu(p.target)) > 0.90).all())
         follow(self, p, center, yaw)
         self.assertTrue(p.ready, p.reason)
-        # Moving the aircraft 30 mm towards the edge leaves the
-        # starting position inside the release margin.
+        # Enter the preference band, then test an actual overhang.
+        tight = center[0] - 0.030, center[1]
+        p = self.launch(yaw, tight, calibration=config)
+        path, _ = follow(self, p, tight, yaw)
+        self.assertTrue(p.ready, p.reason)
+        self.assertLess(min(p.landing.edge_gap(xy) for _, xy, _ in path), EDGE_RESERVE)
         with self.assertRaisesRegex(ValueError, "reverse"):
-            self.launch(yaw, (center[0] - 0.030, center[1]), calibration=config)
+            self.launch(yaw, (center[0] - 0.20, center[1]), calibration=config)
 
     def test_staging_at_the_diagonal_edge(self):
         # With this heading the 45.5 mm straight misses the moving
@@ -1170,6 +1412,41 @@ class ExchangeTests(ControllerTest):
         self.assertTrue(back.ready, back.reason)
         self.assertGreaterEqual(min(back.landing.edge_gap(xy) for _, xy, _ in trace), 0.145)
         np.testing.assert_allclose(trace[-1][1], back.dock[:2], atol=0.020)
+
+    def test_last_straight_inside_south_rim(self):
+        # A ends in the southeast. At this landing even a 22 mm approach
+        # would put B's rear outside the pad, but a 14 mm straight fits.
+        center = (-0.1644460423, -0.8542405626)
+        yaw = math.radians(117.70332975)
+        config = Calibration(standard_lens=True)
+        waiting = record(self.pad, [0.9144, 0.9144], -3 * math.pi / 4)
+        out = self.launch(yaw, center, peer=waiting, calibration=config)
+        np.testing.assert_allclose(out.landing.enu(out.target), [0.9042, -0.9042], atol=1e-5)
+        self.assertAlmostEqual(out.reverse_speed, 0.012, places=5)
+        self.assertAlmostEqual(out.reverse_switch, -0.282, places=5)
+        path, _ = follow(self, out, center, yaw, offset=(0, 0.018, 0), actual_peer=out.peer)
+        self.assertTrue(out.ready, out.reason)
+        self.assertGreater(min(out.landing.edge_gap(xy) for _, xy, _ in path), 0)
+        parked = record(self.pad, out.landing.enu(out.target), rover=0)
+        back = self.launch(yaw, center, old=waiting, peer=parked, calibration=config)
+        self.assertLess(back.landing.edge_gap(back.dock[:2] - [0.022, 0]), 0)
+        self.assertAlmostEqual(math.dist(back.route[-1], back.dock[:2]), 0.014, places=5)
+        self.assertGreater(back.landing.edge_gap(back.route[-1]), 0)
+        self.assertLess(back.landing.edge_gap(back.route[-1]), 0.005)
+
+    def test_exchange_can_use_the_last_capture_pass_before_release(self):
+        # The approach at the dock's own wing gap was available to B
+        # after A parked but the exchange forecast never tested it.
+        center, yaw = (-0.7239261268, -0.6736857215), math.radians(16.09537588)
+        config = Calibration(standard_lens=True)
+        waiting = record(self.pad, [0.9144, 0.9144], -3 * math.pi / 4)
+        out = self.launch(yaw, center, peer=waiting, calibration=config)
+        east, north = out.landing.enu(out.target)
+        self.assertLess(max(east, north), -1.0)
+        parked = record(self.pad, [east, north], math.pi / 4, rover=0)
+        back = self.launch(yaw, center, old=waiting, peer=parked, calibration=config)
+        self.assertGreater(len(back.route), 1)
+        self.assertGreaterEqual(back.landing.edge_gap(back.route[-1]), 0)
 
     def test_recheck_corner_cut_at_smallest_approach_margin(self):
         # The front corner and the pad edge close the wider corridor.
@@ -1198,9 +1475,15 @@ class ExchangeTests(ControllerTest):
         path, _ = follow(self, back, (0, 0), 0)
         self.assertTrue(back.ready, back.reason)
         self.assertGreaterEqual(min(back.landing.edge_gap(xy) for _, xy, _ in path), 0.145)
-        too_close = record(self.pad, [-0.976, 0.9144], -math.pi / 4)
-        with self.assertRaisesRegex(ValueError, "approach"):
-            self.launch(old=too_close, calibration=config)
+        # Stopped in the strip, with only 5.2 mm between the disk and edge.
+        close = record(self.pad, [-1.114, 0.9144], -math.pi / 4)
+        back = self.launch(old=close, calibration=config)
+        path, _ = follow(self, back, (0, 0), 0)
+        self.assertTrue(back.ready, back.reason)
+        self.assertLess(back.landing.edge_gap(path[0][1]), 0.006)
+        outside = record(self.pad, [-1.13, 0.9144], -math.pi / 4)
+        with self.assertRaisesRegex(ValueError, "outside"):
+            self.launch(old=outside, calibration=config)
 
     def test_short_reverse_uses_the_near_corner(self):
         # A longer fixed reverse blocks the only turn away from this edge.
@@ -1249,7 +1532,14 @@ class ExchangeTests(ControllerTest):
         # partner when the gear side or a close wing fills the image.
         center, yaw = (0.65409946, -0.33043719), math.radians(-161.50875122)
         waiting = record(self.pad, [0.9144, -0.9144], 3 * math.pi / 4)
-        p = self.launch(yaw, center, old=waiting, calibration=Calibration(standard_lens=True))
+        # The wider lane goes past the rear spar. The standard-lens
+        # shortcut sees the fin instead. Exercise both actual routes.
+        for standard, expected in ((False, {20, 21, 24}), (True, {26, 21})):
+            with self.subTest(standard=standard):
+                self.check_isolated_tracks(center, yaw, waiting, standard, expected)
+
+    def check_isolated_tracks(self, center, yaw, waiting, standard, expected):
+        p = self.launch(yaw, center, old=waiting, calibration=Calibration(standard_lens=standard))
         observed = set()
         step = p.step
 
@@ -1267,7 +1557,7 @@ class ExchangeTests(ControllerTest):
         p.step = mask_partner
         follow(self, p, center, yaw)
         self.assertTrue(p.ready, p.reason)
-        self.assertTrue({20, 21, 24}.issubset(observed))
+        self.assertTrue(expected.issubset(observed), observed)
 
     def test_unbounded_search_does_not_allow_blind_capture(self):
         p = self.launch(pos=(0.93, -0.71), old=self.wait)

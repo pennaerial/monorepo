@@ -3,6 +3,7 @@
 import math
 import sys
 import unittest
+from io import StringIO
 from itertools import cycle
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -15,6 +16,7 @@ from test_payload_parking import MOUNT, PKG, ROOT, ControllerTest, aircraft, sur
 sys.path.insert(0, str(ROOT / "analysis/delivery-replay"))
 
 # isort: split
+from landing_lab import samples
 from mission import MODEL, support_gap, time_budget
 from mount import board_points, extrinsics
 from payload.capture import capture_pose
@@ -27,6 +29,32 @@ from worker import Worker
 
 
 class TimingTests(unittest.TestCase):
+    def test_exchange_replay_requires_two_separate_stopped_drives(self):
+        trial = {"landing_enu_deg": [0, 0, 0], "target_enu_m": [0.9, 0.9]}
+        legs = {name: {"elapsed_s": 0.2, "goal_error_mm": 0} for name in ("delivery", "capture")}
+
+        def replay(start=300_000_000, left=0, right=0):
+            data = (
+                "leg,tick_ns,left_rad_s,right_rad_s,east_m,north_m,estimate_x,estimate_y,"
+                "yaw_error_deg,phase,tags,accepted\n"
+                "delivery,100000000,-1,-1,-0.28,0,-0.28,0,0,reverse,[21],True\n"
+                f"delivery,200000000,{left},0,0.9,0.9,0.9,0.9,0,ready,[21],True\n"
+                f"capture,{start},1,1,-0.9,0.9,-0.9,0.9,0,transit,[20],True\n"
+                f"capture,{start + 100_000_000},0,{right},-0.28,0,-0.28,0,0,ready,[21],True\n"
+            )
+            with patch("pathlib.Path.open", return_value=StringIO(data)):
+                return samples(ROOT, trial, legs)
+
+        # A and B use the same dock at different times.
+        path = replay()
+        self.assertEqual(path[0][:2], path[-1][:2])
+        for start in (100_000_000, 200_000_000):
+            with self.assertRaisesRegex(ValueError, "Overlapping"):
+                replay(start=start)
+        for wheels in ({"left": 1}, {"right": -1}):
+            with self.assertRaisesRegex(ValueError, "Missing final wheel stop"):
+                replay(**wheels)
+
     def test_service_and_transport_dont_consume_future_images(self):
         worker = Worker(15, {"all": cycle([50_000_000])}, 500)
         for t in (100, 150, 175, 200):
@@ -469,6 +497,33 @@ class TrackingTests(ControllerTest):
         t.last_fix = 1.3
         self.assertAlmostEqual(t.parking_view(p, 1.3, 0.0), -0.35)
 
+    def test_stop_reverse_coast_before_scanning_beside_waiting_rover(self):
+        p = self.launch()
+        p.phase = "drive"
+        p.xy = np.array([-0.55, 0.10])
+        p.yaw = 0.0
+        p.peer = p.xy + [-0.31, 0.0]
+        t = p.tracker
+        t.dt = 0.1
+        t.command = (-5.0, -5.0)
+        # A lost wing requests an in-place turn. With the waiting rover
+        # behind us both wheels should brake at the normal ramp rate.
+        left, right = t.drive(p, 0.0, 1.1)
+        self.assertAlmostEqual(left, -3.8)
+        self.assertAlmostEqual(right, -3.8)
+        for _ in range(5):
+            left, right = t.drive(p, 0.0, 1.1)
+        self.assertLess(left, 0)
+        self.assertAlmostEqual(left, -right)
+        # Once alongside the other rover, or moving away from it,
+        # keep the turn instead of repeatedly stopping in the passage.
+        for peer_offset in ([0.31, 0.0], [-0.05, -0.31]):
+            with self.subTest(peer=peer_offset):
+                p.peer = p.xy + peer_offset
+                t.command = (-5.0, -5.0)
+                left, right = t.drive(p, 0.0, 1.1)
+                self.assertLess(left, right)
+
     def test_adjustment_requires_agreement_and_never_repeats(self):
         p = self.borderline_stop()
         self.assertAlmostEqual(p.tracker.adjustment_distance(p, p.xy), 0.032)
@@ -478,7 +533,8 @@ class TrackingTests(ControllerTest):
 
     def test_shorter_correction_preserves_coasting_room(self):
         p = self.borderline_stop()
-        p.landing = self.launch(xy=(-0.042, 0), gap=0.12).landing
+        # Place the same marginal stop against the physical drive limit.
+        p.landing = self.launch(xy=(-0.162, 0), gap=0.12).landing
         travel = p.tracker.adjustment_distance(p, p.xy)
         self.assertAlmostEqual(travel, 0.026)
         self.assertFalse(p.tracker.clear(p, p.xy - [0.032 + 0.008, 0]))
@@ -646,8 +702,10 @@ class TrackingTests(ControllerTest):
     def test_configured_floor_keeps_capture_corridor(self):
         peer = record(survey(), [0.9144, 0.9144], -3 * math.pi / 4)
         args = ([-0.0361971, 0.113246], math.radians(-73.17879), peer)
-        with self.assertRaisesRegex(ValueError, "No perimeter"):
-            self.launch(*args)
+        wide = self.launch(*args)
+        self.assertGreaterEqual(wide.park_gap_m, PARK_GAP)
+        follow(self, wide, args[0], args[1], actual_peer=wide.peer)
+        self.assertTrue(wide.ready, wide.reason)
         p = self.launch(*args, gap=0.65)
         self.assertEqual(p.park_gap_m, 0.65)
         self.assertGreater(airframe_gap(p.target), 0.68)
@@ -666,28 +724,33 @@ class TrackingTests(ControllerTest):
         self.assertGreaterEqual(wide.park_gap_m, 0.65)
 
         args = ([0.20, 0.20], math.radians(-116), peer)
-        with self.assertRaisesRegex(ValueError, "No perimeter"):
-            self.launch(*args, gap=0.65)
+        farther = self.launch(*args, gap=0.65)
+        self.assertGreaterEqual(farther.park_gap_m, 0.65)
+        follow(self, farther, args[0], args[1], actual_peer=farther.peer)
+        self.assertTrue(farther.ready, farther.reason)
         p = self.launch(*args, gap=Calibration().fallback_gap_m)
-        self.assertEqual(p.park_gap_m, 0.35)
-        self.assertGreaterEqual(airframe_gap(p.target), 0.38)
-        self.assertLess(airframe_gap(p.target), 0.68)
+        # With room around the fin, the default can reach the same
+        # corner even though the configured minimum is smaller.
+        np.testing.assert_allclose(p.target, farther.target, atol=1e-4)
+        self.assertGreaterEqual(airframe_gap(p.target), 0.68)
         self.assertGreater(p.landing.edge_gap(p.target), 0.18)
 
     def test_close_stop_turns_for_a_second_tag_before_saving(self):
-        # Both north-facing stops now have room for a 350 mm gap.
-        # Farther up the pad the reverse needs an intermediate turn.
+        # North-facing departures can reach a corner on a single arc.
         for north in (0.53, 0.54, 0.56):
             wide = self.launch((0, north), -math.pi / 2, gap=0.35)
             self.assertGreaterEqual(airframe_gap(wide.target), 0.38)
             follow(self, wide, (0, north), -math.pi / 2)
             self.assertTrue(wide.ready, wide.reason)
-        self.assertGreater(len(wide.route), 1)
+        self.assertGreater(np.min(np.abs(wide.landing.enu(wide.target))), 0.85)
 
-        # At this oblique landing only the close stop fits.
+        # The band makes a wider stop possible on the same landing.
         center, yaw = (-0.32827869, 0.6852252), -1.07701613
-        with self.assertRaisesRegex(ValueError, "No perimeter"):
-            self.launch(center, yaw, gap=0.35)
+        wide = self.launch(center, yaw, gap=0.35)
+        self.assertGreaterEqual(wide.park_gap_m, 0.35)
+        path, _ = follow(self, wide, center, yaw)
+        self.assertTrue(wide.ready, wide.reason)
+        self.assertLess(min(wide.landing.edge_gap(xy) for _, xy, _ in path), EDGE_RESERVE)
 
         def narrow_view(_pilot, vision):
             angle = vision[2]

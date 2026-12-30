@@ -49,11 +49,17 @@ struct Geometry {
 };
 
 constexpr float RESERVE = 0.12f;
-// Live guards. Planning can request extra room and retry with less.
-constexpr float DRIVE_EDGE = RESERVE + 0.025f;
-constexpr float PEER_DISTANCE = 0.27f;  // Center to center.
+// The hatched band is preferred parking space to leave free. The surveyed
+// pad boundary is measured from the rim of the rover, never its center.
+constexpr float EDGE_ALLOWANCE = 0.025f;
+constexpr float DRIVE_EDGE = RESERVE + EDGE_ALLOWANCE;  // Preferred planning inset.
+constexpr float PEER_DISTANCE = 0.27f;                  // Center to center.
 constexpr float TRANSIT_GAP = 0.065f;
-// Extra planning room. The preflight search keeps at least 10 mm beyond the live transit guard.
+constexpr float SWING_GAP = 0.016f;      // Preferred pivot clearance for a narrow passage.
+constexpr float MIN_BODY_GAP = 0.006f;   // Experimental lower bound for either disk.
+constexpr float CLOSE_TRANSIT = 0.035f;  // Same nominal rim gap as the dock.
+// Preferred approach margin. A constrained approach can use a smaller
+// one when the full body and offset axle still clear the aircraft.
 constexpr float NARROW_GAP = 0.095f;
 constexpr float SHORT_RANGE = 1.10f;
 constexpr float STANDARD_GAP = 0.35f;
@@ -67,6 +73,8 @@ struct Limits {
   float capture_range = 0.f;
   float fallback_gap = RESERVE;
   bool track_wing = false;
+  // Experimental tight-release geometry. Opt in after measuring the loaded rover.
+  bool compact_delivery = false;
 };
 
 // A stationary rover is an obstacle for the entire maneuver. Only one drives at a time.
@@ -82,8 +90,9 @@ struct Route {
 };
 
 constexpr float RADIUS = 0.10f;
-// The release pose and first turn need the footprint, edge reserve
-// and an allowance for the position at release. Also used by the map.
+constexpr float NEAR_PEER = 2 * RADIUS + MIN_BODY_GAP;
+// Preferred clearance at release and the first turn. The standard-lens
+// fallback can spend this reserve down to the physical rim.
 constexpr float DOCK_EDGE_GAP = RESERVE + 0.035f;
 constexpr float EARLY_REVERSE_X = -0.325f;
 constexpr float SHORT_REVERSE_X = -0.311f;
@@ -99,7 +108,10 @@ enum class ParkChoice {
   EDGE_ROUTE,
   EDGE_VIEW,
   EDGE_SPACE,
-  EDGE_REFINED
+  EDGE_REFINED,
+  RETURN_LANE,
+  EDGE_BAND,
+  CLEAR_DOCK
 };
 constexpr float TAU = 6.283185307f;
 Point direction(float yaw);
@@ -151,6 +163,14 @@ public:
       Geometry geometry = {},
       Limits limits = {}
   );
+  bool delivery_only() const
+  {
+    return delivery_only_;
+  }
+  bool transit_delivery() const
+  {
+    return transit_delivery_;
+  }
   const Route& route() const
   {
     return route_;
@@ -185,8 +205,15 @@ public:
   {
     return choice_;
   }
-  // Warn the operator when a narrow pad or an obstructed turn needed
-  // the smallest planning margins. The motion guards are unchanged.
+  // Report a route that needs the outer band or the smallest turn clearances.
+  float moving_edge() const
+  {
+    return edge_floor_;
+  }
+  bool close_pass() const
+  {
+    return close_pass_;
+  }
   bool tight_clearance() const
   {
     return tight_lane_;
@@ -195,14 +222,28 @@ public:
   {
     // On the last, shortest exit the normal ramp can use most of the
     // available travel. Creep so the pivot can start before the edge.
+    // A lateral release error can put the rear closer to the pad edge
+    // than the nominal dock. Leave room for yaw and the wheel ramp.
+    if (transit_delivery_) {
+      return reverse_x_ > EARLY_REVERSE_X || edge_gap(reverse_end()) < EDGE_ALLOWANCE ? 0.018f : 0.055f;
+    }
+    if (reverse_x_ == FINAL_REVERSE_X && edge_gap(dock_.xy) < EDGE_ALLOWANCE) {
+      return 0.012f;
+    }
     const bool creep = reverse_x_ > EARLY_REVERSE_X || edge_gap(reverse_end()) < RESERVE + 0.080f;
     return creep ? 0.030f : 0.071f;
   }
   float reverse_switch() const
   {
+    if (transit_delivery_) {
+      return std::min(dock_.xy.x, reverse_x_ + (reverse_speed() < 0.03f ? 0.003f : 0.008f));
+    }
     // Leave 8 mm for the ramp at the example dock. A closer
     // release still has to reach the same side of the front face.
     if (reverse_x_ == FINAL_REVERSE_X) {
+      if (edge_gap(dock_.xy) < EDGE_ALLOWANCE) {
+        return std::min(-0.280f, dock_.xy.x - 0.002f);
+      }
       return std::min(-0.284f, dock_.xy.x - 0.006f);
     }
     // Brake 20 mm before the 31 mm turn in very little space.
@@ -224,8 +265,17 @@ public:
   }
 
 private:
+  bool plan_delivery();
+  bool transit_parking(bool corners_only);
+  Point inset_corner(int i, float inset) const;
+  bool preferred_parking();
   bool search_parking(bool& can_exit, bool last_exit = false);
-  bool setup(const Point (&corners)[4], Pose dock, Parked other, Geometry geometry, Limits limits);
+  bool flexible_parking(bool have_plan);
+  bool open_approach(Point start, Parked other, Route& route, float forecast, float bound, bool tightest_only = false)
+      const;
+  bool choose_approach(Point start, Parked other, Route& route);
+  bool
+  setup(const Point (&corners)[4], Pose dock, Parked other, Geometry geometry, Limits limits, bool delivery = false);
   bool
   plan(float minimum_gap, std::uint8_t* unreachable, bool corners_only, float offset, float forecast, bool& turn_room);
   float backing_angle() const;
@@ -240,16 +290,47 @@ private:
       Route& route,
       float margin,
       const Route* stages = nullptr,
-      bool shortest = false
+      bool shortest = false,
+      float channel = -1.f
   ) const;
   bool backing_clear(Point a, Point b, Parked obstacle, float pass, float edge = RESERVE + 0.035f) const;
-  bool turn_fits(Point start, Point waypoint, bool last) const;
+  bool turn_fits(Point start, Point waypoint, bool last, bool flexible = false) const;
   bool reverses_course(Point p, Point to) const;
   bool rejoin(Point p, Point axle);
   bool approach(Point start, Parked other, Route& route) const;
-  bool both_sides_blocked(Point start, Point peer, float pass) const;
+  bool both_sides_blocked(
+      Point start,
+      Point peer,
+      float pass,
+      float wing = 0.f,
+      float margin = DRIVE_EDGE,
+      float bound = 100.f
+  ) const;
   bool approach_with_pass(Point start, Parked other, Route& route, float pass, bool last_pass = false) const;
   bool clear(Point p, float edge, float frame) const;
+  // In a narrow corridor a sideways pivot may need the clearance
+  // normally reserved for docking. The footprint is included in gap().
+  float transit_gap() const
+  {
+    return open_lane_ ? CLOSE_TRANSIT : TRANSIT_GAP;
+  }
+  // A scan on the offset axle can use part of the free space left by
+  // the planned chord. Keep a positive margin outside the full footprint.
+  float peer_limit() const
+  {
+    return close_pass_ ? NEAR_PEER : PEER_DISTANCE;
+  }
+  float swing_gap() const
+  {
+    if (close_pass_) {
+      return MIN_BODY_GAP;
+    }
+    return open_lane_ ? SWING_GAP : TRANSIT_GAP;
+  }
+  float turn_edge() const
+  {
+    return open_lane_ ? edge_floor_ : DRIVE_EDGE;
+  }
   bool open_space(Point axle) const;
   Point stage_target(Point axle, Point waypoint, bool narrow) const;
   Point turn_target(Point point, float room, float limit) const;
@@ -278,6 +359,11 @@ private:
   bool rejoining_ = false;
   bool tight_lane_ = false;
   bool last_try_ = false;
+  bool open_lane_ = false;
+  float edge_floor_ = DRIVE_EDGE;
+  bool delivery_only_ = false;
+  bool transit_delivery_ = false;
+  bool close_pass_ = false;
   bool returning_ = false;
   Phase resume_ = Phase::TRANSIT;
   int64_t phase_start_ = 0;

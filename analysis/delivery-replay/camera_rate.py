@@ -271,9 +271,17 @@ def run(args, folder, recording):
         initial_heading = waiting["parked_heading_enu_rad"]
     old_id = waiting["payload_id"]
     new_id = 1 - old_id
+    # A fixed start tests B beside an existing obstacle. It cannot
+    # certify that A could drive to that point or supply a handoff.
+    fixed = args.parked_a is not None
+    placed = None
+    if fixed:
+        point = np.asarray(args.parked_a)
+        placed = fixture(pad, point, math.atan2(*(center - point)[::-1]))
+        placed["payload_id"] = new_id
     solo_capture = args.solo and args.leg == "capture"
     solo_delivery = args.solo and args.leg == "delivery"
-    if recording and not solo_delivery:
+    if args.out and not solo_delivery:
         (args.out / "waiting.json").write_text(json.dumps(waiting, indent=2) + "\n")
     error = {
         "center": (0, 0, 0),
@@ -287,6 +295,7 @@ def run(args, folder, recording):
         landing_enu_deg=[east, north, degrees],
         support_clearance_m=support_gap(pad, center, yaw),
         camera=args.camera,
+        post_release=args.post_release,
         tracked=args.tracked,
         fallback_gap_m=args.fallback_gap,
         rear_mu=args.rear_mu,
@@ -308,6 +317,7 @@ def run(args, folder, recording):
         drop=args.drop,
         drop_leg=args.drop_leg,
         waiting_enu_m=None if solo_delivery else initial.tolist(),
+        parked_a_m=args.parked_a,
         solo=args.solo,
         workload=str(args.workload) if args.workload else None,
         mips=args.mips,
@@ -316,23 +326,26 @@ def run(args, folder, recording):
         phase_ms=args.phase_ms,
         delay_ms=args.delay_ms,
     )
+    # Both rovers use the selected lens and clearance profile. Rebuild B's
+    # route with the measured parked record when A finishes.
+    calibration = Calibration(standard_lens=args.tracked, fallback_gap_m=args.fallback_gap)
     try:
         initial_pilot = prepare(
             lib,
             pad,
             center,
             yaw,
-            payload_id=old_id if solo_capture else new_id,
-            parked=waiting if solo_capture else None,
-            peer=None if args.solo else waiting,
-            calibration=Calibration(standard_lens=args.tracked, fallback_gap_m=args.fallback_gap),
+            payload_id=old_id if solo_capture or fixed else new_id,
+            parked=waiting if solo_capture or fixed else None,
+            peer=placed if fixed else (None if args.solo else waiting),
+            calibration=calibration,
         )
         try:
             inside_pad(initial_pilot.landing, 0.035)
             if scenario["support_clearance_m"] < 0.035:
                 raise ValueError("Frame supports too close to a surveyed edge")
         except ValueError as exc:
-            if not args.unsupported_camera_test:
+            if not (args.unsupported_camera_test or args.post_release):
                 raise
             scenario["camera_stress_only"] = str(exc)
     except ValueError as exc:
@@ -343,12 +356,18 @@ def run(args, folder, recording):
             required_gap_m=None,
             legs=[planning_hold(exc)],
         ), []
-    release = center + rot @ (np.array(RELEASE[:2]) + [0, 0.018])
+    # Match a known, level release when testing the ground route alone.
+    # The normal landing test retains its 18 mm lateral deployment error.
+    release = center + rot @ (np.array(RELEASE[:2]) + [0, 0 if args.post_release else 0.018])
     parked_pose = initial + error[:2], initial_heading + math.radians(error[2])
     new = None
     rover_yaw = yaw
     if solo_capture:
         release, rover_yaw = parked_pose
+    elif fixed:
+        release = point
+        new = placed
+        rover_yaw = placed["parked_heading_enu_rad"]
     elif args.leg == "capture":
         release = initial_pilot.landing.enu(initial_pilot.target)
         new = fixture(pad, release, math.atan2(*(center - release)[::-1]))
@@ -384,6 +403,8 @@ def run(args, folder, recording):
         rear_mu=args.rear_mu,
         phase_ms=args.phase_ms,
     ) as world:
+        pilot = None
+        close_release = initial_pilot.peer_floor < 0.27
         if args.leg != "capture" or solo_capture:
             result, new = run_leg(
                 world,
@@ -399,11 +420,26 @@ def run(args, folder, recording):
                 recording,
             )
             legs.append(result)
-        if recording and new is not None:
+        # Commit the simulated handoff before planning B, even if B
+        # cannot drive or the camera image archive was not requested.
+        if args.out and new is not None and args.leg != "capture":
             (args.out / "parked.json").write_text(json.dumps(new, indent=2) + "\n")
         if new is not None and args.leg != "delivery":
             try:
-                pilot = prepare(lib, pad, center, yaw, payload_id=old_id, parked=waiting, peer=new)
+                pilot = (
+                    initial_pilot
+                    if fixed
+                    else prepare(
+                        lib,
+                        pad,
+                        center,
+                        yaw,
+                        payload_id=old_id,
+                        parked=waiting,
+                        peer=new,
+                        calibration=calibration,
+                    )
+                )
                 if args.leg == "exchange":
                     confirm_peer(new, pilot, telemetry(pad, center, yaw, world.ns), after_us=1)
             except ValueError as exc:
@@ -427,12 +463,28 @@ def run(args, folder, recording):
         checks = (
             score(None, world, pad, center, yaw)
             if solo_capture
-            else score(world, world.peer, pad, center, yaw)
+            else score(
+                world,
+                world.peer,
+                pad,
+                center,
+                yaw,
+                close_pass=(
+                    initial_pilot.close_pass
+                    or close_release
+                    or (args.leg == "exchange" and pilot is not None and pilot.close_pass)
+                ),
+                blocked_waiter=(
+                    args.leg == "exchange"
+                    and initial_pilot.delivery_only
+                    and not any(leg["leg"] == "capture" and leg["elapsed_s"] for leg in legs)
+                ),
+            )
         )
         info = world.sensors["info"]
     return dict(
         **scenario,
-        required_gap_m=None if solo_capture else initial_pilot.park_gap_m,
+        required_gap_m=None if solo_capture or fixed else initial_pilot.park_gap_m,
         k=list(info.intrinsics.k),
         d=list(info.distortion.k),
         target_enu_m=initial_pilot.landing.enu(initial_pilot.target).tolist(),
@@ -463,6 +515,11 @@ def main():
         action="store_true",
         help="Opt in to camera-only trials on a level fixture outside the pad support envelope",
     )
+    parser.add_argument(
+        "--post-release",
+        action="store_true",
+        help="Test ground motion from the nominal dock on a level fixture, ignoring aircraft support",
+    )
     parser.add_argument("--encoder-scale", type=float, nargs=2, default=[1.0, 1.0])
     parser.add_argument(
         "--gyro-bias", type=float, default=0.0, help="Constant z rate bias in rad/s"
@@ -484,6 +541,13 @@ def main():
         nargs=2,
         metavar=("EAST_M", "NORTH_M"),
         help="Saved rover center relative to the surveyed pad center. Apply --wait-error only to the simulated body.",
+    )
+    parser.add_argument(
+        "--parked-a",
+        type=float,
+        nargs=2,
+        metavar=("EAST_M", "NORTH_M"),
+        help="For --leg capture, hold A at this pad coordinate throughout B's drive.",
     )
     parser.add_argument(
         "--wait-error", type=float, nargs=3, metavar=("EAST_M", "NORTH_M", "YAW_DEG")
@@ -545,6 +609,10 @@ def main():
         not all(map(math.isfinite, args.waiting_enu)) or (args.solo and args.leg == "delivery")
     ):
         parser.error("Supply a finite waiting position for a mission with a waiting rover")
+    if args.parked_a is not None and (
+        args.solo or args.leg != "capture" or not all(map(math.isfinite, args.parked_a))
+    ):
+        parser.error("--parked-a needs two finite values and a two-rover --leg capture")
     if args.previous and (args.wait_error or args.leg != "exchange"):
         parser.error("Use a recorded stop instead of a corner, offset or single-leg test")
     if args.wait_error and not all(map(math.isfinite, args.wait_error)):

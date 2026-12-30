@@ -217,6 +217,7 @@ def replay(args, library, folder):
                     payload_id=info["capture_id"],
                     parked=parked,
                     peer=peer,
+                    calibration=calib,
                 )
             else:
                 raise ValueError("Expected delivery followed by capture")

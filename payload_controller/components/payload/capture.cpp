@@ -13,6 +13,11 @@ constexpr float GUIDE_GAP = TRANSIT_GAP + 0.012f;
 // Leave a 7 mm steering allowance for the final narrow turn.
 constexpr float TURN_GAP = TRANSIT_GAP + 0.007f;
 
+Point scan_target(Point p)
+{
+  return std::abs(p.x) < 0.22f && std::abs(p.y) > 0.5f ? Point{-0.048f, std::copysign(0.41f, p.y)} : Point{};
+}
+
 float bearing(Point p)
 {
   return std::atan2(p.y, p.x);
@@ -21,14 +26,14 @@ float bearing(Point p)
 // The driven axle leads the base. A straight command toward a waypoint
 // just past a fin can cut inside its rounded corner. Steer along the
 // nearer tangent until the waypoint is again directly reachable.
-Point clear_fin(Point axle, Point delta, bool near)
+Point clear_fin(Point axle, Point delta, bool near, float transit)
 {
   if (std::abs(axle.x) <= HALF_PLANE.x || std::abs(axle.y) <= HALF_PLANE.y) {
     return delta;
   }
   const Point corner{std::copysign(HALF_PLANE.x, axle.x), std::copysign(HALF_PLANE.y, axle.y)};
   const Point radial = axle - corner;
-  const float guard = RADIUS + TRANSIT_GAP + (near ? 0.007f : 0.015f);
+  const float guard = RADIUS + transit + (near ? 0.007f : 0.015f);
   const float radius = radial.length(), length = delta.length();
   // Inside the preferred circle use a perpendicular step (zero inward component).
   const float inward = std::sqrt(std::max(0.f, radius * radius - guard * guard));
@@ -60,7 +65,7 @@ void Pilot::acquire(int64_t now, Phase resume)
   // Select a face once. The off-center pivot moves the camera while turning,
   // so choosing the face on every tick can toggle between fin and spar.
   Point p = estimate_.xy;
-  look_ = std::abs(p.x) < 0.22f && std::abs(p.y) > 0.5f ? Point{-0.048f, std::copysign(0.41f, p.y)} : Point{};
+  look_ = scan_target(p);
   command_ = {};
 }
 
@@ -85,7 +90,12 @@ Point Pilot::turn_target(Point point, float room, float limit) const
   constexpr int STEPS = 8;
   for (int i = STEPS; i > 0; --i) {
     const Point shifted = i == STEPS ? target : point + (target - point) * (static_cast<float>(i) / STEPS);
-    if (clear(shifted, RESERVE + 0.045f, tight_lane_ ? TURN_GAP : GUIDE_GAP) &&
+    if (clear(
+            shifted, turn_edge() + 0.020f,
+            open_lane_    ? transit_gap() + 0.010f
+            : tight_lane_ ? TURN_GAP
+                          : GUIDE_GAP
+        ) &&
         (!other_.present || (shifted - other_.xy).length() >= 0.315f)) {
       return shifted;
     }
@@ -105,17 +115,39 @@ Point Pilot::stage_target(Point axle, Point waypoint, bool narrow) const
   // Save a few millimeters for the camera correction while aligning
   // on the shortest approach. The final dock does not move.
   const float reserve = narrow && tight_lane_ ? 0.004f : 0.f;
-  const float room = std::clamp(edge_gap(waypoint) - DRIVE_EDGE - pivot_room - reserve, -pivot_room, 0.007f);
-  const float shift = std::min(room, std::max((tight_lane_ ? TURN_GAP : GUIDE_GAP) - gap(aim), 0.f));
+  const float room = std::clamp(edge_gap(waypoint) - turn_edge() - pivot_room - reserve, -pivot_room, 0.007f);
+  const float shift = std::min(
+      room, std::max(
+                (open_lane_    ? transit_gap() + 0.010f
+                 : tight_lane_ ? TURN_GAP
+                               : GUIDE_GAP) -
+                    gap(aim),
+                0.f
+            )
+  );
   const Point before = aim - axis * shift;
-  if (shift != 0 && edge_gap(before) >= DRIVE_EDGE && (shift > 0 || edge_gap(before) > edge_gap(aim)) &&
+  if (open_lane_ && edge_gap(waypoint) < 0.105f) {
+    // Cross the face parallel to the wing. At the final pivot the center
+    // trails the driven axle by one arm. Split the available corridor
+    // between that swing at the rim and the inside of the turn at the wing.
+    // Leave the same allowance at the edge as at the wing when
+    // the dock has that much space. On a shallower landing the axle
+    // needs the full corridor just to turn into the final straight.
+    const float rim = edge_gap(dock_.xy) >= CLOSE_TRANSIT ? std::max(turn_edge(), CLOSE_TRANSIT) : turn_edge();
+    const float reach = std::clamp((edge_gap(waypoint) - rim - gap(aim) + transit_gap()) * 0.5f, -0.010f, 0.024f);
+    if (reach > 0 || gap(aim) > transit_gap() - reach) {
+      aim = aim - axis * reach;
+    }
+    return aim;
+  }
+  if (shift != 0 && edge_gap(before) >= turn_edge() && (shift > 0 || edge_gap(before) > edge_gap(aim)) &&
       (!other_.present || (before - other_.xy).length() >= PEER_DISTANCE + 0.030f)) {
     aim = before;
   }
   const Point delta = aim - axle;
   if (narrow && std::abs(axis.x * delta.y - axis.y * delta.x) >= 0.041f) {
     const Point guide = aim - axis * std::max(0.f, TURN_GAP - gap(aim));
-    if (edge_gap(guide) >= DRIVE_EDGE && (!other_.present || (guide - other_.xy).length() >= PEER_DISTANCE + 0.03f)) {
+    if (edge_gap(guide) >= turn_edge() && (!other_.present || (guide - other_.xy).length() >= PEER_DISTANCE + 0.03f)) {
       return guide;
     }
   }
@@ -145,37 +177,89 @@ WheelDrive::Pair Pilot::transit_step(int64_t now)
   const bool can_adjust = since_fix > (along_back ? 0.12f : 0.055f);
   const Point ahead = axle + forward * 0.018f;
   const float closing_threshold = gap(axle) < RESERVE + 0.010f ? (along_back ? 0.0025f : 0.0015f) : 0.f;
-  const bool look_early = can_adjust && edge < 0.21f && edge >= RESERVE + 0.028f + geometry_.axle_ahead &&
-                          edge_gap(ahead) < edge - closing_threshold;
+  const bool look_early = !open_lane_ && can_adjust && edge < 0.21f &&
+                          edge >= RESERVE + 0.028f + geometry_.axle_ahead && edge_gap(ahead) < edge - closing_threshold;
   // In a passage between a fin and the parked rover, the next scan
   // swings the rear toward that rover. Refresh the heading before the
   // full blind leg can use up the space needed for the turn.
   const bool beside_fin = std::abs(axle.y) > HALF_PLANE.y + RADIUS && std::abs(axle.x) < HALF_PLANE.x;
-  const bool closing_peer = other_.present && beside_fin && since_fix > 0.12f && (axle - other_.xy).length() < 0.345f &&
+  const bool closing_peer = !open_lane_ && other_.present && beside_fin && since_fix > 0.12f &&
+                            (axle - other_.xy).length() < 0.345f &&
                             (ahead - other_.xy).length() < (axle - other_.xy).length();
   // On the dock side there may be too little room for a scan after
   // turning toward the spar. Update the pose while a pivot still fits.
-  const bool front_scan = (recovery_ || tight_lane_) && axle.x < -HALF_PLANE.x && std::abs(axle.y) <= 0.265f &&
-                          std::abs(axle.y) >= 0.160f && edge < 0.220f && since_fix > 0.075f &&
-                          edge > DRIVE_EDGE + 0.024f && edge_gap(ahead) < edge + 0.00025f && forward.y * axle.y < 0;
+  const bool front_scan = !open_lane_ && (recovery_ || tight_lane_) && axle.x < -HALF_PLANE.x &&
+                          std::abs(axle.y) <= 0.265f && std::abs(axle.y) >= 0.160f && edge < 0.220f &&
+                          since_fix > 0.075f && edge > turn_edge() + 0.024f && edge_gap(ahead) < edge + 0.00025f &&
+                          forward.y * axle.y < 0;
+  // The camera sits ahead of the axle. Looking back at the aircraft
+  // swings the tail toward the rim or the parked rover. Take a fix
+  // before entering that pinch, so the odometry budget spans the turn.
+  if (open_lane_ && since_fix > 0.062f) {
+    auto sweep_room = [&](Point hub) {
+      const float rim = edge_gap(hub) - edge_floor_;
+      const float peer = other_.present ? (hub - other_.xy).length() - PEER_DISTANCE : 10.f;
+      return std::min(rim, peer) - arm;
+    };
+    const float space = sweep_room(axle);
+    if (space >= 0.004f && space < 0.031f && sweep_room(ahead) < space - 0.001f) {
+      acquire(now, Phase::TRANSIT);
+      return {};
+    }
+  }
   // Farther out beside the fin, a stationary pivot to look back can
   // sweep the rear over an edge. Begin that turn on a forward arc
   // before the ordinary distance or time limit forces a stop.
   const auto age = now - last_fix_;
   const bool scan_due = age > 6400000;  // Leave 2.1 s to turn before the time limit.
+  // In an edge passage, rotating in place can be more restrictive
+  // than simply following the checked chord. Take the next fix at
+  // the first opening. The extension is bounded in time AND distance,
+  // requires a previous visual lock and never applies to final docking.
+  const bool due = since_fix > SCAN_DISTANCE || age > 8500000;
+  bool passing = false;
+  if (open_lane_ && due && last_fix_ && age < 13000000 && since_fix < 0.46f && std::abs(turn_disagreement_) < 0.10f) {
+    const float room =
+        std::min(edge - edge_floor_, other_.present ? (axle - other_.xy).length() - PEER_DISTANCE : 10.f);
+    passing = room < arm + 0.026f;
+  }
   const bool near_edge = edge < 0.18f && axle.y * forward.y < 0 && scan_due;
-  if ((tight_lane_ || near_edge) && axle.x < -HALF_PLANE.x && std::abs(axle.y) > 0.32f && edge < 0.20f &&
-      gap(p) > TRANSIT_GAP + 0.003f && since_fix < 0.27f && age < 8350000 && (since_fix > 0.20f || scan_due)) {
+  // A scan directly beside a fin can sweep the tail over the rim even
+  // though both straight legs fit. Roll into the turn while the outward
+  // leg still has room. The same drift and swept-body limits apply.
+  if (open_lane_ && beside_fin && last_fix_ && edge < arm + 0.025f && since_fix > 0.29f && since_fix < 0.46f &&
+      age < 12500000 && gap(p) > 0.045f && std::abs(turn_disagreement_) < 0.10f) {
+    const float aim = wrap(bearing(Point{} - p) - yaw);
+    if (std::abs(aim) > 0.45f && std::abs(aim) < 2.2f && edge_gap(axle - direction(yaw + aim) * arm) < 0.035f) {
+      constexpr float rate = 0.76f;
+      return move(1.6f * arm * rate, std::copysign(rate, aim));
+    }
+  }
+  // Start rolling before a pivot would sweep the rear over the
+  // boundary. Keep the scan time, travel and agreement gates above.
+  if ((!due || passing) && (tight_lane_ || near_edge) && axle.x < -HALF_PLANE.x && std::abs(axle.y) > 0.32f &&
+      edge < 0.20f && gap(p) > transit_gap() + 0.003f && since_fix < (open_lane_ ? 0.45f : 0.27f) &&
+      age < (open_lane_ ? 12500000 : 8350000) && (since_fix > (open_lane_ ? 0.30f : 0.20f) || scan_due)) {
     const float aim = wrap(bearing(Point{} - p) - yaw);
     const Point after = axle - direction(yaw + aim) * geometry_.axle_ahead;
-    if (std::abs(aim) > 0.35f && std::abs(aim) < 2.1f && edge_gap(after) < DRIVE_EDGE + 0.009f) {
+    if (std::abs(aim) > 0.35f && std::abs(aim) < 2.1f &&
+        edge_gap(after) < turn_edge() + (open_lane_ ? 0.025f : 0.009f)) {
       constexpr float rate = 0.62f;
       return move(geometry_.axle_ahead * rate * 1.75f, std::copysign(rate, aim));
     }
   }
-  if (front_scan || look_early || closing_peer || since_fix > SCAN_DISTANCE || age > 8500000) {
+  if (front_scan || look_early || closing_peer || (due && !passing)) {
     acquire(now, Phase::TRANSIT);
     return {};
+  }
+  // A stream of single-tag fixes can keep transit active while the
+  // controller shuttles between the wing buffer and the edge reserve.
+  // If this leg has lasted 12 s in that pinch, keep its checked route
+  // but allow the same steering room as an alternate edge approach.
+  if (limits_.track_wing && !open_lane_ && now - phase_start_ > 12000000 && edge < DRIVE_EDGE + 0.030f &&
+      gap(axle) < TRANSIT_GAP + 0.035f) {
+    tight_lane_ = open_lane_ = true;
+    edge_floor_ = std::min(edge_floor_, EDGE_ALLOWANCE);
   }
   if (now - phase_start_ > 45000000) {
     return hold("Return transit timed out");
@@ -187,13 +271,14 @@ WheelDrive::Pair Pilot::transit_step(int64_t now)
   const float span = std::abs(axle.y);
   const bool turning_in =
       edge < 0.21f && span > 0.38f && span < 0.605f && axle.y * forward.y > 0 && since_fix > 0.11f && scan_due;
-  const float scan_edge = DRIVE_EDGE + geometry_.axle_ahead + (turning_in ? 0.018f : 0.008f);
+  const float scan_edge = turn_edge() + geometry_.axle_ahead + (turning_in ? 0.018f : 0.008f);
   const bool near_back = since_fix > 0.195f && span < HALF_PLANE.y + 0.145f;
-  if ((near_back || turning_in) && edge < scan_edge + 0.003f && gap(axle) < 0.130f && axle.x > HALF_PLANE.x) {
+  if (!open_lane_ && (near_back || turning_in) && edge < scan_edge + 0.003f && gap(axle) < 0.130f &&
+      axle.x > HALF_PLANE.x) {
     if (edge < scan_edge) {
       const float rate = turning_in ? 0.76f : 0.72f;
       const float aim = wrap(bearing(Point{} - p) - yaw);
-      if (std::abs(aim) > 0.32f && gap(p) > TRANSIT_GAP + 0.003f) {
+      if (std::abs(aim) > 0.32f && gap(p) > transit_gap() + 0.003f) {
         const float radius = turning_in ? 1.5f * arm : std::min(arm, 0.040f);
         return move(radius * rate, std::copysign(rate, aim));
       }
@@ -208,7 +293,7 @@ WheelDrive::Pair Pilot::transit_step(int64_t now)
   const bool last = next_ + 1 == route_.count;
   const float straight = last ? (waypoint - dock_.xy).length() : 0.f;
   const bool narrow = last && straight < 0.070f;
-  const float swing = RESERVE + geometry_.axle_ahead;
+  const float swing = std::max(0.f, turn_edge() - EDGE_ALLOWANCE) + geometry_.axle_ahead;
   Point delta = waypoint - axle;
   if (last) {
     delta = stage_target(axle, waypoint, narrow) - axle;
@@ -222,9 +307,9 @@ WheelDrive::Pair Pilot::transit_step(int64_t now)
       // Start with a wide rolling turn and tighten it as the rover aligns.
       const float along = delta.dot(axis);
       const bool edge_turn =
-          tight_lane_ && arm > 0 && edge_gap(waypoint) < DRIVE_EDGE + 0.025f && edge_gap(after) < DRIVE_EDGE + 0.028f;
-      if (edge_turn && std::abs(turn) > 0.6f && std::abs(turn) < 1.8f && along > -0.006f && along < 0.080f &&
-          std::abs(lateral) < 0.095f) {
+          tight_lane_ && arm > 0 && edge_gap(waypoint) < turn_edge() + 0.032f && edge_gap(after) < turn_edge() + 0.037f;
+      if (edge_turn && std::abs(turn) > 0.6f && std::abs(turn) < 1.8f && along > (open_lane_ ? -0.034f : -0.006f) &&
+          along < 0.080f && std::abs(lateral) < 0.095f) {
         bool perpendicular = false;
         for (Point normal : normals_) {
           perpendicular |= normal.dot(axis) > 0.94f;
@@ -248,7 +333,7 @@ WheelDrive::Pair Pilot::transit_step(int64_t now)
       const float radius = std::min(geometry_.axle_ahead, 0.038f);
       const float reach = std::min(0.025f, 0.010f + radius * (1.f - std::cos(turn)));
       if (std::abs(lateral) < reach && std::abs(turn) > 0.45f && std::abs(turn) < 1.8f && delta.dot(axis) > 0 &&
-          delta.length() < 0.060f && gap(p) >= TRANSIT_GAP && edge_gap(after) < DRIVE_EDGE + 0.011f) {
+          delta.length() < 0.060f && gap(p) >= transit_gap() && edge_gap(after) < turn_edge() + 0.011f) {
         // A pure pivot can put the rear over the edge. Roll into the
         // final heading, subject to the same command projection.
         constexpr float turn_rate = 0.60f;
@@ -258,9 +343,32 @@ WheelDrive::Pair Pilot::transit_step(int64_t now)
   } else if (delta.length() >= 0.035f && edge_gap(waypoint) < swing + 0.030f) {
     delta = turn_target(waypoint, swing + 0.030f, 0.022f) - axle;
   }
+  // The waypoint is an axle guide, not a place to stop. An offset
+  // pivot can carry the axle past a tangent point before the base
+  // arrives. Never double back if the next chord already clears both
+  // obstacles. The final approach must still stop and verify tag 21.
+  if (open_lane_ && !last && delta.length() < (edge < 0.10f ? 0.15f : 0.080f)) {
+    Point next = route_.points[next_ + 1];
+    if (next_ + 2 == route_.count) {
+      next = stage_target(axle, next, (next - dock_.xy).length() < 0.070f);
+    }
+    const Point step = next - axle;
+    const bool passed = delta.dot(step) <= 0 || delta.dot(forward) <= 0;
+    // If the rim blocks a late pivot, follow an earlier chord. Keep
+    // more clearance than the live pivot guard even at the closest point.
+    const float room = edge < 0.070f ? 0.024f : (passed ? 0.041f : 0.051f);
+    const float t =
+        other_.present ? std::clamp((other_.xy - axle).dot(step) / std::max(step.dot(step), 1e-8f), 0.f, 1.f) : 0.f;
+    if ((!other_.present || (axle + step * t - other_.xy).length() >= 0.31f) &&
+        !crosses_wing(axle, next, std::min(room, gap(axle) - 0.001f))) {
+      ++next_;
+      command_ = {};
+      return {};
+    }
+  }
   // A short final straight needs a smaller lateral miss or the pilot
   // can turn past tag 21 when aligning with the spar.
-  const float tolerance = !last ? 0.035f : (straight < 0.19f ? 0.012f : 0.030f);
+  const float tolerance = !last ? (open_lane_ ? 0.031f : 0.035f) : (straight < 0.19f ? 0.012f : 0.030f);
   // Fresh tag 21 and an axle already on the docking line can make
   // another trip to a short staging point unnecessary. Check where
   // the base will sit after turning. ALIGN still requires new fixes.
@@ -271,8 +379,17 @@ WheelDrive::Pair Pilot::transit_step(int64_t now)
     const Point step = dock_.xy - end;
     const float to_go = step.dot(axis);
     on_line = std::abs(wrap(dock_.yaw - yaw)) < 0.85f &&
-              std::abs(axis.x * step.y - axis.y * step.x) < std::min(limits_.stop_y, 0.016f) && to_go > 0.040f &&
-              to_go < straight + 0.020f && clear(end, DRIVE_EDGE + 0.007f, TRANSIT_GAP);
+              std::abs(axis.x * step.y - axis.y * step.x) < std::min(limits_.stop_y, 0.016f) &&
+              to_go > (open_lane_ ? 0.012f : 0.040f) && to_go < straight + 0.020f &&
+              clear(end, turn_edge() + 0.007f, transit_gap());
+    // A 14 mm approach has little lead left if the axle has already
+    // reached the centerline. Avoid backing up to stage again. ALIGN
+    // still needs fresh tag 21 fixes and can never accept a missed stop.
+    if (open_lane_ && !on_line && std::abs(wrap(dock_.yaw - yaw)) < 1.20f &&
+        std::abs(axis.x * step.y - axis.y * step.x) < 0.014f && to_go >= 0.f && to_go < 0.065f &&
+        clear(end, 0.010f, transit_gap())) {
+      on_line = true;
+    }
   }
   // A final pivot near the line can still swing the rear out
   // of the DLZ. Roll into the heading when the current direction
@@ -280,8 +397,9 @@ WheelDrive::Pair Pilot::transit_step(int64_t now)
   if (last && tight_lane_ && straight < 0.086f && delta.length() < 0.019f) {
     const Point end_of_swing = axle - direction(dock_.yaw) * arm;
     const float turn = wrap(dock_.yaw - yaw);
-    if (edge_gap(end_of_swing) < DRIVE_EDGE + 0.010f && std::abs(turn) < 0.82f && gap(p) > TRANSIT_GAP + 0.006f &&
-        edge_gap(p + forward * 0.010f) > edge_gap(p) + 0.001f && clear(p + forward * 0.006f, DRIVE_EDGE, TRANSIT_GAP)) {
+    if (edge_gap(end_of_swing) < turn_edge() + 0.010f && std::abs(turn) < 0.82f && gap(p) > transit_gap() + 0.006f &&
+        edge_gap(p + forward * 0.010f) > edge_gap(p) + 0.001f &&
+        clear(p + forward * 0.006f, turn_edge(), transit_gap())) {
       return move(0.018f, std::clamp(2.f * turn, -0.60f, 0.60f));
     }
   }
@@ -301,17 +419,53 @@ WheelDrive::Pair Pilot::transit_step(int64_t now)
   // before reaching it. Taper the shift over the last few centimetres
   // to avoid reversing the turn as the axle reaches a waypoint.
   const float length = delta.length();
-  if (can_adjust && edge < 0.245f && length > 0.035f && delta.dot(forward) > 0.8f * length) {
+  if (!open_lane_ && can_adjust && edge < 0.245f && length > 0.035f && delta.dot(forward) > 0.8f * length) {
     const float reach = std::min(length, std::max(0.050f, SCAN_DISTANCE - since_fix));
     const Point probe = axle + delta * (reach / length);
     const Point guide = turn_target(probe, swing + 0.042f, std::min(0.03f, 0.45f * reach));
     // An inward bias can aim through a fin even if the guide itself
     // is clear. Keep the original heading if that shortcut is blocked.
-    if ((guide.x != probe.x || guide.y != probe.y) && !crosses_wing(axle, guide, tight_lane_ ? TURN_GAP : GUIDE_GAP)) {
+    if ((guide.x != probe.x || guide.y != probe.y) && !crosses_wing(
+                                                          axle, guide,
+                                                          open_lane_    ? transit_gap() + 0.010f
+                                                          : tight_lane_ ? TURN_GAP
+                                                                        : GUIDE_GAP
+                                                      )) {
       delta = (guide - axle) * (length / (guide - axle).length());
     }
   }
-  delta = clear_fin(axle, delta, tight_lane_ && edge < 0.184f);
+  // A tangent can aim through the flat part of a wing or pass too
+  // close for steering lag. Limit inward speed over one lookahead.
+  // On a rounded corner the tangent below sets the turn direction.
+  if (open_lane_ && length > 0.025f) {
+    const Point offset = axle - nearest_airframe(axle);
+    const float radius = offset.length();
+    const float reach = std::min(length, 0.065f);
+    const float room = radius - RADIUS - (edge < 0.065f ? 0.021f : 0.046f);
+    if (radius > 0 && room < reach) {
+      const Point normal = offset * (1.f / radius);
+      const float outward = std::clamp(-room / reach, -1.f, 0.35f);
+      const float projection = normal.dot(delta);
+      if (projection < outward * length && std::abs(projection) < length * 0.98f) {
+        delta = delta + normal * (outward * length - projection);
+      }
+    }
+  }
+  // Round a fin before the trailing body uses up the turning space at
+  // the rim. The tangent check below still keeps the axle off the wing.
+  if (open_lane_ && edge < 0.085f && length > 0.028f && gap(axle) < 0.145f) {
+    for (int k = 0; k < 4; ++k) {
+      const Point n = normals_[k];
+      const float room = n.dot(axle) - distances_[k] - RADIUS;
+      const float reach = std::min(0.115f, std::max(length, 0.055f));
+      const float limit = std::min((0.025f - room) / reach, 0.18f);
+      const float component = delta.dot(n);
+      if (component < limit * length && std::abs(component) < 0.97f * length) {
+        delta = delta + n * (limit * length - component);
+      }
+    }
+  }
+  delta = clear_fin(axle, delta, tight_lane_ && edge < 0.184f, open_lane_ && edge < 0.065f ? 0.018f : transit_gap());
   const float error = wrap(bearing(delta) - yaw);
   // A full pivot circle can overlap the wing even when this turn
   // moves away from it. Check whether the rear actually sweeps the
@@ -331,7 +485,7 @@ WheelDrive::Pair Pilot::transit_step(int64_t now)
     float sign = std::copysign(1.f, away.dot(forward));
     Point step = forward * (sign * 0.015f);
     if ((end - other_.xy).length() < 0.294f && (away + step).length() > away.length() + 0.003f &&
-        clear(p + step, RESERVE + 0.033f, TRANSIT_GAP + 0.018f)) {
+        clear(p + step, turn_edge() + 0.008f, transit_gap() + 0.018f)) {
       return move(sign * 0.028f, 0);
     }
   }
@@ -344,12 +498,13 @@ WheelDrive::Pair Pilot::transit_step(int64_t now)
     const float turn_gap = gap(axle) - geometry_.axle_ahead;
     const Point end = axle - direction(yaw + error) * geometry_.axle_ahead;
     const float swept_gap = swings_toward_wing() ? turn_gap : std::min(gap(p), gap(end));
-    if (edge > RESERVE + geometry_.axle_ahead + 0.035f && swept_gap < TRANSIT_GAP + 0.020f &&
-        gap(waypoint) > turn_gap + 0.035f && clear(waypoint, DRIVE_EDGE, TRANSIT_GAP + 0.025f)) {
+    if (edge > RESERVE + geometry_.axle_ahead + 0.035f && swept_gap < transit_gap() + 0.020f &&
+        gap(waypoint) > turn_gap + 0.035f && clear(waypoint, turn_edge(), transit_gap() + 0.025f)) {
       // When the rear is still beside the fin, even turning to
       // reverse can clip it. Move straight out of the pinch first.
       const Point back = p - forward * 0.015f;
-      if (gap(p) < TRANSIT_GAP + 0.012f && gap(back) > gap(p) + 0.002f && clear(back, RESERVE + 0.033f, TRANSIT_GAP)) {
+      if (gap(p) < transit_gap() + 0.012f && gap(back) > gap(p) + 0.002f &&
+          clear(back, turn_edge() + 0.008f, transit_gap())) {
         return move(-0.028f, 0);
       }
       const float backward = wrap(error + TAU / 2);
@@ -359,13 +514,16 @@ WheelDrive::Pair Pilot::transit_step(int64_t now)
   }
   // The base can be clear while the leading axle is too close to
   // the wing to turn parallel. Back out on a shallow arc until the
-  // turn will fit. Only go toward a wider gap. This movement counts
+  // turn will fit. An edge route needs less pivot room or repeated
+  // scans can keep undoing each other in the same narrow corridor.
+  // Only go toward a wider gap. This movement counts
   // against the same observation deadlines as forward motion.
   if (tight_lane_ && last && axle.x < -HALF_PLANE.x && std::abs(axle.y) > 0.22f && std::abs(axle.y) < 0.45f &&
-      axle.y * forward.y < 0 && gap(axle) < TRANSIT_GAP + 0.003f && forward.x > 0.015f && forward.x < 0.50f &&
-      gap(p) > TRANSIT_GAP && gap(axle - direction(yaw + error) * arm) < TRANSIT_GAP + 0.004f) {
+      axle.y * forward.y < 0 && gap(axle) < transit_gap() + 0.003f && forward.x > 0.015f && forward.x < 0.50f &&
+      gap(p) > transit_gap() &&
+      gap(axle - direction(yaw + error) * arm) < (open_lane_ ? 0.026f : transit_gap() + 0.004f)) {
     const Point back = p - forward * 0.018f;
-    if (clear(back, DRIVE_EDGE + 0.006f, TRANSIT_GAP) && gap(back) > gap(p) && edge_gap(p) > DRIVE_EDGE + 0.010f) {
+    if (clear(back, turn_edge() + 0.006f, transit_gap()) && gap(back) > gap(p) && edge_gap(p) > turn_edge() + 0.010f) {
       const float rate = std::clamp(2.f * (0.28f - forward.x), 0.f, 0.40f);
       return move(-0.030f, std::copysign(rate, axle.y));
     }
@@ -375,20 +533,24 @@ WheelDrive::Pair Pilot::transit_step(int64_t now)
   // of the turn would consume the remaining steering margin,
   // ease back while still looking at the plane. Recheck every tick.
   // This counts against the same odometry and reacquisition budgets.
-  if (std::abs(error) > 0.25f && gap(p) < 0.16f) {
+  if (std::abs(error) > (open_lane_ ? 0.7f : 0.25f) && gap(p) < 0.16f) {
     Point end = axle - direction(yaw + error) * geometry_.axle_ahead;
     Point away = forward * -0.015f;
-    if (gap(end) < TRANSIT_GAP + (narrow ? 0.009f : 0.018f) && gap(end + away) > gap(end) + 0.002f &&
-        clear(p + away, RESERVE + 0.033f, TRANSIT_GAP)) {
+    // Near a shallow station, reversing for the normal transit margin
+    // can send the rover straight back into the parked peer.
+    const float pivot =
+        open_lane_ && narrow && std::abs(axle.y) < 0.05f ? 0.023f : transit_gap() + (narrow ? 0.009f : 0.018f);
+    if (gap(end) < pivot && gap(end + away) > gap(end) + 0.002f &&
+        clear(p + away, turn_edge() + 0.008f, transit_gap())) {
       return move(-0.028f, 0);
     }
     // With a fin on one side and the pad boundary behind, there
     // may only be room for a few millimetres of reverse. Keep
     // turning as we back away, checking the projected motion below.
     const Point back = p - forward * 0.009f;
-    if (axle.x < -HALF_PLANE.x && std::abs(axle.y) > HALF_PLANE.y && gap(end) < TRANSIT_GAP + 0.015f &&
-        gap(back) > gap(p) + 0.002f && edge > DRIVE_EDGE + geometry_.axle_ahead &&
-        clear(back, DRIVE_EDGE + 0.001f, TRANSIT_GAP)) {
+    if (axle.x < -HALF_PLANE.x && std::abs(axle.y) > HALF_PLANE.y && gap(end) < transit_gap() + 0.015f &&
+        gap(back) > gap(p) + 0.002f && edge > turn_edge() + geometry_.axle_ahead &&
+        clear(back, turn_edge() + 0.001f, transit_gap())) {
       return move(-0.012f, std::clamp(2.4f * error, -0.85f, 0.85f));
     }
   }
@@ -397,34 +559,34 @@ WheelDrive::Pair Pilot::transit_step(int64_t now)
   // points toward the nearest point on the aircraft. Take the other
   // arc only when the pad and peer admit the entire pivot circle.
   const float axle_gap = gap(axle);
-  if (std::abs(error) > TAU / 4 && axle_gap < TRANSIT_GAP + arm + 0.003f && edge >= DRIVE_EDGE + arm &&
+  if (std::abs(error) > TAU / 4 && axle_gap < transit_gap() + arm + 0.003f && edge >= turn_edge() + arm &&
       (!other_.present || (axle - other_.xy).length() >= PEER_DISTANCE + arm) &&
-      gap(axle - direction(yaw + error) * arm) > TRANSIT_GAP + 0.003f) {
+      gap(axle - direction(yaw + error) * arm) > transit_gap() + 0.003f) {
     if (swings_toward_wing()) {
       return move(0, -std::copysign(0.85f, error));
     }
   }
   // Close to a wing, turn before translating toward it.
   const bool closing = axle_gap < RESERVE && gap(axle + forward * 0.025f) < axle_gap;
-  const float gain = closing ? 8.f : 2.3f;
+  const float gain = closing ? (open_lane_ ? 2.3f : 8.f) : 2.3f;
   const bool open = open_space(axle);
-  const float cruise = open && std::abs(error) < 0.12f ? 0.105f : 0.091f;
+  const float cruise = open_lane_ && axle_gap < 0.10f ? 0.064f : (open && std::abs(error) < 0.12f ? 0.105f : 0.091f);
   float speed = std::min(cruise, 0.95f * delta.length()) * std::clamp(1.0f - gain * std::abs(error), 0.f, 1.f);
   // Roll inward only when it advances the route and clears both bodies.
   const Point inward = p + forward * 0.015f;
-  const bool can_roll = delta.dot(forward) > 0.025f && gap(inward) > TRANSIT_GAP + 0.030f &&
+  const bool can_roll = delta.dot(forward) > 0.025f && gap(inward) > transit_gap() + 0.030f &&
                         (!other_.present || (inward - other_.xy).length() > 0.30f);
   // At a shallow stop the other landing's heading error can
   // hide an outward swing. Gain some room before the first pivot.
-  if (can_roll && travel_ < 0.060f && edge_gap(p) < RESERVE + 0.075f && edge_gap(inward) > edge_gap(p) + 0.002f &&
+  if (can_roll && travel_ < 0.060f && edge_gap(p) < turn_edge() + 0.05f && edge_gap(inward) > edge_gap(p) + 0.002f &&
       edge_gap(axle - direction(yaw + error) * arm) < edge_gap(p)) {
     return move(0.040f, 0);
   }
-  if (can_roll && edge_gap(p) < RESERVE + 0.05f && edge_gap(inward) > edge_gap(p) + 0.005f) {
+  if (can_roll && edge_gap(p) < turn_edge() + 0.025f && edge_gap(inward) > edge_gap(p) + 0.005f) {
     speed = std::max(speed, 0.020f);
   }
   const float rate = open && std::abs(error) > 0.60f ? 1.35f : 0.85f;
-  return move(speed, std::clamp(2.4f * error, -rate, rate));
+  return move(speed, std::clamp((open_lane_ ? 3.8f : 2.4f) * error, -rate, rate));
 }
 
 bool Pilot::rejoin(Point p, Point axle)
@@ -434,18 +596,34 @@ bool Pilot::rejoin(Point p, Point axle)
   const bool repeat = travel_ > 0.10f && next_ < route_.count && (axle - last_scans_[1]).length() < 0.040f;
   last_scans_[1] = last_scans_[0];
   last_scans_[0] = axle;
-  if (!repeat) {
+  // Reacquiring in a narrow lane can otherwise send the rover back
+  // around a fin it has just passed. Try to continue the previous course.
+  const bool in_lane = open_lane_ && travel_ > 0.05f && next_ < route_.count;
+  if (!repeat && !in_lane) {
     return false;
   }
 
   // Keep the old route for its direction only. Check the replacement
   // from scratch against the measured pose and the stationary rover.
   // If this preference blocks every route, retry without it.
+  // Repeatedly seeing the same place means that even the nominally
+  // clear path is not making progress. Try the inside of the reserve
+  // before asking for the same turn again.
+  if (repeat && limits_.track_wing && !open_lane_) {
+    Route bypass;
+    if (open_approach(p, other_, bypass, 0.f, 100.f)) {
+      tight_lane_ = open_lane_ = true;
+      edge_floor_ = std::min(edge_floor_, 0.005f);
+      route_ = bypass;
+      return true;
+    }
+  }
   const bool original = tight_lane_;
   tight_lane_ = tight_lane_ || axle.x >= -HALF_PLANE.x;
   Route alternative;
   rejoining_ = true;
-  const bool found = approach(p, other_, alternative);
+  const bool found =
+      (open_lane_ && open_approach(p, other_, alternative, 0.f, 100.f)) || approach(p, other_, alternative);
   rejoining_ = false;
   if (found) {
     route_ = alternative;
@@ -467,7 +645,7 @@ WheelDrive::Pair Pilot::return_step(const Sample& s)
   }
 
   // Only the final straight is allowed near the airframe.
-  if ((phase_ == Phase::ACQUIRE || phase_ == Phase::TRANSIT) && gap(p) < TRANSIT_GAP) {
+  if ((phase_ == Phase::ACQUIRE || phase_ == Phase::TRANSIT) && gap(p) < swing_gap()) {
     return hold("Approach too close to airframe");
   }
   if (phase_ == Phase::ACQUIRE) {
@@ -487,7 +665,12 @@ WheelDrive::Pair Pilot::return_step(const Sample& s)
     // needed for decoding. Try the outer field of view on the last
     // two stationary scans, where the lens projects it wider.
     const float offset = scan_ >= 3 && distance > 1.80f ? std::copysign(0.53f, offsets[scan_]) : offsets[scan_];
-    float error = wrap(wrap(bearing(look_ - p) - yaw) + sign * offset);
+    // A diagonal view past a fin can show tag 21 edge-on. If the
+    // first stationary look failed, try the near fin and spar together
+    // on the next scan, keeping every usual image and pose check.
+    const bool corner_scan = limits_.track_wing && scan_ == 1 && travel_ > 0.05f && p.x < -0.23f && p.x > -0.48f &&
+                             std::abs(p.y) > 0.48f && std::abs(p.y) < 0.71f && std::abs(look_.y) < 0.01f;
+    float error = wrap(wrap(bearing(look_ - p) - yaw) + sign * (corner_scan ? 0.35f : offset));
     // Brake on a usable view instead of pivoting past it to reach a preset angle.
     // Require more observations of the same print for a wing-only start.
     // A distant spar and just one wing make a weak first range fix.
@@ -497,7 +680,7 @@ WheelDrive::Pair Pilot::return_step(const Sample& s)
         s.tags == (3u << 20) || s.tags == (6u << 20) || s.tags == (3u << 23) || s.tags == (6u << 23);
     const bool center_view = phase_start_ == start_ && now - phase_start_ <= 9500000 && !scan_ && !fixes_ &&
                              distance > 1.60f && accepted_ && one_wing_and_spar && std::abs(error) > 0.25f &&
-                             edge_gap(p) >= DRIVE_EDGE + 0.030f;
+                             edge_gap(p) >= turn_edge() + 0.030f;
     if ((!seeing_map || center_view) && std::abs(error) > 0.095f) {
       fixes_ = 0;
       looking_since_ = 0;
@@ -505,8 +688,12 @@ WheelDrive::Pair Pilot::return_step(const Sample& s)
           !accepted_ && std::abs(error) > 0.60f && open_space(p + forward * geometry_.axle_ahead) ? 1.35f : 0.8f;
       // Slow the last part of a scan beside the edge after transit.
       // The initial lock keeps the original scan and timeout.
-      const bool close = travel_ > 0.005f && edge_gap(p) < DRIVE_EDGE + 0.012f;
-      const float turn_rate = close ? 0.20f : rate;
+      const bool close = travel_ > 0.005f && edge_gap(p) < turn_edge() + 0.012f;
+      // On a long, unobstructed scan the extra reserve need not slow
+      // the entire pivot. Keep the creep when the rear is near the rim.
+      const bool free_scan = limits_.track_wing && now - phase_start_ > 1600000 && edge_gap(p) > 0.070f &&
+                             std::abs(error) > 0.12f && (!other_.present || (p - other_.xy).length() > 0.35f);
+      const float turn_rate = close && !free_scan ? 0.20f : rate;
       return move(0, std::clamp(2.1f * error, -turn_rate, turn_rate));
     }
     command_ = {};
@@ -520,14 +707,8 @@ WheelDrive::Pair Pilot::return_step(const Sample& s)
         looking_since_ = 0;
       }
     } else if (accepted_ && ++fixes_ >= (wing_lock_ ? 5 : 3)) {
-      if (!rejoin(p, p + forward * geometry_.axle_ahead) && !approach(p, other_, route_)) {
-        // The measured start can move into a narrow passage even if the
-        // route from the stored estimate had plenty of room.
-        const bool retry = !tight_lane_;
-        tight_lane_ = true;
-        if (!retry || !approach(p, other_, route_)) {
-          return hold("No clear route after visual correction");
-        }
+      if (!rejoin(p, p + forward * geometry_.axle_ahead) && !choose_approach(p, other_, route_)) {
+        return hold("No clear route after visual correction");
       }
       next_ = 0;
       phase_ = resume_;
@@ -554,7 +735,14 @@ WheelDrive::Pair Pilot::return_step(const Sample& s)
     const float error = wrap(bearing(delta + axis * std::max(0.f, 0.12f - delta.dot(axis))) - yaw);
     if (std::abs(error) > 0.045f) {
       fixes_ = 0;
-      return move(0, std::clamp(2.f * error, -0.65f, 0.65f));
+      // Near the pad edge a stationary pivot pushes the trailing base
+      // outwards. If the spar is still in view, spend a few millimetres
+      // of the final approach while turning. Never pass the stop early.
+      const Point ahead = p + forward * 0.010f;
+      const bool roll = open_lane_ && front_fix_ && now - front_fix_ < 250000 && std::abs(error) < 0.80f &&
+                        delta.dot(axis) > 0.020f && edge_gap(p) < CLOSE_TRANSIT &&
+                        edge_gap(ahead) > edge_gap(p) + 0.004f && clear(ahead, turn_edge(), transit_gap());
+      return move(roll ? 0.018f : 0.f, std::clamp(2.f * error, -0.65f, 0.65f));
     }
     command_ = {};
     if (!still_ || !front_fix_ || now - front_fix_ > 350000) {

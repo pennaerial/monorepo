@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from payload.delivery import FINS, FRONT, vector, write_record
+from payload.delivery import BACK, FINS, FRONT, vector, write_record
 from payload.dlz import EDGE_RESERVE, SPAR_OFFSET, Landing, Survey
 from payload.interlock import recorded_aircraft
 from payload.tracked import TrackedDelivery
@@ -53,6 +53,8 @@ class Calibration:
     capture_range_m: float = 0.0
     standard_lens: bool = False
     fallback_gap_m: float = EDGE_RESERVE
+    # Keep experimental close-release allowances out of uncalibrated field runs.
+    compact_delivery: bool = False
 
 
 def parked_pose(record, landing, *, simulation):
@@ -65,16 +67,24 @@ def parked_pose(record, landing, *, simulation):
         if type(record["payload_id"]) is not int or record["payload_id"] < 0:
             raise ValueError("Invalid rover ID")
         ids = record["tag_ids"]
+        rear = record.get("parking_face", "front") == "rear"
+        face = BACK if rear else FRONT
         if (
             not isinstance(ids, list)
             or any(type(i) is not int for i in ids)
             or len(set(ids)) != len(ids)
             or len(ids) < 2
-            or not set(ids) <= (FRONT | FINS)
-            or FRONT.isdisjoint(ids)
+            or record.get("parking_face", "front") not in ("front", "rear")
+            or not set(ids) <= (face | FINS)
+            or face.isdisjoint(ids)
             or FINS.issubset(ids)
         ):
             raise ValueError("Missing dock-side evidence")
+        if rear and (
+            "aircraft" not in record
+            or vector(record["tag21_to_base_map_m"], 3)[0] + SPAR_OFFSET[0] <= 0
+        ):
+            raise ValueError("Rear evidence requires an aircraft-relative fix behind the wing")
         original = Survey(record["dlz_corners_deg"])
         # A synthetic start fixture can supply just the surveyed pose. A saved
         # field record must reproduce its own coordinates from the sensor data.
@@ -91,8 +101,8 @@ def parked_pose(record, landing, *, simulation):
         ):
             raise ValueError("Inconsistent parked coordinates")
         enu = survey.capture_position(record)
-        if survey.edge_gap(enu) < EDGE_RESERVE:
-            raise ValueError("Saved pose outside parking margins")
+        # capture_position checked the entire footprint against the real
+        # survey. A saved stop in the preferred edge band remains valid.
         heading = float(record["parked_heading_enu_rad"])
         if not abs(heading) <= math.pi:
             raise ValueError("Invalid parked heading")
@@ -142,7 +152,7 @@ class Parking:
         self.xy = (start if self.returning else self.dock)[:2].copy()
         self.yaw = (start if self.returning else self.dock)[2]
         corners = np.array([self.landing.local(p) for p in survey.corners])
-        if not hasattr(lib, "pilot_abi") or lib.pilot_abi() != 4:
+        if not hasattr(lib, "pilot_abi") or lib.pilot_abi() != 7:
             raise ValueError("Rebuild the pilot library for the current bridge")
         lib.pilot_bytes.argtypes = []
         lib.pilot_bytes.restype = c_size_t
@@ -150,7 +160,7 @@ class Parking:
         plan = lib.plan_maneuver
         plan.argtypes = [c_void_p, *([Floats] * 8), c_int]
         plan.restype = c_char_p
-        target = (c_float * 6)()
+        target = (c_float * 9)()
         route = (c_float * 28)()
 
         if not EDGE_RESERVE <= calibration.fallback_gap_m <= 0.80:
@@ -169,8 +179,9 @@ class Parking:
                     calibration.capture_range_m,
                     calibration.fallback_gap_m,
                     float(calibration.standard_lens),
+                    float(simulation or calibration.compact_delivery),
                 ],
-                7,
+                8,
             ),
             target,
             route,
@@ -183,6 +194,21 @@ class Parking:
         self.park_gap_m = round(target[3], 6)
         self.reverse_switch = target[4]
         self.reverse_speed = target[5]
+        self.edge_floor = target[6]
+        self.delivery_only = bool(target[7])
+        self.transit_delivery = bool(int(target[8]) & 1)
+        self.close_pass = bool(int(target[8]) & 2)
+        self.peer_floor = 0.27
+        if self.close_pass:
+            self.peer_floor = 0.206
+        elif (
+            self.transit_delivery
+            and self.peer is not None
+            and (simulation or calibration.compact_delivery)
+        ):
+            # If A was lowered inside the usual buffer, the only allowed
+            # exception is to open the gap immediately. Never re-enter it.
+            self.peer_floor = min(0.27, max(0.206, math.dist(self.xy, self.peer) - 0.005))
         self.guidance = lib.delivery_guidance
         self.guidance.argtypes = [c_void_p, *([c_float] * 5), c_bool, c_bool, Floats]
         self.guidance.restype = c_bool
@@ -207,6 +233,13 @@ class Parking:
         self.phase = "acquire" if self.returning else "reverse"
         self.reason = ""
         self.fix = None
+
+    @property
+    def front_track(self):
+        """Use close-range front fits until a planned detour reaches the end of a wing."""
+        return bool(self.tracker) and (
+            not self.transit_delivery or self.phase == "reverse" or self.xy[0] < -0.24
+        )
 
     def check_aircraft(self, now, aircraft):
         landing = Landing(self.landing.survey, aircraft, self.delivery)
@@ -299,10 +332,13 @@ class Parking:
         if not self.ready or self.returning:
             raise ValueError("No confirmed delivery stop")
         angle = math.atan2(self.landing.rotation[1, 0], self.landing.rotation[0, 0]) + self.yaw
-        return self.delivery.record(
+        record = self.delivery.record(
             now,
             survey=self.landing.survey,
             simulation=self.simulation or bool(simulation),
             heading_enu_rad=angle,
             attempt_id=attempt_id,
         )
+        if self.transit_delivery and not BACK.isdisjoint(record["tag_ids"]):
+            record["parking_face"] = "rear"
+        return record

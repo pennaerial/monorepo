@@ -5,7 +5,7 @@ from collections import deque
 
 import numpy as np
 
-from payload.delivery import FINS, FRONT, SPAR, vector
+from payload.delivery import BACK, FINS, FRONT, SPAR, vector
 from payload.dlz import EDGE_RESERVE, HALF_PLANE, ROVER_RADIUS, SPAR_OFFSET, airframe_gap, direction
 
 STOP = (0.0, 0.0)
@@ -28,6 +28,7 @@ class TrackedDelivery:
         self.last_pair = None
         self.stationary = False
         self.last_seen_stamp = 0
+        self.skipped_rim_fix = False
         self.view_offset = 0.0
         self.single_since = None
         self.views = []
@@ -40,9 +41,9 @@ class TrackedDelivery:
     @staticmethod
     def clear(pilot, xy, edge_margin=0.025):
         return (
-            pilot.landing.edge_gap(xy) >= EDGE_RESERVE + edge_margin
+            pilot.landing.edge_gap(xy) >= max(0.0, pilot.edge_floor + edge_margin - 0.025)
             and airframe_gap(xy) >= 0.006
-            and (pilot.peer is None or math.dist(pilot.peer, xy) >= 0.27)
+            and (pilot.peer is None or math.dist(pilot.peer, xy) >= pilot.peer_floor)
         )
 
     def predict(self, pilot, now, counts, gyro):
@@ -55,7 +56,11 @@ class TrackedDelivery:
             self.dt = 0.1
             return
         self.dt = now - previous[0]
-        if not 0 < self.dt <= 0.22 or now - self.started > 45:
+        # A route around both fins may still be approaching the corner
+        # at 45 seconds. Keep its watchdog bounded and the independent
+        # mission clock active throughout. No extra time for lost feedback.
+        limit = 65.0 if pilot.transit_delivery else 45.0
+        if not 0 < self.dt <= 0.22 or now - self.started > limit:
             raise ValueError("Feedback or parking deadline missed")
         wheel = np.array(
             [
@@ -85,6 +90,8 @@ class TrackedDelivery:
         ds = wheel.mean() * radius
         self.distance += abs(ds)
         self.missing_m += abs(ds)
+        self.last_travel = ds
+        self.last_turn = turn
         self.stationary = peak < 0.35 * self.dt and abs(gyro) < 0.06
         pilot.xy = (
             pilot.xy
@@ -111,19 +118,45 @@ class TrackedDelivery:
             and pilot.xy[0] < -HALF_PLANE[0] - pilot.calibration.geometry[2]
         )
         side_limit = -HALF_PLANE[0] - pilot.calibration.geometry[2] if beyond_fin else -0.24
+        # Rounding a fin is the only delivery maneuver that can expose
+        # the rear tags. Both odometry and the image must agree on the face.
+        around = pilot.transit_delivery and self.first_fix and pilot.phase != "reverse"
+        if around:
+            # Looking down the span, a fin and wing can both be visible
+            # beyond the tip even when x is inside the wing's thickness.
+            outside = min(abs(observed[1]), abs(pilot.xy[1])) > HALF_PLANE[1] + ROVER_RADIUS
+            limit = 0.025 if outside and not FINS.isdisjoint(seen) else HALF_PLANE[0]
+            valid_face = (
+                seen <= FINS
+                or seen <= FRONT | FINS
+                and max(observed[0], pilot.xy[0]) < -limit
+                or seen <= BACK | FINS
+                and min(observed[0], pilot.xy[0]) > limit
+            )
+        else:
+            valid_face = seen <= FRONT | FINS and observed[0] < side_limit
         error = observed - pilot.xy
         angle = wrap(yaw - pilot.yaw)
+        if around and age and self.dt > 0:
+            # The frame was exposed before this encoder interval ended.
+            # Compare it with the pose at exposure, not the moving axle
+            # half a wheel turn farther along the arc.
+            fraction = min(1.0, age / self.dt)
+            back = fraction * self.last_turn
+            arm = pilot.calibration.geometry[2]
+            error += direction(pilot.yaw - back / 2) * (fraction * self.last_travel)
+            error += (direction(pilot.yaw - back) - direction(pilot.yaw)) * arm
+            angle = wrap(angle + back)
         if (
             not 0 <= age <= 0.15
             or stamp <= self.last_seen_stamp
             or not ids
             or len(ids) != len(seen)
-            or not seen <= (FRONT | FINS)
+            or not valid_face
             or FINS <= seen
             or (26 in seen and observed[1] <= 0.41)
             or (27 in seen and observed[1] >= -0.41)
             or not abs(yaw) <= math.pi
-            or observed[0] >= side_limit
             or not np.linalg.norm(error) < (0.10 if pair else 0.065)
             or not abs(angle) < (0.22 if pair else 0.15)
             or not self.first_fix
@@ -134,9 +167,67 @@ class TrackedDelivery:
         ):
             pilot.rejection = "Rejected stale or inconsistent track observation"
             return None
-        if not self.clear(pilot, observed, 0.01):
+        # Single-tag lateral error can exceed a submillimetre release
+        # margin. At a calibrated dock, keep the encoder position
+        # and use only heading while reversing or starting a turn
+        # that increases clearance.
+        edge = pilot.landing.edge_gap(pilot.xy)
+        immediate_turn = (
+            pilot.delivery_only
+            and pilot.transit_delivery
+            and len(pilot.route) > 0
+            and pilot.reverse_switch >= pilot.dock[0] - 0.002
+            and pilot.phase in ("reverse", "drive")
+            and self.distance < 0.010
+            and abs(pilot.yaw) < 0.20
+        )
+        inward = pilot.xy - 0.010 * direction(pilot.yaw)
+        if immediate_turn:
+            turn = math.copysign(0.10, pilot.xy[1] - pilot.route[0][1])
+            inward = pilot.xy + pilot.calibration.geometry[2] * (
+                direction(pilot.yaw) - direction(pilot.yaw + turn)
+            )
+        rim_fix = (
+            (pilot.simulation or pilot.calibration.compact_delivery)
+            and (pilot.phase == "reverse" or immediate_turn)
+            and seen == {SPAR}
+            and 0 <= edge < 0.004
+            and pilot.landing.edge_gap(observed) >= -0.002
+            and np.linalg.norm(error) < 0.008
+            and pilot.landing.edge_gap(inward) > edge
+            and airframe_gap(observed) >= 0.006
+            and (pilot.peer is None or math.dist(pilot.peer, observed) >= pilot.peer_floor)
+        )
+        if not rim_fix and not self.clear(pilot, observed, 0.01):
+            # One noisy wing print can put the base just outside the
+            # survey beside a fin. Reject one frame only when the recent
+            # track is still inside and the measurement shows no outward
+            # motion. No correction or extension of the odometry budget.
+            if (
+                around
+                and (pilot.simulation or pilot.calibration.compact_delivery)
+                and pilot.phase == "drive"
+                and not pair
+                and not self.skipped_rim_fix
+                and not self.stationary
+                and self.last_fix is not None
+                and now - self.last_fix <= 0.35
+                and age > 0
+                and -0.002 <= pilot.landing.edge_gap(observed) < 0
+                and np.linalg.norm(error) < 0.015
+                and edge >= 0.005
+                and pilot.landing.edge_gap(pilot.xy + error) >= pilot.landing.edge_gap(observed)
+                and self.clear(pilot, pilot.xy)
+                and airframe_gap(observed) >= 0.006
+                and (pilot.peer is None or math.dist(pilot.peer, observed) >= pilot.peer_floor)
+            ):
+                self.last_seen_stamp = stamp
+                self.skipped_rim_fix = True
+                pilot.rejection = "Discarded delayed single-tag observation at the rim"
+                return None
             raise ValueError("Visual position crosses a clearance margin")
         self.first_fix = True
+        self.skipped_rim_fix = False
         self.last_seen_stamp = stamp
         self.last_fix = now - age
         if SPAR in seen:
@@ -158,7 +249,7 @@ class TrackedDelivery:
             use_position = math.dist(observed, (-0.048, math.copysign(0.41, observed[1]))) <= 0.75
         else:
             use_position = np.linalg.norm(observed) < 0.95
-        if use_position:
+        if use_position and not rim_fix:
             pilot.xy += error * (0.40 if pair else 0.14)
         pilot.yaw = wrap(pilot.yaw + angle * (0.35 if pair else 0.08))
         if pair:
@@ -168,13 +259,31 @@ class TrackedDelivery:
         pilot.fix = plane.coordinates(pilot.delivery.lever + pilot.delivery.map_to_frd @ base)
         return None
 
-    def drive(self, pilot, speed, turn):
+    def drive(self, pilot, speed, turn, *, steering=False):
         radius, track, axle, _ = pilot.calibration.geometry
         delta = turn * track * 0.5
         desired = np.array([speed - delta, speed + delta])
         desired /= max(radius, max(abs(desired)) / 7.0)
+        desired = np.clip(desired, -7.0, 7.0)
         limit = 12 * self.dt
         output = np.clip(desired, np.subtract(self.command, limit), np.add(self.command, limit))
+
+        # Losing the wing can request a pure pivot mid-reverse. The
+        # outside track keeps backing up while the inside one brakes.
+        # Stop that coast if the peer is behind the rear of the body.
+        # Once alongside, stopping for every scan can strand A halfway
+        # through the pass. The swept clearance check still applies.
+        if (
+            pilot.peer is not None
+            and pilot.phase == "drive"
+            and speed == 0.0
+            and output.sum() < -0.02
+            and math.dist(pilot.xy, pilot.peer) < 0.32
+            and (pilot.xy - pilot.peer).dot(direction(pilot.yaw)) > ROVER_RADIUS
+        ):
+            output = np.clip(
+                (0.0, 0.0), np.subtract(self.command, limit), np.add(self.command, limit)
+            )
 
         # Project the trailing base, including its swing about the drive axle.
         def sweep(rates):
@@ -194,6 +303,21 @@ class TrackedDelivery:
         # up each wheel. Keep the commanded direction and leave stationary
         # camera scans alone. Recheck the winner against the live limits.
         passing = 0.32
+        # Preserve a 40 mm steering margin while passing a tight intermediate
+        # point. A larger correction here can turn the camera off the wing.
+        if (
+            pilot.peer is not None
+            and pilot.phase == "drive"
+            and self.next_waypoint + 1 < len(pilot.route)
+            and math.dist(pilot.route[self.next_waypoint], pilot.peer) < passing
+        ):
+            passing = 0.31
+        if pilot.transit_delivery:
+            passing = 0.285 if pilot.peer_floor >= 0.27 else pilot.peer_floor
+        elif pilot.peer is not None and self.next_waypoint + 1 == len(pilot.route):
+            # A corner can be closer to B than the preferred passing
+            # buffer. Do not brake forever just short of a legal stop.
+            passing = min(passing, max(0.28, math.dist(pilot.target, pilot.peer) - 0.007))
         if (
             pilot.peer is not None
             and pilot.phase == "drive"
@@ -226,6 +350,39 @@ class TrackedDelivery:
                     ):
                         choices.append(change)
             output = min(choices, key=cost)
+
+        if steering:
+            # The tracks pivot around the front axle, so a spin beside the
+            # spar can move the base into it. Keep the requested turn where
+            # it fits, otherwise roll through it at the nearest reachable
+            # pair of wheel rates. Never use this during a camera scan.
+            def shortfall(rates):
+                deficit = 0.0
+                for p in sweep(rates):
+                    if not self.clear(pilot, p, 0.015):
+                        return math.inf
+                    deficit = max(
+                        deficit, 0.018 - airframe_gap(p), 0.009 - pilot.landing.edge_gap(p)
+                    )
+                    if pilot.peer is not None:
+                        deficit = max(deficit, pilot.peer_floor + 0.006 - math.dist(p, pilot.peer))
+                return deficit
+
+            nominal = shortfall(output)
+            if nominal > 0:
+                best = 16.0 * nominal
+                wish = output
+                for left in (-limit, 0.0, limit):
+                    for right in (-limit, 0.0, limit):
+                        option = np.clip(np.add(self.command, (left, right)), -7.0, 7.0)
+                        velocity = option.mean() * radius
+                        omega = (option[1] - option[0]) * radius / track
+                        if velocity > 0.035 or abs(omega) > 1.10:
+                            continue
+                        score = 16.0 * shortfall(option) + radius * math.dist(option, wish)
+                        if score < best:
+                            best = score
+                            output = option
 
         for end in sweep(output):
             if not self.clear(pilot, end, 0.015):
@@ -390,6 +547,32 @@ class TrackedDelivery:
         # never supply a saved fix or bypass the new two-tag window.
         return self.adjustment_distance(pilot, latest, spar_only=True)
 
+    def pivot_for_stop(self, pilot, pair):
+        # At long range one camera angle can bias even a stable tag pair.
+        # Try one more view only if the offset axle moves both position
+        # estimates inside tolerance. Never shift the requested target.
+        if self.trimmed or self.recheck_since is not None or math.hypot(*pilot.xy) < 1.60:
+            return False
+        arm = pilot.calibration.geometry[2]
+        for turn in (0.25, -0.25):
+            shift = (direction(pilot.yaw) - direction(pilot.yaw + turn)) * arm
+            if any(
+                math.dist(point + shift, pilot.target) > 0.074
+                or math.dist(point + shift, pilot.target) >= math.dist(point, pilot.target)
+                or not self.clear(pilot, point, 0.025 + arm * abs(turn))
+                or airframe_gap(point) < pilot.park_gap_m + arm * abs(turn) + 0.006
+                or (
+                    pilot.peer is not None and math.dist(pilot.peer, point) < 0.27 + arm * abs(turn)
+                )
+                for point in (pilot.xy, pair)
+            ):
+                continue
+            self.trimmed = True
+            self.start_verification(pilot)
+            self.view_offset = wrap(pilot.yaw + turn - math.atan2(-pilot.xy[1], -pilot.xy[0]))
+            return True
+        return False
+
     def check_stop(self, pilot, now, pair):
         def within_target(point):
             # Leave some of the planner's 30 mm stopping allowance intact
@@ -420,6 +603,8 @@ class TrackedDelivery:
                 if distance:
                     return self.start_adjustment(pilot, now, distance)
                 if not within_target(pilot.xy):
+                    if self.pivot_for_stop(pilot, pair):
+                        return STOP
                     raise ValueError("Final parking position outside tolerance")
                 if not within_target(pair):
                     # A single noisy frame can straddle the minimum gap.
@@ -433,28 +618,138 @@ class TrackedDelivery:
                 pilot.phase = "ready"
         return STOP
 
+    def transit(self, pilot, now):
+        """Back through the A* waypoints, including turns past the wing tips."""
+        arm = pilot.calibration.geometry[2]
+        pivot = pilot.xy + direction(pilot.yaw) * arm
+        # Stop on a blind leg to regain a print before exhausting the
+        # distance or time budget. Rotate about the stationary axle.
+        if self.missing_m > 0.36 or now - self.last_fix > 4.5:
+            side = math.copysign(0.41, pivot[1])
+            target = np.array([-0.048, side]) if abs(pivot[1]) > 0.525 else np.zeros(2)
+            look = target - pivot
+            elapsed = now - self.last_fix
+            # If the fin alone is too close or oblique to decode, sweep
+            # across its neighbor before the outage budget expires.
+            offset = (
+                0.0 if elapsed < 6 else math.copysign(0.47, pivot[1]) * (1 if elapsed < 7 else -1)
+            )
+            angle = wrap(math.atan2(look[1], look[0]) + offset - pilot.yaw)
+            return self.drive(pilot, 0.0, np.clip(3.0 * angle, -1.05, 1.05))
+        # The wheel axle stays fixed during a pivot. Bring it to the point
+        # that puts the *body* on the goal once the camera faces the plane.
+        tight_stop = (
+            pilot.close_pass
+            and pilot.peer is not None
+            and math.dist(pilot.target, pilot.peer) < pilot.peer_floor + 0.006
+        )
+        while self.next_waypoint + 1 < len(pilot.route):
+            goal = pilot.route[self.next_waypoint]
+            # In reverse the body leads the axle. Turning when that
+            # leading edge arrives cuts the next corner by an axle offset.
+            handover = 0.023
+            if pilot.peer is not None and math.dist(pilot.xy, pilot.peer) < 0.315:
+                # Lead the turn when the peer is already alongside.
+                handover = 0.037
+            if math.dist(pivot, goal) > handover:
+                break
+            self.next_waypoint += 1
+        else:
+            goal = pilot.target + direction(math.atan2(-pilot.target[1], -pilot.target[0])) * arm
+            # Aim the axle away from the parked disk before pivoting for a
+            # final view. This guide does not change the requested stop.
+            if tight_stop:
+                away = pilot.target - pilot.peer
+                goal += away * (0.020 / math.hypot(*away))
+            # A parked camera can verify a short stop if its final
+            # approach is pinched by the peer or edge. B will replan.
+            remaining = math.dist(pivot, goal)
+            pinched = pilot.landing.edge_gap(pilot.xy) < 0.035 or (
+                pilot.peer is not None and math.dist(pilot.xy, pilot.peer) < 0.30
+            )
+            # Let the camera verify a short stop before the offset axle
+            # swings the rear past B or the rim. Both position estimates
+            # must still pass the ordinary stationary tolerance.
+            error = math.dist(pilot.xy, pilot.target)
+            if (
+                tight_stop
+                and math.dist(pilot.xy, pilot.peer) < 0.24
+                and error <= 0.063
+                and airframe_gap(pilot.xy) >= pilot.park_gap_m + 0.012
+            ):
+                return None
+            clearing = (
+                pilot.delivery_only
+                and pilot.park_gap_m <= 0.035
+                and math.dist(pilot.target, pilot.dock[:2]) >= 0.20
+            )
+            if (clearing or pilot.park_gap_m < 0.025) and error <= 0.043:
+                return None
+            if remaining <= 0.014 or (
+                pinched
+                and remaining <= 0.032
+                and math.dist(pilot.xy, pilot.target) <= 0.045
+                and airframe_gap(pilot.xy) >= pilot.park_gap_m + 0.010
+            ):
+                return None
+        delta = pivot - goal
+        angle = wrap(math.atan2(delta[1], delta[0]) - pilot.yaw)
+        distance = math.hypot(*delta)
+        speed = -min(0.105, 1.45 * distance) if abs(angle) < 0.20 else 0.0
+        if tight_stop and speed:
+            extra = math.dist(pilot.xy, pilot.peer) - pilot.peer_floor
+            speed = max(speed, -max(0.034, 1.5 * extra))
+        return self.drive(pilot, speed, np.clip(3.2 * angle, -1.05, 1.05), steering=True)
+
     def step(self, pilot, now, counts, gyro, plane, vision, age):
         pilot.check_aircraft(now, plane)
         self.predict(pilot, now, counts, gyro)
         pair = self.correct(pilot, now, plane, vision, age)
+        if pilot.peer is not None and pilot.peer_floor < 0.27 and not pilot.close_pass:
+            # Ratchet the margin up as the gap opens. The 5 mm band
+            # avoids reacting to sub-centimetre pose jitter.
+            pilot.peer_floor = max(
+                pilot.peer_floor, min(0.27, math.dist(pilot.xy, pilot.peer) - 0.005)
+            )
         if not self.clear(pilot, pilot.xy):
             raise ValueError("No safe clearance for next command")
         if self.last_fix is None:
             if now - self.started >= 2:
                 raise ValueError("No reliable view of the release pose")
             return STOP
-        if now - self.last_fix > 1.25 or self.missing_m > 0.10:
+        # The camera can face away from every print while passing a fin.
+        # Bound dead reckoning by both elapsed time and distance. Only
+        # fresh stationary pairs can authorize saving the final position.
+        turn = pilot.transit_delivery and pilot.phase != "reverse"
+        if now - self.last_fix > (8.0 if turn else 1.25) or self.missing_m > (
+            0.60 if turn else 0.10
+        ):
             raise ValueError("Tag outage exceeded odometry limit")
         if self.trim is not None:
             return self.finish_reverse(pilot, now)
         if self.recheck_since is not None:
             return self.check_stop(pilot, now, pair)
         if pilot.phase == "reverse":
-            if abs(pilot.yaw) > 0.2 or self.distance > 0.235 or now - self.started > 5:
+            if (
+                abs(pilot.yaw) > 0.2
+                or self.distance > 0.235
+                or now - self.started > (8 if pilot.transit_delivery else 5)
+            ):
                 raise ValueError("Initial reverse limit")
-            if pilot.xy[0] > pilot.reverse_switch:
-                return self.drive(pilot, -pilot.reverse_speed, -2 * pilot.yaw)
+            if pilot.xy[0] > pilot.reverse_switch + (0.002 if pilot.transit_delivery else 0.0):
+                speed = pilot.reverse_speed
+                if pilot.transit_delivery:
+                    # Begin braking before the ramp carries us over the edge.
+                    room = pilot.landing.edge_gap(pilot.xy)
+                    if pilot.peer is not None and pilot.peer[0] < pilot.xy[0]:
+                        room = min(room, math.dist(pilot.xy, pilot.peer) - pilot.peer_floor)
+                    speed = min(speed, max(0.004, (room - 0.001) * 1.8))
+                return self.drive(pilot, -speed, -2 * pilot.yaw)
             pilot.phase = "drive"
+        if pilot.transit_delivery and pilot.phase == "drive":
+            command = self.transit(pilot, now)
+            if command is not None:
+                return command
         # Intermediate waypoints bypass a waiting rover. Only the final target
         # may enter the stationary two-tag verification window.
         while (
@@ -462,7 +757,7 @@ class TrackedDelivery:
             and math.dist(pilot.route[self.next_waypoint], pilot.xy) <= 0.025
         ):
             self.next_waypoint += 1
-        if pilot.phase == "drive":
+        if pilot.phase == "drive" and not pilot.transit_delivery:
             settle = pilot.guidance(
                 pilot.storage,
                 *pilot.xy,

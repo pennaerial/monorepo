@@ -19,7 +19,6 @@ from replay import PACKAGE, Aircraft, Delivery, FrontCamera, load_tag_map, summa
 # isort: split
 from payload.capture import capture_pose
 from payload.dlz import (
-    EDGE_RESERVE,
     SIDE_M,
     SPAR_OFFSET,
     Survey,
@@ -104,7 +103,7 @@ def sweep(survey, count, folder):
             except ValueError as exc:
                 outcomes[str(exc)] += 1
                 continue
-            assert pilot.landing.edge_gap(pilot.target) >= EDGE_RESERVE
+            assert pilot.landing.edge_gap(pilot.target) >= 0
             assert airframe_gap(pilot.target) >= pilot.park_gap_m
             outcomes["plan available"] += 1
         print("Dock inward" if inward else "Random yaw", dict(outcomes))
@@ -138,7 +137,7 @@ def decode_rgb(rgb, ns, k, distortion, detector, camera, pilot, *, process=True,
     try:
         if pilot.returning or pilot.tracker:
             pose = capture_pose(
-                camera, tags, k, distortion, pilot.xy, pilot.yaw, delivery=bool(pilot.tracker)
+                camera, tags, k, distortion, pilot.xy, pilot.yaw, delivery=pilot.front_track
             )
         else:
             pose = camera.pose(tags, k, distortion)
@@ -266,7 +265,7 @@ def run(args, survey, center, yaw, folder):
     # Check the entire route, including the blind reverse.
     poses = truth[:, 1:3]
     points = (poses - center) @ rotation
-    if min(map(airframe_gap, points)) <= 0 or min(map(survey.edge_gap, poses)) < EDGE_RESERVE:
+    if min(map(airframe_gap, points)) <= 0 or min(map(survey.edge_gap, poses)) < 0:
         raise ValueError("Simulated rover crossed an envelope")
     if (
         airframe_gap(points[-1]) < pilot.park_gap_m

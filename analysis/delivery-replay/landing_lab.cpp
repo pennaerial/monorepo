@@ -14,9 +14,12 @@ extern "C" float* work()
   // The page can locate the first blocked point even when no route
   // was returned. Keep the shortest reverse and its margin in sync.
   data[50] = parking::FINAL_REVERSE_X;
-  data[51] = parking::DOCK_EDGE_GAP;
+  data[51] = parking::RESERVE;
   data[52] = parking::RADIUS;
-  data[53] = parking::DRIVE_EDGE;
+  data[53] = parking::PEER_DISTANCE;
+  data[56] = parking::CLOSE_TRANSIT;
+  data[59] = parking::MIN_BODY_GAP;
+  data[60] = parking::NEAR_PEER;
   return data;
 }
 
@@ -33,12 +36,17 @@ extern "C" const char* run(int capture, int has_peer)
   Pilot pilot;
   Limits limits;
   limits.track_wing = true;
+  limits.compact_delivery = true;
   bool valid =
       capture ? pilot.capture(corners, dock, start, peer, {}, limits) : pilot.prepare(corners, dock, {}, peer, limits);
   if (!valid) {
     return pilot.reason();
   }
   data[54] = pilot.tight_clearance() ? 1.f : 0.f;
+  data[55] = pilot.moving_edge();
+  data[57] = pilot.delivery_only() ? 1.f : 0.f;
+  data[58] = pilot.transit_delivery() ? 1.f : 0.f;
+  data[61] = pilot.close_pass() ? 1.f : 0.f;
   data[16] = pilot.target().x;
   data[17] = pilot.target().y;
   data[18] = static_cast<float>(pilot.route().count);
@@ -98,7 +106,14 @@ int main()
       }
       getuid();
       geteuid();
-      const bool planned = !run(mode == 1, mode == 2);
+      bool planned = !run(mode == 1, mode == 2);
+      if (mode == 2 && planned) {
+        // A can have a valid stop when B is blocked. The exchange
+        // column counts both legs with A parked exactly on target.
+        data[11] = data[16];
+        data[12] = data[17];
+        planned = !run(1, 1);
+      }
       getgid();
       if (planned != (expected != 0)) {
         std::cerr << "Plan mismatch at landing " << id << ", mode " << mode << '\n';

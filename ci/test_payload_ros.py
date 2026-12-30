@@ -630,6 +630,15 @@ class BridgeTest(ControllerTest):
         self.assertIsNone(self.outbound.planning)
         self.assertFalse(self.lower or self.winch or any(r.moved for r in self.rovers))
 
+    def test_auto_release_footprint_revokes_lowering(self):
+        self.airborne_and_land()
+        # An updated estimate no longer leaves room for the loaded rover.
+        self.outbound.permission.lowering_margin_m = 0.99
+        self.until(lambda: self.outbound.permission.fault, 0.5)
+        self.assertIn("release footprint", self.outbound.permission.fault)
+        self.until(lambda: not self.lower, 0.3)
+        self.assertFalse(self.winch or any(r.moved for r in self.rovers))
+
     def test_auto_rearm_cancels_lowering(self):
         self.airborne_and_land()
         self.armed = True

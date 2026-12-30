@@ -29,6 +29,9 @@ constexpr float MIN_STRAIGHT = 0.0405f;
 static_assert(TRANSIT_GAP < MIN_APPROACH_GAP && MIN_APPROACH_GAP < LAST_GAP);
 static_assert(LAST_GAP > TRANSIT_GAP && LAST_GAP < NARROW_GAP);
 constexpr float NEAR_CORNER_RANGE = 2.20f;
+// Try another corner when the wing prints would be small or nearly
+// edge-on at a planned stop. This is a ranking rule, never a veto.
+constexpr float PAIR_RANGE = 2.12f;
 constexpr float LONGEST_STRAIGHT = 0.32f;
 constexpr float STOP_ALLOWANCE = 0.045f;
 constexpr float SHORT_STOP_ALLOWANCE = 0.020f;
@@ -73,6 +76,85 @@ float separation(Point a, Point b, Point p)
   float t = std::clamp((p - a).dot(d) / std::max(d.dot(d), 1e-10f), 0.f, 1.f);
   return (p - (a + d * t)).length();
 }
+// A convex obstacle touching two sides of the inset pad contains
+// the entire chord between the contacts. No route can cross it.
+// These cuts only skip provably unreachable A* searches. Tangencies
+// and gaps too small to classify numerically go to the full search.
+struct Contacts {
+  Point points[4]{};
+  int count = 0;
+
+  bool divides(Point from, Point to) const
+  {
+    for (int i = 0; i < count; ++i) {
+      for (int j = 0; j < i; ++j) {
+        const Point d = points[i] - points[j];
+        const float a = cross(d, from - points[j]), b = cross(d, to - points[j]);
+        if ((a > 1e-5f && b < -1e-5f) || (b > 1e-5f && a < -1e-5f)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+};
+
+// Two overlapping obstacles can form a barrier together. The two
+// segments from a common interior point to their boundary contacts
+// are inside the obstacles. Check which angular sector contains each
+// endpoint. A route between different sectors would cross a segment.
+bool divided_at(Point from, Point to, Point joint, const Contacts& wing, const Contacts& peer)
+{
+  for (int i = 0; i < wing.count; ++i) {
+    for (int j = 0; j < peer.count; ++j) {
+      const Point a = wing.points[i] - joint, b = peer.points[j] - joint;
+      if (std::abs(cross(a, b)) < 1e-5f) {
+        continue;
+      }
+      const float sign = std::copysign(1.f, cross(a, b));
+      auto sector = [&](Point p) {
+        const float x = sign * cross(a, p - joint), y = sign * cross(p - joint, b);
+        return std::min(x, y) > 1e-5f ? 1 : (std::min(x, y) < -1e-5f ? -1 : 0);
+      };
+      if (sector(from) * sector(to) < 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+
+// One rover moves at a time. Cost both drives, but only the other
+// rover's stationary position is ever an obstacle. Reusing the same
+// pavement in opposite directions is often the quickest exchange.
+float distance_via(Point start, const Route& route, Point end)
+{
+  float total = 0;
+  for (int i = 0; i < route.count; ++i) {
+    total += (route.points[i] - start).length();
+    start = route.points[i];
+  }
+  return total + (end - start).length();
+}
+
+float path_gap(Point start, const Route& route, Point end, Point parked)
+{
+  float room = 10;
+  for (int i = 0; i <= route.count; ++i) {
+    const Point next = i < route.count ? route.points[i] : end;
+    room = std::min(room, separation(start, next, parked));
+    start = next;
+  }
+  return room;
+}
+
+float return_cost(Point start, const Route& route, Point end)
+{
+  // A bend costs time to turn and look for a tag. Give straight
+  // segments a small advantage without ruling out a long detour.
+  return distance_via(start, route, end) + 0.06f * (route.count - 1);
+}
 
 // Estimate the short side of each print when looking back at the spar.
 // The 800 px standard camera with the wider of the two lenses has roughly
@@ -106,6 +188,12 @@ bool parking_view(Point p, bool marginal = false)
   // wing large enough to track by itself before the fin joins the view.
   return std::abs(p.y) > 0.50f && visible(p.y > 0 ? left : right, false, single) &&
          visible({-0.048f, std::copysign(0.410f, p.y)}, true, minimum);
+}
+
+bool weak_view(Point p)
+{
+  Point face{-std::abs(p.x), p.y};
+  return !parking_view(face, true) || p.length() > PAIR_RANGE || (std::abs(p.x) < 0.33f && std::abs(p.y) > 0.90f);
 }
 
 bool usable_view(Point p, ParkChoice choice)
@@ -155,10 +243,10 @@ float Pilot::edge_gap(Point p) const
 bool Pilot::clear(Point p, float edge, float frame) const
 {
   return finite(p) && edge_gap(p) >= edge && gap(p) >= frame &&
-         (!other_.present || (p - other_.xy).length() >= PEER_DISTANCE);
+         (!other_.present || (p - other_.xy).length() >= peer_limit());
 }
 
-bool Pilot::setup(const Point (&corners)[4], Pose dock, Parked other, Geometry geometry, Limits limits)
+bool Pilot::setup(const Point (&corners)[4], Pose dock, Parked other, Geometry geometry, Limits limits, bool delivery)
 {
   *this = Pilot{};
   reason_ = "Check geometry, limits or dock pose";
@@ -175,6 +263,11 @@ bool Pilot::setup(const Point (&corners)[4], Pose dock, Parked other, Geometry g
   dock_ = dock;
   other_ = other;
   limits_ = limits;
+  // A standard-lens pilot checks actual swept motion and a measured handoff.
+  // The older wide-lens controller keeps its original survey allowance.
+  if (limits_.track_wing) {
+    edge_floor_ = EDGE_ALLOWANCE;
+  }
 
   reason_ = "Invalid DLZ survey or touchdown";
   for (int i = 0; i < 4; ++i) {
@@ -196,7 +289,19 @@ bool Pilot::setup(const Point (&corners)[4], Pose dock, Parked other, Geometry g
       return false;
     }
   }
-  if (other.present && (!finite(other.xy) || edge_gap(other.xy) < RESERVE || gap(other.xy) < 0.06f)) {
+  if (limits_.track_wing && edge_gap(dock.xy) < 0.10f) {
+    edge_floor_ = 0;
+  }
+  const float parked_edge = limits_.track_wing ? 0.f : RESERVE;
+  // A stationary B can lie inside the aircraft's planning envelope.
+  // That rules out its departure, not A's path around the actual disk.
+  const bool fixed_peer = delivery && limits_.track_wing;
+  // A can stop beside the wing while clearing the dock. For the compact
+  // profile use the same physical clearance for both stationary rovers.
+  // A measured park can be a few mm closer than the 35 mm target.
+  const float parked_gap = limits_.track_wing ? (limits_.compact_delivery ? MIN_BODY_GAP : CLOSE_TRANSIT) : 0.06f;
+  if (other.present && (!finite(other.xy) || edge_gap(other.xy) < (fixed_peer ? -RADIUS : parked_edge) ||
+                        (!fixed_peer && gap(other.xy) < parked_gap))) {
     reason_ = "Parked rover overlaps aircraft or DLZ margin";
     return false;
   }
@@ -265,6 +370,9 @@ bool Pilot::limit_reverse(Point from, Point& delta) const
 
 bool Pilot::backing_sample(Point a, Point b, Point& next) const
 {
+  if (transit_delivery_) {
+    return false;
+  }
   constexpr float step = 0.025f;
   Point delta = b - a;
   if (delta.dot(delta) < step * step || !limit_reverse(a, delta)) {
@@ -309,7 +417,9 @@ bool Pilot::backing_clear(Point a, Point b, Parked obstacle, float pass, float e
   if (!reachable(a, b)) {
     return false;
   }
-  const float lane = recovery_ && pass <= TIGHT_PASS && reverse_x_ > EARLY_REVERSE_X ? lane_gap(tight_lane_) : RESERVE;
+  const float lane = open_lane_                                                        ? 0.043f
+                     : recovery_ && pass <= TIGHT_PASS && reverse_x_ > EARLY_REVERSE_X ? lane_gap(tight_lane_)
+                                                                                       : RESERVE;
   // The final exit bends while still leaving the dock. Its first
   // point is 49 mm from the wing at the nominal body radius. For
   // that departure alone, allow an outward chord before reaching
@@ -362,14 +472,14 @@ bool Pilot::reverses_course(Point p, Point to) const
 // A new lock gives us the heading needed to check the first leg. The
 // axle leads the body, so the line between two base poses is not the
 // line it follows after the initial pivot.
-bool Pilot::turn_fits(Point start, Point waypoint, bool last) const
+bool Pilot::turn_fits(Point start, Point waypoint, bool last, bool flexible) const
 {
   const bool near_fin = phase_ == Phase::ACQUIRE && gap(start) < 0.23f;
   const bool near_edge = edge_gap(start) < TURN_EDGE;
   if (!near_fin && !near_edge) {
     return true;
   }
-  constexpr float margin = DRIVE_EDGE;
+  const float margin = flexible ? edge_floor_ : turn_edge();
   const float axle = geometry_.axle_ahead;
   const Point pivot = start + direction(estimate_.yaw) * axle;
   const Point destination = last ? waypoint + direction(dock_.yaw) * axle : waypoint;
@@ -423,12 +533,13 @@ bool Pilot::path(
     Route& route,
     float margin,
     const Route* stages,
-    bool shortest
+    bool shortest,
+    float channel
 ) const
 {
   route.count = 0;
-  // Try the 95 mm approach before 80 mm, then 75 mm only if
-  // both fail. Replan with a fresh stationary fix before driving.
+  // The preferred paths leave 95, 80 or 75 mm for a turn. A positive
+  // channel requests a separate clearance from open_approach below.
   const float close_gap = shortest ? MIN_APPROACH_GAP : LAST_GAP;
   const float narrow_gap = margin < DOCK_EDGE_GAP ? (tight_lane_ ? close_gap : NARROW_GAP) : 0.100f;
   const bool side_lane =
@@ -437,6 +548,13 @@ bool Pilot::path(
   if (recovery_ && side_lane) {
     cushion = lane_gap(tight_lane_);
     margin = std::min(margin, tight_lane_ ? 0.168f : 0.185f);
+  }
+  if (open_lane_ && reverse) {
+    cushion = 0.043f;
+  }
+  const bool flexible = channel >= 0;
+  if (flexible) {
+    cushion = channel;
   }
   auto connected = [&](Point a, Point b) {
     if (reverse) {
@@ -451,22 +569,30 @@ bool Pilot::path(
       }
       // On the last exit the release itself has already cleared the
       // dock margin. Check the entire curve at the moving margin.
-      const float edge = last_try_ && reverse_x_ == FINAL_REVERSE_X ? DRIVE_EDGE : DOCK_EDGE_GAP;
+      const float edge = open_lane_                                   ? edge_floor_
+                         : last_try_ && reverse_x_ == FINAL_REVERSE_X ? DRIVE_EDGE
+                                                                      : DOCK_EDGE_GAP;
       return backing_clear(a, b, obstacle, pass, edge);
     }
     const bool first_leg = a.x == start.x && a.y == start.y;
-    // Skip a blocked first turn while searching. An alternate path can
-    // begin in a different direction even when the shortest one cannot.
+    // A second chord can undo the progress that the first one made.
+    // Suppress that loop only on rejoin. The full retry below still
+    // admits a necessary detour back past a fin.
+    if (rejoining_ && flexible && start.x < -HALF_PLANE.x && a.x < -HALF_PLANE.x && b.x < -HALF_PLANE.x &&
+        std::abs(b.y) > std::abs(a.y) + 0.040f) {
+      return false;
+    }
     if (first_leg && rejoining_ && reverses_course(a, b)) {
       return false;
     }
-    if (first_leg && phase_ == Phase::ACQUIRE && !turn_fits(a, b, b.x == goal.x && b.y == goal.y)) {
+    // Skip a blocked initial pivot while searching for another first leg.
+    if (first_leg && phase_ == Phase::ACQUIRE && !turn_fits(a, b, b.x == goal.x && b.y == goal.y, flexible)) {
       return false;
     }
     // The shortest staging point can be inside the 120 mm planning
     // cushion. A chord wholly in front of it has the same or
     // greater clearance along its entire length. Never cut through a fin.
-    const bool to_front = phase_ == Phase::ACQUIRE && b.x == goal.x && b.y == goal.y && a.x <= b.x &&
+    const bool to_front = !flexible && phase_ == Phase::ACQUIRE && b.x == goal.x && b.y == goal.y && a.x <= b.x &&
                           b.x < -HALF_PLANE.x - RADIUS - (tight_lane_ ? close_gap : 0.085f) &&
                           b.x >= -HALF_PLANE.x - RADIUS - RESERVE;
     if (!to_front && crosses_wing(a, b, cushion)) {
@@ -476,13 +602,26 @@ bool Pilot::path(
       // product makes the distance to the box nondecreasing all the way.
       // At a stationary visual lock we know the new start. Keep the
       // same 65 mm limit as the live drive and require an outward leg.
-      const float start_gap = phase_ == Phase::ACQUIRE ? TRANSIT_GAP : (shortest ? MIN_APPROACH_GAP : LAST_GAP);
+      const float start_gap =
+          flexible ? (close_pass_ ? MIN_BODY_GAP : SWING_GAP)
+                   : (phase_ == Phase::ACQUIRE ? transit_gap() : (shortest ? MIN_APPROACH_GAP : LAST_GAP));
       if (!first_leg || gap(a) < start_gap || gap(a) > cushion || gap(b) <= cushion ||
           (a - nearest_airframe(a)).dot(b - a) < 0) {
         return false;
       }
     }
     if (obstacle.present && separation(a, b, obstacle.xy) < pass) {
+      // The transit path is searched from the proposed stop to the
+      // dock, then driven in reverse. A may start inside B's buffer.
+      // Even the final refuge may lie inside that buffer. Require the
+      // entire first outward chord to open the gap, starting at the dock.
+      if (transit_delivery_ && limits_.compact_delivery && pass == PEER_DISTANCE && b.x == goal.x && b.y == goal.y &&
+          (b - obstacle.xy).length() >= NEAR_PEER && (b - obstacle.xy).dot(a - b) >= 0) {
+        return true;
+      }
+      if (flexible && !first_leg) {
+        return false;
+      }
       // A fresh sighting on final may put the base just inside the
       // estimated peer cushion. The base follows the front axle during
       // a pivot. If a circle around the axle fits through the entire
@@ -519,6 +658,19 @@ bool Pilot::path(
     route.points[route.count++] = goal;
     return true;
   }
+  // A shorter straight-in approach may be open even though the longest
+  // one needs a loop behind the aircraft. Try those direct chords first.
+  if (flexible && stages) {
+    const Point first = goal;
+    for (int i = 1; i < stages->count; ++i) {
+      goal = stages->points[i];
+      if (connected(start, goal)) {
+        route.points[route.count++] = goal;
+        return true;
+      }
+    }
+    goal = first;
+  }
   // A short release may need to back away from the spar, then turn
   // parallel to the wing. The pad itself can force that bend even with
   // no peer. Use this extra row only for stops in front of the transit
@@ -545,7 +697,10 @@ bool Pilot::path(
   // two fixed points and a quarter circle at each airframe corner.
   constexpr int INNER = 10, OUTER = 2;
   constexpr int QUADRANT = SECTORS / 4;
-  constexpr int CAPTURE_NODES = (3 + QUADRANT) * 4;
+  // An already close release may have to slide along the spar to
+  // reach the normal separation circle before it can back away.
+  constexpr int EXIT_NODES = 6;
+  constexpr int CAPTURE_NODES = (4 + 2 * QUADRANT) * 4 + EXIT_NODES;
   constexpr int REVERSE_NODES = SECTORS + 3 * INNER + OUTER;
   constexpr int MAX_NODES = 2 + 2 * SECTORS + std::max(CAPTURE_NODES, REVERSE_NODES);
   Point nodes[MAX_NODES] = {start, goal};
@@ -577,6 +732,31 @@ bool Pilot::path(
       for (int k = 0; k <= QUADRANT; ++k) {
         Point offset = HALF_PLANE + radial_directions[2 * k] * (k % 2 ? 0.226f : 0.24f);
         add({sign.x * offset.x, sign.y * offset.y});
+        if (flexible) {
+          // Chords between adjacent samples must clear the rounded corner.
+          Point inner = HALF_PLANE + radial_directions[2 * k] * ((RADIUS + channel) * 1.021f);
+          add({sign.x * inner.x, sign.y * inner.y});
+        }
+      }
+    }
+    if (transit_delivery_ && limits_.compact_delivery && obstacle.present && pass == PEER_DISTANCE &&
+        (dock_.xy - obstacle.xy).length() < pass) {
+      for (float dx : {-0.012f, 0.f, 0.016f}) {
+        const float x = dock_.xy.x + dx;
+        const float range = pass + 0.001f;
+        const float delta = x - obstacle.xy.x;
+        const float dy = std::sqrt(std::max(0.f, range * range - delta * delta));
+        add({x, obstacle.xy.y + dy});
+        add({x, obstacle.xy.y - dy});
+      }
+    } else if (close_pass_ && flexible && obstacle.present && pass == NEAR_PEER) {
+      // When the parked disk almost meets the spar, a polygon around
+      // that disk can miss the slim passage along the flat face. Add
+      // points on a parallel line to enter it, pass B and turn out.
+      const float x = -HALF_PLANE.x - RADIUS - channel - 0.0005f;
+      const float y = obstacle.xy.y;
+      for (float lateral : {start.y, y - 0.050f, y, y + 0.050f, (y + dock_.xy.y) * 0.5f, dock_.xy.y}) {
+        add({x, lateral});
       }
     }
   }
@@ -673,7 +853,7 @@ bool Pilot::path(
       if (visited[j] || cost[j] <= cost[u]) {
         continue;
       }
-      float next = cost[u] + (nodes[j] - nodes[u]).length() + (tight_turn[j] ? SIDE_M : 0.f);
+      float next = cost[u] + (nodes[j] - nodes[u]).length() + (tight_turn[j] ? (flexible ? 0.035f : SIDE_M) : 0.f);
       if (next < cost[j] && connected(nodes[u], nodes[j])) {
         cost[j] = next;
         previous[j] = static_cast<std::uint8_t>(u);
@@ -715,13 +895,13 @@ bool Pilot::approach(Point start, Parked other, Route& route) const
   return true;
 }
 
-// Only a proof that both sides are blocked can skip A*. Starting on the
+// Only skip A* if neither side can beat the best known route. Starting on the
 // gear side, a path must round one front corner to reach the dock. It
 // crosses every outward ray of that rounded corner, then every perpendicular
 // to the front face between the fin and the nearest possible staging point.
 // A single fully blocked ray rules out that side. Missing a blockage here
 // just costs a search. After a camera fix, start and clearance rules differ.
-bool Pilot::both_sides_blocked(Point start, Point peer, float pass) const
+bool Pilot::both_sides_blocked(Point start, Point peer, float pass, float wing, float margin, float bound) const
 {
   // Every final leg has the same endpoint.
   if ((dock_.xy - peer).length() + 1e-5f < pass) {
@@ -732,7 +912,7 @@ bool Pilot::both_sides_blocked(Point start, Point peer, float pass) const
   }
   // A rover starting inside the usual planning cushion may move away
   // from the airframe. Never assume more clearance than it starts with.
-  const float lane = last_try_ ? MIN_APPROACH_GAP : lane_gap(tight_lane_);
+  const float lane = wing > 0 ? wing : (last_try_ ? MIN_APPROACH_GAP : lane_gap(tight_lane_));
   const float width = RADIUS + std::min(gap(start), lane);
   constexpr float epsilon = 1e-5f;
   auto blocked = [&](Point origin, Point outward) {
@@ -744,9 +924,19 @@ bool Pilot::both_sides_blocked(Point start, Point peer, float pass) const
     const float half_chord = std::sqrt(std::max(0.f, pass * pass - side * side));
     const float first = std::abs(width - along) < half_chord - epsilon ? along + half_chord : width;
     const Point p = origin + outward * first;
+    // A path crossing this cut must get to p or beyond. If the distance
+    // from the start via p to the dock already increases along the ray,
+    // no point farther out can improve the current exchange.
+    if (bound < 100.f) {
+      const Point from = p - start, to = p - dock_.xy;
+      const float a = from.length(), b = to.length();
+      if (a + b > bound + 1e-4f && outward.dot(from * b + to * a) > epsilon) {
+        return true;
+      }
+    }
     for (int i = 0; i < 4; ++i) {
       const Point n = normals_[i];
-      if (n.dot(outward) <= 0 && n.dot(p) < distances_[i] + RADIUS + DRIVE_EDGE - epsilon) {
+      if (n.dot(outward) <= 0 && n.dot(p) < distances_[i] + RADIUS + margin - epsilon) {
         return true;
       }
     }
@@ -893,6 +1083,223 @@ bool Pilot::approach_with_pass(Point start, Parked other, Route& route, float pa
   return false;
 }
 
+// The usual route leaves room for an entire scan at every waypoint.
+// When that means circling the aircraft or holding, try the unused
+// space out to the actual edge. Keep testing the stationary rover,
+// the airframe and the final straight on every pass.
+bool Pilot::open_approach(Point start, Parked other, Route& route, float forecast, float bound, bool tightest_only)
+    const
+{
+  const bool compact = transit_delivery_ && limits_.compact_delivery;
+  const float release_room = compact ? NEAR_PEER : peer_limit();
+  const float stop_room =
+      compact && other.present ? std::min(peer_limit(), (dock_.xy - other.xy).length()) : peer_limit();
+  const float wing = close_pass_ ? MIN_BODY_GAP : SWING_GAP;
+  if (edge_gap(start) < edge_floor_ || edge_gap(dock_.xy) < edge_floor_ || gap(start) < wing ||
+      (other.present && ((other.xy - start).length() < stop_room + forecast ||
+                         (other.xy - dock_.xy).length() < release_room + forecast))) {
+    return false;
+  }
+  const Point axis = direction(dock_.yaw);
+  const float direct = (start - dock_.xy).length();
+  struct Pass {
+    float edge;
+    float wing;
+    float peer;
+  };
+  // Leave the offset axle room to swing where possible, then allow a
+  // shorter pivot at the rim. The live controller checks the swept turn.
+  const Pass passes[] = {
+      {0.10f, 0.105f, PEER_PASS},
+      {0.065f, 0.085f, PEER_PASS},
+      {0.052f, 0.060f, PEER_PASS},
+      {0.046f, 0.046f, PEER_PASS},
+      {0.035f, 0.055f, PEER_PASS},
+      {0.035f, MIN_APPROACH_GAP, PEER_PASS},
+      {0.024f, MIN_APPROACH_GAP, PEER_PASS},
+      {0.024f, 0.046f, PEER_PASS},
+      {0.025f, 0.054f, LAST_PASS},
+      {0.012f, 0.050f, PEER_PASS},
+      {0.012f, 0.050f, LAST_PASS},
+      {0.012f, 0.047f, 0.300f},
+      {0.012f, 0.042f, 0.290f},
+      {0.f, 0.045f, PEER_PASS},
+      {0.f, 0.042f, LAST_PASS},
+      {0.f, 0.040f, 0.295f},
+      {0.f, 0.040f, PEER_DISTANCE},
+      {0.f, CLOSE_TRANSIT, PEER_DISTANCE},
+      {0.f, SWING_GAP, PEER_DISTANCE},
+      {0.f, SWING_GAP, NEAR_PEER},
+      {0.f, MIN_BODY_GAP, NEAR_PEER}
+  };
+  // The list shares the fixed-size waypoint buffer with the final path.
+  constexpr float straights[] = {0.25f,  0.18f,          0.12f,        0.10f,  0.0855f, 0.075f, 0.061f,
+                                 0.051f, SHORT_STRAIGHT, MIN_STRAIGHT, 0.035f, 0.031f,  0.027f, 0.022f};
+  static_assert(sizeof(straights) / sizeof(straights[0]) <= Route::MAX);
+  bool found = false;
+  for (const auto& pass : passes) {
+    const float edge = pass.edge;
+    const float room = pass.peer + forecast;
+    // Try the dock's 35 mm gap only after roomier passes fail. The
+    // compact profile can then test a fin passage down to the live
+    // swept-body limit in either direction. Keep the forecast in 'room'.
+    if (pass.peer < peer_limit() || (pass.wing <= SWING_GAP && (!limits_.compact_delivery || found))) {
+      break;
+    }
+    const bool last_chance = pass.wing <= CLOSE_TRANSIT;
+    if (tightest_only && !last_chance) {
+      continue;
+    }
+    if (last_chance && !tightest_only && (forecast > 0 || found || bound < 100.f)) {
+      break;
+    }
+    const bool nearby =
+        compact && other.present && room == PEER_DISTANCE && (dock_.xy - other.xy).length() < PEER_DISTANCE;
+    if (other.present && !nearby && (other.xy - start).length() < room && phase_ != Phase::ACQUIRE) {
+      continue;
+    }
+    Route stages;
+    auto add_stage = [&](float distance) {
+      if (transit_delivery_ && (distance > 0.12f || distance >= direct)) {
+        return;
+      }
+      const Point p = dock_.xy - axis * distance;
+      if (edge_gap(p) >= edge && gap(p) > pass.wing + 1e-6f &&
+          (!other.present || separation(p, dock_.xy, other.xy) >= room ||
+           (nearby && (dock_.xy - other.xy).dot(p - dock_.xy) >= 0))) {
+        stages.points[stages.count++] = p;
+      }
+    };
+    for (float distance : straights) {
+      add_stage(distance);
+    }
+    if (last_chance && !stages.count) {
+      // A 22 mm final straight can start beyond the pad. Try the
+      // 14 mm departure distance in reverse before giving up.
+      add_stage(0.014f);
+      if (!stages.count) {
+        // Use the largest remaining straight when the release reaches
+        // the edge of the pad. The pivot can start at the dock itself.
+        for (float d : {0.011f, 0.008f, 0.005f, 0.002f}) {
+          add_stage(d);
+        }
+      }
+      if (!stages.count && (transit_delivery_ || limits_.compact_delivery) && gap(dock_.xy) >= pass.wing - 1e-6f &&
+          (!other.present || nearby || (dock_.xy - other.xy).length() >= room)) {
+        // Only the dock disk fits. A pivots on departure or B turns
+        // to align after arrival. Live steering still tests the axle sweep.
+        stages.points[stages.count++] = dock_.xy;
+      }
+    }
+    if (!stages.count) {
+      continue;
+    }
+    Route candidate;
+    // At a proposed stop the peer can seal off both ends of the
+    // wing. Check the actual width of this pass, including the
+    // permissive passes that need no edge reserve, before running A*.
+    if (forecast > 0.f && other.present &&
+        both_sides_blocked(start, other.xy, room, pass.wing, std::min(edge, edge_gap(start)), bound)) {
+      continue;
+    }
+    // At exactly the dock the nominal 35 mm gap lies on the
+    // numerical tangency band in crosses_wing. Admit that endpoint
+    // without lowering any moving clearance by a measurable amount.
+    const float channel =
+        stages.points[0].x == dock_.xy.x && stages.points[0].y == dock_.xy.y ? pass.wing - 2e-6f : pass.wing;
+    if (!path(start, stages.points[0], other, room, false, candidate, edge, &stages, false, channel)) {
+      continue;
+    }
+    const float cost = return_cost(start, candidate, dock_.xy);
+    if (cost < bound) {
+      route = candidate;
+      found = true;
+      if (cost < direct + 0.48f || route.count == 1) {
+        break;
+      }
+      // Spending more of the edge strip should buy a meaningful shortcut.
+      bound = cost - 0.48f;
+    }
+  }
+  return found;
+}
+
+// Re-evaluate after every lock. A small detour around A can be much
+// cheaper than keeping the full reserve all the way around both fins.
+bool Pilot::choose_approach(Point start, Parked other, Route& route)
+{
+  // Preserve successful plans, including short staged approaches, unless
+  // the alternative actually avoids a detour. A fresh fix may also unlock
+  // a shortcut that was blocked at the previous camera pose.
+  bool available = approach(start, other, route);
+  if (!available && phase_ != Phase::ACQUIRE && !recovery_) {
+    recovery_ = true;
+    available = approach(start, other, route);
+  }
+  if (!available && !tight_lane_) {
+    tight_lane_ = true;
+    available = approach(start, other, route);
+  }
+  if (!available && phase_ != Phase::ACQUIRE && !last_try_) {
+    last_try_ = true;
+    available = approach(start, other, route);
+  }
+  if (!limits_.track_wing) {
+    return available;
+  }
+  const float cost = available ? return_cost(start, route, dock_.xy) : 100.f;
+  if (available && (route.count == 1 || cost < (start - dock_.xy).length() + 0.45f)) {
+    return true;
+  }
+  Route alternative;
+  if (open_approach(start, other, alternative, 0.f, available ? cost - 0.38f : cost)) {
+    // A small saving does not justify a squeeze. For a trip around
+    // both fins, use the shorter checked bend around parked A instead.
+    const float alternative_cost = return_cost(start, alternative, dock_.xy);
+    if (available && other.present && path_gap(start, alternative, dock_.xy, other.xy) < 0.325f &&
+        cost - alternative_cost < 1.10f) {
+      return true;
+    }
+    // Do not turn a reliable trip into a squeeze between a fin and the
+    // boundary just to save a turn. This never vetoes the only route.
+    if (available) {
+      for (int i = 0; i < alternative.count; ++i) {
+        const Point turn = alternative.points[i];
+        if (edge_gap(turn) < 0.045f && gap(turn) < 0.075f) {
+          return true;
+        }
+      }
+    }
+    tight_lane_ = open_lane_ = true;
+    if (phase_ == Phase::ACQUIRE || returning_) {
+      edge_floor_ = std::min(edge_floor_, 0.005f);
+    }
+    route = alternative;
+    return true;
+  }
+  // Only B's own pilot may spend the last rover buffer on capture.
+  // Forecasts used to rank ordinary parking spots keep their wider pass.
+  if (!available && returning_ && limits_.compact_delivery && !close_pass_) {
+    const Pilot original = *this;
+    close_pass_ = true;
+    edge_floor_ = 0.f;
+    if (open_approach(start, other, route, 0.f, 100.f)) {
+      tight_lane_ = open_lane_ = true;
+      return true;
+    }
+    *this = original;
+  }
+  return available;
+}
+
+Point Pilot::inset_corner(int i, float inset) const
+{
+  const int prev = (i + 3) % 4;
+  const Point a = normals_[prev], b = normals_[i];
+  const Point v = b * (distances_[prev] + inset) - a * (distances_[i] + inset);
+  return Point{v.y, -v.x} * (1 / cross(a, b));
+}
+
 bool Pilot::plan(
     float minimum_gap,
     std::uint8_t* unreachable,
@@ -956,11 +1363,8 @@ bool Pilot::plan(
   };
   Point rings[INSETS][4];
   for (int i = 0; i < 4; ++i) {
-    int prev = (i + 3) % 4;
-    Point a = normals_[prev], b = normals_[i];
     for (int k = 0; k < INSETS; ++k) {
-      Point v = b * (distances_[prev] + margins[k]) - a * (distances_[i] + margins[k]);
-      rings[k][i] = Point{v.y, -v.x} * (1 / cross(a, b));
+      rings[k][i] = inset_corner(i, margins[k]);
     }
   }
   const Point turn = reverse_end();
@@ -1076,7 +1480,7 @@ bool Pilot::plan(
           if (rank < best_rank || (rank == best_rank && (lower_bound >= best_cost || (!tight && j > best_step)))) {
             continue;
           }
-          if (other_.present && both_sides_blocked(other_.xy, p, pass + forecast)) {
+          if (other_.present && !delivery_only_ && both_sides_blocked(other_.xy, p, pass + forecast)) {
             failed |= bit;
             continue;
           }
@@ -1084,7 +1488,7 @@ bool Pilot::plan(
           if (!path(turn, p, other_, pass, true, outbound, DRIVE_EDGE + geometry_.axle_ahead)) {
             continue;
           }
-          if (other_.present && !approach_with_pass(other_.xy, {true, p}, check, pass + forecast)) {
+          if (other_.present && !delivery_only_ && !approach_with_pass(other_.xy, {true, p}, check, pass + forecast)) {
             failed |= bit;
             continue;
           }
@@ -1130,17 +1534,599 @@ bool Pilot::plan(
   return best_rank >= 0;
 }
 
+// A starts at the dock. During that drive only the waiting position
+// matters. B can use any part of A's path once A has stopped. The only
+// new obstacle is the final disk, expanded for the parking error.
+bool Pilot::flexible_parking(bool have_plan)
+{
+  const Point dock = dock_.xy;
+  const auto waiting = other_;
+  const Point start = waiting.xy;
+  reason_ = "No clear initial reverse corridor";
+  if (edge_gap(dock) < 0 || gap(dock) < 0.006f || (waiting.present && (start - dock).length() < PEER_DISTANCE)) {
+    return false;
+  }
+  if (waiting.present && edge_gap(start) < 0.075f) {
+    edge_floor_ = 0;
+  }
+
+  const bool exchange = waiting.present && !delivery_only_;
+  const bool have_corner = have_plan && choice_ == ParkChoice::CORNER;
+  phase_ = Phase::HOLD;
+  recovery_ = tight_lane_ = last_try_ = false;
+  float best = 100.f;
+  float previous_return = 100.f;
+  if (have_corner && exchange) {
+    Route back;
+    if (choose_approach(start, {true, target_}, back)) {
+      previous_return = return_cost(start, back, dock);
+      if (previous_return < (start - dock).length() + 0.43f) {
+        return false;
+      }
+      best = previous_return + (reverse_end() - dock).length() + distance_via(reverse_end(), route_, target_) - 0.20f;
+    }
+  }
+  Route free_lane;
+  float shortest = 0;
+  if (exchange) {
+    recovery_ = tight_lane_ = last_try_ = false;
+    if (!choose_approach(start, {}, free_lane)) {
+      reason_ = "No clear approach to the payload side of the spar";
+      return false;
+    }
+    shortest = return_cost(start, free_lane, dock);
+    if (have_corner && shortest + 0.28f >= previous_return) {
+      return false;
+    }
+  }
+  recovery_ = tight_lane_ = last_try_ = open_lane_ = true;
+  bool found = false;
+  bool pinched = false;
+  float chosen_exit = 0;
+  const float room = edge_gap(dock);
+  const auto fits = [&](Point end, float pass, float edge) {
+    return edge_gap(end) >= edge && (!waiting.present || separation(dock, end, start) >= pass);
+  };
+  // Precompute feasible departures once. Consider the widest turn that
+  // fits first, but keep the short creep for a dock beside the boundary.
+  struct Exit {
+    Point end;
+    float x;
+  };
+  Exit exits[6];
+  int count = 0;
+  for (float x : {-0.395f, -0.367f, -0.345f, EARLY_REVERSE_X, SHORT_REVERSE_X, FINAL_REVERSE_X}) {
+    if (x > dock.x - (x == FINAL_REVERSE_X ? 0.0135f : 0.025f)) {
+      continue;
+    }
+    reverse_x_ = x;
+    const Point end = reverse_end();
+    if (fits(end, PEER_DISTANCE, edge_floor_)) {
+      exits[count++] = {end, x};
+    }
+  }
+  if (count == 0) {
+    return false;
+  }
+  reason_ = "No perimeter target with a clear exchange route";
+
+  bool tightest_only = false;
+  auto consider = [&](Point p, bool corner, float parking_edge, bool detours) {
+    const float clearance = gap(p);
+    if (p.x >= -0.24f || clearance < limits_.fallback_gap + 0.020f || edge_gap(p) < parking_edge - 1e-5f ||
+        (limits_.vision_range > 0 && p.length() > limits_.vision_range)) {
+      return;
+    }
+    const float forecast = p.length() < SHORT_RANGE ? SHORT_STOP_ALLOWANCE : STOP_ALLOWANCE;
+    const float obstacle = PEER_DISTANCE + forecast;
+    if (waiting.present && ((start - p).length() < obstacle || (exchange && (dock - p).length() < obstacle))) {
+      return;
+    }
+    const float to_edge = edge_gap(p);
+    const bool visible = parking_view(p, true);
+    // Predicted visibility and extra room to stop rank similar targets.
+    // Check other usable corners even if the first corner has a poor view.
+    const float crowding = waiting.present ? std::max(0.f, PEER_PASS - (start - p).length()) * 16.f : 0.f;
+    const float grazing = std::max(0.f, 0.28f - std::abs(p.x)) * 18.f;
+    const float preference = (visible ? 0.f : 1.2f) + std::abs(to_edge - 0.205f) * 1.5f + crowding + grazing +
+                             std::max(0.f, STANDARD_GAP - clearance) * 0.5f + std::max(0.f, 0.090f - to_edge) * 11.f;
+    const float lower = preference + (p - dock).length();
+    if (lower + (exchange ? (start - dock).length() : 0.f) >= best) {
+      return;
+    }
+    const bool free = !exchange || path_gap(start, free_lane, dock, p) >= PEER_PASS + forecast;
+    float passing_room = PEER_PASS;
+    float back_cost = free ? shortest : -1.f;
+    for (int i = 0; i < count; ++i) {
+      const auto& exit = exits[i];
+      reverse_x_ = exit.x;
+      // Prefer a cushion for a pivot, including the offset axle. Spend
+      // it only when the pad really is too narrow for a wider turn.
+      const float edge = std::min(room, edge_gap(exit.end));
+      const float bend = std::max(0.f, 0.09f - edge) * 2.f + std::max(0.f, reverse_x_ + 0.367f);
+      // Keep the full passing allowance on the first search. The fallback
+      // can spend it all except 1 mm above the live center spacing.
+      const float pass = !waiting.present ? PEER_PASS : (detours ? PEER_DISTANCE + 0.001f : LAST_PASS);
+      if (!fits(exit.end, pass, edge_floor_) ||
+          lower + bend + (back_cost < 0 ? (start - dock).length() : back_cost) >= best) {
+        continue;
+      }
+      Route out;
+      if (!detours) {
+        if (!backing_clear(exit.end, p, waiting, pass, edge_floor_)) {
+          continue;
+        }
+        out.points[out.count++] = p;
+      } else if (!path(exit.end, p, waiting, pass, true, out, std::max(0.05f, edge_floor_))) {
+        continue;
+      }
+      if (back_cost < 0) {
+        Route check;
+        if (!open_approach(start, {true, p}, check, forecast, best - lower, tightest_only)) {
+          return;
+        }
+        back_cost = return_cost(start, check, dock);
+        // Account for the whole approach, including the sweep past A.
+        // Allow a squeeze only where a roomier position costs a long loop.
+        passing_room = path_gap(start, check, dock, p) - forecast;
+        back_cost += 10.f * std::max(0.f, PEER_PASS - passing_room);
+      }
+      const float cost = preference + bend + back_cost + (exit.end - dock).length() + distance_via(exit.end, out, p) +
+                         0.05f * (out.count - 1);
+      if (cost < best) {
+        best = cost;
+        found = true;
+        chosen_exit = reverse_x_;
+        pinched = passing_room < LAST_PASS;
+        target_ = p;
+        route_ = out;
+        park_gap_ =
+            clearance >= STANDARD_GAP + 0.03f ? std::max(STANDARD_GAP, limits_.fallback_gap) : limits_.fallback_gap;
+        choice_ = corner ? ParkChoice::CORNER : (to_edge < RESERVE ? ParkChoice::EDGE_BAND : ParkChoice::RETURN_LANE);
+        short_stop_ = forecast < STOP_ALLOWANCE;
+      }
+    }
+  };
+
+  // A full exchange outranks an A-only delivery. Within either search a
+  // reachable corner outranks an edge. Compare both route lengths BETWEEN
+  // corners, never against an already short trip to the middle of an edge.
+  // The last pass can use the outer strip and the tightest return lane.
+  for (bool corners : {true, false}) {
+    if (!corners && (found || have_plan)) {
+      break;
+    }
+    for (int sweep = 0; sweep < 4; ++sweep) {
+      if (sweep == 2 && (found || !exchange)) {
+        break;
+      }
+      tightest_only = sweep >= 2;
+      const bool band = sweep % 2 != 0;
+      const float stop_edge = band ? 0.f : RESERVE;
+      for (bool detours : {false, true}) {
+        for (float inset : {0.315f, 0.355f, 0.27f, 0.435f, 0.225f, 0.52f, 0.197f, 0.17f, 0.145f, 0.125f}) {
+          if ((inset < RADIUS + RESERVE) != band) {
+            continue;
+          }
+          Point ring[4];
+          for (int i = 0; i < 4; ++i) {
+            ring[i] = inset_corner(i, inset);
+          }
+          for (int i = 0; i < 4; ++i) {
+            if (corners) {
+              consider(ring[i], true, stop_edge, detours);
+            } else {
+              for (int j = 1; j < EDGE_STEPS; ++j) {
+                const Point p = ring[i] + (ring[(i + 1) % 4] - ring[i]) * (float(j) / EDGE_STEPS);
+                consider(p, false, stop_edge, detours);
+              }
+            }
+          }
+        }
+        if (found && !pinched) {
+          break;
+        }
+      }
+      if (found && !pinched) {
+        break;
+      }
+    }
+  }
+  if (!found) {
+    return false;
+  }
+  reverse_x_ = chosen_exit;
+  // Permit a measured stop either side of a target in the band.
+  edge_floor_ = std::min(edge_floor_, std::max(0.f, edge_gap(target_) - 0.040f));
+  estimate_ = dock_;
+  phase_ = Phase::REVERSE;
+  reason_ = "";
+  return true;
+}
+
+// The capture graph already checks the complete swept disk along each
+// chord around the aircraft and a stationary rover. Search it from the
+// proposed stop toward the dock, then drive the waypoints in reverse
+// order. The last straight into the dock becomes A's first straight out.
+// No capture-only visual shortcuts or moving starts are used here.
+bool Pilot::transit_parking(bool corners_only)
+{
+  const Point dock = dock_.xy;
+  const bool exchange = other_.present && !delivery_only_;
+  const Point start = other_.xy;
+  phase_ = Phase::HOLD;
+  const float release_room = limits_.compact_delivery ? NEAR_PEER : PEER_DISTANCE;
+  if (edge_gap(dock) < 0 || gap(dock) < 0.006f || (other_.present && (start - dock).length() < release_room)) {
+    reason_ = "No clear initial reverse corridor";
+    return false;
+  }
+  recovery_ = tight_lane_ = last_try_ = open_lane_ = true;
+  edge_floor_ = 0;
+  Route free_lane;
+  if (exchange && !open_approach(start, {}, free_lane, 0, 100.f)) {
+    reason_ = "No clear approach to the payload side of the spar";
+    return false;
+  }
+  const Pilot inbound = *this;
+  transit_delivery_ = true;
+  float best = 100.f;
+  bool pocket = false;
+  const bool replace_distant = corners_only && target_.length() > PAIR_RANGE;
+
+  // Most rejected stops in a trapped corner are on the other side
+  // of the same barrier. Compute the four wall contacts only once.
+  const float width = close_pass_ ? MIN_BODY_GAP : SWING_GAP;
+  const float pass = std::min(peer_limit(), (start - dock).length());
+  Contacts wing;
+  for (int i = 0; i < 4; ++i) {
+    const Point n = normals_[i];
+    const Point support{-std::copysign(HALF_PLANE.x, n.x), -std::copysign(HALF_PLANE.y, n.y)};
+    const Point wall = support + n * (distances_[i] + RADIUS - n.dot(support));
+    if (edge_gap(wall) >= -1e-6f && gap(wall) < width - 1e-4f) {
+      wing.points[wing.count++] = wall;
+    }
+  }
+  auto divided = [&](Point from, Point to, Point obstacle, float radius) {
+    Contacts disk;
+    for (int i = 0; i < 4; ++i) {
+      const Point n = normals_[i];
+      const float d = distances_[i] + RADIUS - n.dot(obstacle);
+      const Point wall = obstacle + n * d;
+      if (std::abs(d) < radius - 1e-4f && edge_gap(wall) >= -1e-6f) {
+        disk.points[disk.count++] = wall;
+      }
+    }
+    if (disk.divides(from, to)) {
+      return true;
+    }
+    if (!wing.count || !disk.count) {
+      return false;
+    }
+    const Point base = nearest_airframe(obstacle), v = obstacle - base;
+    const float d = v.length();
+    if (d >= RADIUS + width + radius - 0.0002f || d <= 1e-5f) {
+      return false;
+    }
+    const Point joint = base + v * (std::max(0.f, d + RADIUS + width - radius) / (2 * d));
+    return edge_gap(joint) > 1e-4f && divided_at(from, to, joint, wing, disk);
+  };
+
+  auto consider = [&](Point p, bool corner) {
+    const float room = gap(p);
+    const float edge = edge_gap(p);
+    const float stop_gap = pocket ? CLOSE_TRANSIT : limits_.fallback_gap + 0.025f;
+    // Never close an already small release gap. If the corner of the
+    // pad traps A, use the available travel even if it cannot reach the
+    // nominal buffer. B must independently prove its approach from rest.
+    const float peer_gap = pocket ? std::min(peer_limit(), (dock - start).length()) : peer_limit() + 0.025f;
+    if (room < stop_gap || edge < 0.f || (limits_.vision_range > 0 && p.length() > limits_.vision_range) ||
+        (other_.present && (p - start).length() < peer_gap)) {
+      return;
+    }
+    const float forecast = p.length() < SHORT_RANGE ? SHORT_STOP_ALLOWANCE : STOP_ALLOWANCE;
+    if ((exchange && (p - dock).length() < peer_limit()) || wing.divides(dock, p) ||
+        (other_.present && divided(dock, p, start, pass)) || (exchange && divided(dock, start, p, peer_limit()))) {
+      return;
+    }
+    const Point face{-std::abs(p.x), p.y};
+    // Nearly end-on views of the plane often leave only the fin print.
+    // Keep them available but prefer room for a second observation.
+    // A short trip to a stop that loses the tags can strand A without
+    // a saved position. Prefer a detour with a view, but retain the
+    // weaker stop if that is the only way to free the dock.
+    const bool view = std::abs(p.x) > 0.24f && !weak_view(p);
+    float penalty = (view ? 0.f : 6.f) + std::abs(edge - 0.205f) * 1.5f + std::max(0.f, 0.35f - room) +
+                    std::max(0.f, 0.10f - edge) * 4.f;
+    if (corners_only) {
+      // Keep the usable original corner over a short stop that would
+      // crowd B's final turn at the dock.
+      if (replace_distant && exchange && (p - dock).length() < PEER_PASS + forecast) {
+        return;
+      }
+      // Retain a tracked edge stop over a blind detour or one that
+      // finishes beyond useful two-tag range.
+      if (!view || !parking_view(face) || p.length() > PAIR_RANGE || edge < RESERVE) {
+        return;
+      }
+      if (other_.present && (p - start).length() < PEER_PASS) {
+        penalty += 1.f;
+      }
+    }
+    if (pocket) {
+      // The only usable area can be between the wing and two pad edges.
+      // Prefer enough movement to free the dock, then the larger gap.
+      penalty = 4.f - 2.f * (p - dock).length() - std::min(room, 0.35f) - std::min(edge, 0.035f);
+      // With B blocked, prefer clearing the entire station over a
+      // short straight back. Allow space to turn for a pair of tags.
+      if (!exchange && (p - dock).length() >= NEAR_PEER && room >= CLOSE_TRANSIT + 0.015f) {
+        penalty -= 1.5f;
+      }
+    } else if (close_pass_ && other_.present && (p - start).length() < PEER_DISTANCE + forecast) {
+      // A narrow exit past a fin need not force a second tight squeeze
+      // when B pivots. Leave space for the measured stop if possible.
+      penalty += 2.f;
+    }
+    const float lower = penalty + (p - dock).length();
+    if (lower >= best) {
+      return;
+    }
+    Route exit;
+    if (!open_approach(p, other_, exit, 0.f, 100.f, pocket || close_pass_)) {
+      return;
+    }
+    const Point turn = exit.points[exit.count - 1];
+    float cost = penalty + return_cost(p, exit, dock);
+    if (other_.present) {
+      cost += 6.f * std::max(0.f, PEER_PASS - path_gap(p, exit, dock, start));
+    }
+    if (cost >= best) {
+      return;
+    }
+    if (exchange) {
+      Route back = free_lane;
+      if (path_gap(start, back, dock, p) < PEER_PASS + forecast &&
+          !inbound.open_approach(start, {true, p}, back, 0.f, 100.f, pocket || close_pass_)) {
+        return;
+      }
+      cost += return_cost(start, back, dock);
+      cost += 6.f * std::max(0.f, PEER_DISTANCE + forecast - path_gap(start, back, dock, p));
+    }
+    if (cost >= best) {
+      return;
+    }
+    best = cost;
+    reverse_x_ = turn.x;
+    target_ = p;
+    park_gap_ = pocket ? std::min(limits_.fallback_gap, room - 0.015f) : limits_.fallback_gap;
+    if (pocket && delivery_only_ && (p - dock).length() >= RADIUS) {
+      // Allow a short stop at the nominal spar gap if B cannot
+      // approach. Both stationary position estimates still have to fit.
+      park_gap_ = std::min(park_gap_, CLOSE_TRANSIT);
+    }
+    choice_ = pocket
+                  ? ParkChoice::CLEAR_DOCK
+                  : (corner ? ParkChoice::CORNER : (edge < RESERVE ? ParkChoice::EDGE_BAND : ParkChoice::RETURN_LANE));
+    route_.count = 0;
+    for (int i = exit.count - 2; i >= 0; --i) {
+      route_.points[route_.count++] = exit.points[i];
+    }
+    route_.points[route_.count++] = p;
+  };
+  for (bool corners : {true, false}) {
+    if (!corners && corners_only) {
+      break;
+    }
+    // Only move farther inboard after trying the ordinary corner and
+    // the usable reserve. This can fit next to B when other corners
+    // leave A looking end-on at a single unreadable wing print.
+    for (float inset : {0.3048f, 0.355f, 0.265f, 0.435f, 0.22f, 0.17f, 0.125f, 0.48f, 0.54f}) {
+      const bool crowded = close_pass_ && other_.present && (target_ - start).length() < LAST_PASS;
+      if ((inset == 0.48f || inset == 0.54f) && (!corners || (best < 100.f && !crowded && !weak_view(target_)))) {
+        continue;
+      }
+      for (int i = 0; i < 4; ++i) {
+        const Point p = inset_corner(i, inset);
+        if (corners) {
+          consider(p, true);
+        } else {
+          const Point span = inset_corner((i + 1) % 4, inset) - p;
+          for (int j = 1; j < EDGE_STEPS; ++j) {
+            consider(p + span * (float(j) / EDGE_STEPS), false);
+          }
+        }
+      }
+    }
+    if (best < 100.f) {
+      break;
+    }
+  }
+  if (replace_distant && best >= 100.f) {
+    // If the only corner is a long diagonal away, one more step down
+    // either edge may keep both prints readable. Prefer a corner near
+    // the usual one-foot inset. Spend more space only when it helps.
+    auto try_offset = [&](float inset, float depth) {
+      for (int i = 0; i < 4; ++i) {
+        const Point corner = inset_corner(i, inset);
+        for (int j : {-1, 1}) {
+          const Point along = inset_corner((i + j + 4) % 4, inset) - corner;
+          consider(corner + along * ((depth - inset) / along.length()), false);
+        }
+      }
+    };
+    for (float inset : {0.265f, 0.305f, 0.355f}) {
+      for (float depth : {0.435f, 0.515f, 0.59f}) {
+        try_offset(inset, depth);
+      }
+    }
+    if (best >= 100.f) {
+      for (float inset : {0.23f, 0.265f, 0.305f, 0.355f, 0.435f}) {
+        for (float depth : {0.68f, 0.74f}) {
+          try_offset(inset, depth);
+        }
+      }
+    }
+  }
+  if (!corners_only && best >= 100.f && limits_.compact_delivery && limits_.fallback_gap <= RESERVE) {
+    pocket = true;
+    // Clip short rays from the dock to the true inset pad and the
+    // stationary peer. A* still checks the route to every finalist.
+    for (int i = -45; i <= 45; ++i) {
+      const Point ray = direction(dock_.yaw + i * TAU / 180) * -1.f;
+      float reach = 0.65f;
+      for (int j = 0; j < 4; ++j) {
+        const float slope = normals_[j].dot(ray);
+        if (slope < 0) {
+          reach = std::min(reach, (normals_[j].dot(dock) - distances_[j] - RADIUS) / -slope);
+        }
+      }
+      if (other_.present) {
+        const Point offset = start - dock;
+        const float t = offset.dot(ray);
+        const float across = cross(offset, ray);
+        if (t > 0 && std::abs(across) < peer_limit()) {
+          reach = std::min(reach, t - std::sqrt(peer_limit() * peer_limit() - across * across));
+        }
+      }
+      if (reach > 0.006f) {
+        consider(dock + ray * (reach - std::min(0.012f, reach * 0.12f)), false);
+      }
+    }
+    // With a short straight already available, replace it only if a
+    // lateral stop frees the entire station and leaves room to turn.
+    auto side_stop = [&](Point p) {
+      if (exchange || best >= 100.f || ((p - dock).length() >= NEAR_PEER && gap(p) >= CLOSE_TRANSIT + 0.015f)) {
+        consider(p, false);
+      }
+    };
+    if (other_.present) {
+      // Test intersections between B's footprint and the boundary.
+      // A can sometimes park parallel to an edge even when B is trapped.
+      for (int i = 0; i < 4; ++i) {
+        const Point n = normals_[i], along{-n.y, n.x};
+        for (float inset : {0.015f, 0.004f, 0.0002f}) {
+          const float d = distances_[i] + RADIUS + inset - n.dot(start);
+          for (float extra : {0.030f, 0.008f, 0.0005f}) {
+            const float radius = peer_limit() + extra;
+            if (std::abs(d) < radius) {
+              const Point side = along * std::sqrt(radius * radius - d * d);
+              side_stop(start + n * d + side);
+              side_stop(start + n * d - side);
+            }
+          }
+        }
+      }
+    }
+    if (best >= 100.f || (!exchange && (target_ - dock).length() < NEAR_PEER)) {
+      // The end of a ray can plug B's only passage. Test the area
+      // between the dock and the edge too, including positions just
+      // off the line of the spar. Both complete paths must still fit.
+      for (float distance : {peer_limit() + 0.030f, peer_limit() + 0.002f, 0.355f, 0.455f, 0.555f}) {
+        for (int i = -90; i <= 90; ++i) {
+          const Point ray = direction(dock_.yaw + i * TAU / 180);
+          side_stop(dock + ray * distance);
+        }
+      }
+    }
+  }
+  if (best < 100.f) {
+    estimate_ = dock_;
+    phase_ = Phase::REVERSE;
+    reason_ = "";
+    return true;
+  }
+  transit_delivery_ = false;
+  if (!reason_ || !*reason_) {
+    reason_ = "No perimeter target with a clear exchange route";
+  }
+  return false;
+}
+
 bool Pilot::prepare(const Point (&corners)[4], Pose release, Geometry geometry, Parked waiting, Limits limits)
 {
-  if (!setup(corners, release, waiting, geometry, limits)) {
+  if (!setup(corners, release, waiting, geometry, limits, true)) {
     return false;
   }
-  if (waiting.present && limits_.capture_range > 0 && waiting.xy.length() > limits_.capture_range) {
-    reason_ = "Waiting rover beyond acquisition range";
+  const bool outside_range = waiting.present && limits.capture_range > 0 && waiting.xy.length() > limits.capture_range;
+  if (!limits.track_wing) {
+    if (outside_range) {
+      reason_ = "Waiting rover beyond acquisition range";
+      return false;
+    }
+    return preferred_parking();
+  }
+
+  // B is always an obstacle, even when it cannot leave its waiting pose.
+  // A partial delivery never authorizes B. Its own pilot replans from the
+  // measured stop and must independently pass all checks before it can move.
+  if (!waiting.present) {
+    return plan_delivery();
+  }
+  const float start_gap = limits.compact_delivery ? MIN_BODY_GAP : SWING_GAP;
+  if (!outside_range && gap(waiting.xy) >= start_gap && edge_gap(waiting.xy) >= 0.f) {
+    if (gap(waiting.xy) >= SWING_GAP && plan_delivery()) {
+      return true;
+    }
+    // Exhaust normal-width exchanges first. The experimental last
+    // pass tests measured disks with the same 6 mm lower bound as
+    // the dock. It cannot bypass a requested parking gap or the tags.
+    if (limits.compact_delivery && setup(corners, release, waiting, geometry, limits, true)) {
+      close_pass_ = true;
+      if (transit_parking(false)) {
+        return true;
+      }
+    }
+    // Start the independent search without carrying over a failed route,
+    // a tighter margin, or any state from B's forecast.
+    if (!setup(corners, release, waiting, geometry, limits, true)) {
+      return false;
+    }
+  }
+  delivery_only_ = true;
+  if (plan_delivery()) {
+    return true;
+  }
+  if (!limits.compact_delivery || !setup(corners, release, waiting, geometry, limits, true)) {
     return false;
   }
+  delivery_only_ = close_pass_ = true;
+  return transit_parking(false);
+}
+
+bool Pilot::plan_delivery()
+{
+  if (other_.present && (other_.xy - dock_.xy).length() < PEER_DISTANCE) {
+    return transit_parking(false);
+  }
+  const bool preferred = preferred_parking();
+  if (preferred && choice_ == ParkChoice::CORNER && (!other_.present || delivery_only_)) {
+    return true;
+  }
+  Pilot alternate = *this;
+  const bool improved = alternate.flexible_parking(preferred);
+  if (improved) {
+    *this = alternate;
+  }
+  if (preferred || improved) {
+    const bool crowded = other_.present && (target_ - other_.xy).length() < LAST_PASS;
+    if (choice_ != ParkChoice::CORNER || crowded || weak_view(target_)) {
+      // Opening up the other side of a fin can reach a real corner
+      // and keep B's route clear. Preserve the tracked stop as backup.
+      alternate = *this;
+      if (alternate.transit_parking(true)) {
+        *this = alternate;
+      }
+    }
+    return true;
+  }
+  reason_ = alternate.reason_;
+  return transit_parking(false);
+}
+
+bool Pilot::preferred_parking()
+{
+  const auto& waiting = other_;
   reason_ = "No clear initial reverse corridor";
-  if (edge_gap(release.xy) < DOCK_EDGE_GAP) {
+  if (edge_gap(dock_.xy) < DOCK_EDGE_GAP) {
     return false;
   }
   // A more demanding turn must not displace a workable route. Try it
@@ -1319,7 +2305,7 @@ bool Pilot::search_parking(bool& can_exit, bool last_exit)
         }
         Route available;
         can_exit = true;
-        if (!corridor && waiting.present && !approach(waiting.xy, {}, available)) {
+        if (!corridor && waiting.present && !delivery_only_ && !approach(waiting.xy, {}, available)) {
           reason_ = "No clear approach to the payload side of the spar";
           return false;
         }
@@ -1380,26 +2366,23 @@ bool Pilot::capture(
     return false;
   }
   reason_ = "No clear approach to the payload side of the spar";
-  if (!finite(waiting.xy) || !(std::abs(waiting.yaw) <= TAU / 2 + 1e-5f)) {
+  const float start_gap = limits_.compact_delivery ? MIN_BODY_GAP : SWING_GAP;
+  if (!finite(waiting.xy) || !(std::abs(waiting.yaw) <= TAU / 2 + 1e-5f) ||
+      (limits_.track_wing && (gap(waiting.xy) < start_gap || edge_gap(waiting.xy) < 0.f))) {
     return false;
   }
-  if (!approach(waiting.xy, delivered, route_)) {
-    recovery_ = true;
-    if (!approach(waiting.xy, delivered, route_)) {
-      tight_lane_ = true;
-      if (!approach(waiting.xy, delivered, route_)) {
-        last_try_ = true;
-        if (!approach(waiting.xy, delivered, route_)) {
-          return false;
-        }
-      }
-    }
+  if (limits_.track_wing && edge_gap(waiting.xy) < 0.075f) {
+    edge_floor_ = 0;
+  }
+  returning_ = true;
+  close_pass_ = limits_.compact_delivery && gap(waiting.xy) < SWING_GAP;
+  if (!choose_approach(waiting.xy, delivered, route_)) {
+    return false;
   }
   reason_ = "";
   estimate_ = waiting;
   parked_axle_ = waiting.xy + direction(waiting.yaw) * geometry_.axle_ahead;
   target_ = dock.xy;
-  returning_ = true;
   phase_ = Phase::ACQUIRE;
   return true;
 }

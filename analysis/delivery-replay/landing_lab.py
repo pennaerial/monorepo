@@ -26,11 +26,30 @@ def samples(folder, trial, legs):
     with (folder / "trace.csv").open(newline="") as stream:
         rows = list(csv.DictReader(stream))
     result = []
+    last_tick = None
     for name, leg in legs.items():
         count = round(leg["elapsed_s"] * 10)
+        # A blocked pickup can be rejected before the first motor command.
+        # A must still have a complete trace and a verified parked fix.
+        if (
+            name == "capture"
+            and leg["elapsed_s"] == 0
+            and leg["result"] == "hold"
+            and leg.get("processed") == 0
+            and legs.get("delivery", {}).get("result") == "pass"
+            and last_tick is not None
+        ):
+            continue
         part = rows[len(result) : len(result) + count]
         if count < 1 or len(part) != count or any(row["leg"] != name for row in part):
             raise ValueError(f"Missing or reordered motion samples for {folder}")
+        # A trace must show the actual handoff. Never splice in a
+        # simultaneous drive, an earlier run or a moving last command.
+        if last_tick is not None and (name != "capture" or int(part[0]["tick_ns"]) <= last_tick):
+            raise ValueError(f"Overlapping or out-of-order rover drives in {folder}")
+        if any(float(part[-1][f"{side}_rad_s"]) != 0 for side in ("left", "right")):
+            raise ValueError(f"Missing final wheel stop for {name} in {folder}")
+        last_tick = int(part[-1]["tick_ns"])
         for index, row in enumerate(part):
             if int(row["tick_ns"]) - int(part[0]["tick_ns"]) != index * 100_000_000:
                 raise ValueError(f"Missing control tick in {folder}")
@@ -99,11 +118,26 @@ def measurement(folder):
     camera = trial["camera"]
     if trial["image_size"] != {"v2": [800, 600], "v3": [800, 450]}[camera]:
         raise ValueError(f"Check image size for {folder}")
-    if trial["solo"] != (mode != "both") or trial["support_clearance_m"] < 0.035:
+    parked = trial.get("parked_a_m")
+    if parked is not None and (
+        mode != "in" or len(parked) != 2 or not all(map(math.isfinite, parked))
+    ):
+        raise ValueError(f"Check stationary obstacle for {folder}")
+    # The level, post-release fixture assumes the plane is supported.
+    # Never silently treat an overhang as a normal touchdown test.
+    fixture = trial.get("post_release", False) is True
+    if trial["solo"] != (mode != "both" and parked is None) or (
+        not fixture and trial["support_clearance_m"] < 0.035
+    ):
         raise ValueError(f"Check rover count and aircraft support for {folder}")
     east, north, yaw = trial["landing_enu_deg"]
     legs = {leg["leg"]: leg for leg in trial["legs"]}
     park, dock = legs.get("delivery", {}), legs.get("capture", {})
+    expected = {"in": ["capture"], "out": ["delivery"], "both": ["delivery", "capture"]}[mode]
+    if mode == "both" and park.get("result") != "pass":
+        expected = ["delivery"]
+    if [leg["leg"] for leg in trial["legs"]] != expected:
+        raise ValueError(f"Check the order of the rover drives in {folder}")
     record = dict(
         camera=camera,
         east_m=east,
@@ -116,10 +150,12 @@ def measurement(folder):
         delivery_s=park.get("elapsed_s"),
         park_mm=park.get("goal_error_mm"),
         saved_mm=park.get("saved_error_mm"),
-        capture_s=dock.get("elapsed_s"),
+        capture_s=dock.get("elapsed_s") or None,
         dock_mm=dock.get("goal_error_mm"),
         dock_error_deg=dock.get("yaw_error_deg"),
     )
+    if parked is not None:
+        record["fixedA"] = parked
     if not record["passed"]:
         stop = next(leg for leg in trial["legs"] if leg["result"] != "pass")
         record["stopped_on"] = stop["leg"]
@@ -129,6 +165,29 @@ def measurement(folder):
         record["peer"] = trial["waiting_enu_m"]
     # Match the field order in format_trials so a rebuild embeds identical bytes.
     record["samples"] = samples(folder, trial, legs)
+    if fixture:
+        record["post_release"] = True
+    if park.get("result") == "pass":
+        file = folder / "parked.json"
+        if file.exists() or fixture or (dock and not record["capture_s"]):
+            saved = json.loads(file.read_text())
+            point = saved["parked_enu_m"]
+            end = record["samples"][round(10 * record["delivery_s"]) - 1]
+            if (
+                saved["simulation_only"] is not True
+                or len(point) != 2
+                or not all(map(math.isfinite, point))
+                or not math.isfinite(record["saved_mm"])
+                # The embedded trace rounds both axes to the nearest mm.
+                or abs(math.dist(end[:2], [1000 * v for v in point]) - record["saved_mm"]) > 0.72
+            ):
+                raise ValueError(f"Saved parking fix disagrees with the drive in {folder}")
+            record["saved_enu_m"] = [round(v, 6) for v in point]
+    drift = trial.get("checks", {}).get("blocked_waiter_drift_m")
+    if drift is not None:
+        if record["passed"] or record["capture_s"] or not 0 <= drift < math.inf:
+            raise ValueError(f"Invalid blocked rover measurement in {folder}")
+        record["blocked_waiter_drift_mm"] = round(1000 * drift, 1)
     return record
 
 

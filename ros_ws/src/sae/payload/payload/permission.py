@@ -274,6 +274,13 @@ def inside_pad(landing, margin_m):
             raise ValueError("Cannot verify aircraft support inside surveyed DLZ")
 
 
+def check_release_fit(landing, dock_xy, margin_m):
+    """Check the footprint at the dock before lowering, independent of the travel reserve."""
+    gap = landing.edge_gap(dock_xy)
+    if not math.isfinite(gap) or not 0 <= margin_m < 1 or gap < margin_m:
+        raise ValueError("Cannot verify release footprint inside surveyed DLZ")
+
+
 def check_prior(record, mission):
     """A saved pose alone cannot establish that SAE accepted the prior delivery."""
     prior = mission.get("prior")
@@ -324,6 +331,9 @@ class Permission:
             raise ValueError(
                 "Verify rover dimensions, sensors, camera and aircraft mount before driving"
             )
+        self.lowering_margin_m = mission.get("lowering_margin_m", 0.0)
+        if type(self.lowering_margin_m) not in (int, float) or not 0 <= self.lowering_margin_m < 1:
+            raise ValueError("Invalid lowering margin")
         self.flight = FlightWindow(mission.get("aircraft_id"), mission.get("reserve_s", math.nan))
         self.imu = ImuRest()
         self.frames = DriveFrames()
@@ -382,6 +392,15 @@ class Permission:
         ):
             return False
         return True
+
+    def check_lowering(self, landing, dock_xy, eph):
+        # The aircraft can be fully supported with A hanging over the rim.
+        # Use the live fix until detachment. The configured allowance covers
+        # total position error, including the mount and release repeatability.
+        if not self.returning and not self.released:
+            if not 0 < eph <= 0.035:
+                raise ValueError("Invalid horizontal accuracy for lowering")
+            check_release_fit(landing, dock_xy, max(eph, self.lowering_margin_m))
 
     def reset_wait(self):
         self.steady_since = self.reference = self.clear_since = self.last_sample = None

@@ -10,60 +10,91 @@
 
 | Question | Finding | What the test assumes |
 |---|---|---|
-| Can both rovers get through? | [2,439 of 3,000 landings](#route-search) had an exchange plan. The earlier page found 1,427. | Exact aircraft pose and perfect parking |
-| How often does a drive finish? | [1,406 of 2,048 camera runs](#what-the-second-landing-changes) finished both drives. Of the 1,419 that could start, 13 stopped early. | Two landings with simulated reporting error and synthetic images |
-| How accurate is the stop? | Median error was 36 mm at the intended pad position, 29 mm in the saved record and 10 mm at the dock. | Completed drives in that same batch |
-| How much time is left? | [About 67 s at the median](#mission-time-and-eligibility) for all steps missing from the simulation. | 240 s limit and 122.04 s from separate aircraft runs |
+| Can both rovers get through? | [2,804 of 3,000 supported landings](#route-search) had an exchange plan. Another 96 allowed A to deliver. | Exact aircraft pose and an exact parking stop |
+| In the earlier two-landing test, how many exchanges finished? | [415 of 512 camera cases](#ground-motion-checks) completed both drives. Of the 416 that could start the second delivery, one stopped early. | Detection on synthetic images, 20 mm position error, up to 2° heading error and 52 mm allowed for lowering uncertainty |
+| How accurate was that earlier batch? | Median error was 32 mm at the intended pad position, 27 mm in the saved coordinates and 10 mm at the dock. | Completed exchanges in that same batch |
+| How much time is left? | [About 66 s at the median](#mission-time-and-eligibility) for steps missing from the simulation. | 240 s limit and 122.04 s from separate aircraft runs |
 
 The drives start on the ground. Measure the loaded rover’s footprint and pivot first. Then compare the last camera observation with a surveyed stop. Check both the [compute estimate](#camera-rate-and-compute) and the [earlier wide-lens results](payload-behavior-map.md) before comparing camera setups.
 
 ## What the rover uses
 
 1. **Locate the dock.** Four surveyed corners define a local east–north map. Aircraft RTK, full attitude and the measured antenna offset locate the prints and the dock inside that map. A single RTK position cannot supply the stationary heading.
-2. **Plan both drives.** Before lowering, the [controller](../ros_ws/src/sae/payload/payload/parking_node.py) tests the exit and the available parking positions. If another rover is waiting, each candidate must leave a route back to the spar. It tries a corner about a foot from each neighboring edge first. When the aircraft lands in a different pose, both rovers use the new measurement.
-3. **Wait for permission.** The [motion checks](../ros_ws/src/sae/payload/README.md#automatic-release-and-capture-checks) require a flight, landing, disarm, steady aircraft IMU, fixed RTK, stable pose and healthy rover feedback. The mechanism must prove line status and ground support. A camera sighting cannot establish those conditions.
-4. **Reverse and park.** The [standard camera pilot](../ros_ws/src/sae/payload/payload/tracked.py) starts facing tag 21 opposite the landing gear. It backs up to keep the prints in view. The usual straight reverse is about 0.11 m. The example turn points range from 14 to 115 mm behind the station. The shortest one requires the rover to start turning after just 6 mm. Check under load whether the drives can do this. The encoders and gyro bridge a loss of the tags for at most 1.25 s or 0.10 m of travel, whichever comes first. A single tag can help steering. Saving the parked position needs multiple consistent pairs while stopped.
+2. **Plan both drives.** Before lowering, the [controller](../ros_ws/src/sae/payload/payload/parking_node.py) looks for an exit and a parking spot, preferably about a foot in from each edge of a corner. A must clear the waiting B. A complete exchange requires B to clear A at rest. If that fails, A still looks for a stop with B stationary. The drives can use the same ground. A’s earlier path never becomes an obstacle. A new landing starts with a new aircraft measurement.
+3. **Wait for permission.** The [motion checks](../ros_ws/src/sae/payload/README.md#automatic-release-and-capture-checks) require a flight, landing, disarm, steady aircraft IMU, fixed RTK, stable pose and healthy rover feedback. Before lowering, A’s footprint must also fit with its [placement allowance](../ros_ws/src/sae/payload/README.md#automatic-release-and-capture-checks). The mechanism must prove line status and ground support. A camera sighting cannot establish those conditions.
+4. **Reverse and park.** The [standard camera pilot](../ros_ws/src/sae/payload/payload/tracked.py) starts facing tag 21 opposite the landing gear. It backs up to keep the prints in view. The usual straight reverse is about 0.11 m. The example turn points range from 14 to 115 mm behind the station. For the shortest exit the pilot starts steering after 6 mm of reverse, or after just 2 mm when the footprint has less than 25 mm of clearance at the dock. Check under load whether the drives can do this. During the initial reverse, the encoders and gyro bridge a loss of the tags for at most 1.25 s or 0.10 m, whichever comes first. After turning onto a detour, the rover stops translating to search for prints after 4.5 s or 0.36 m without a fix. The detour ends in a hold at 8 s or 0.60 m without a fix. A single tag can help steering. Saving the parked position needs multiple consistent pairs while stopped.
 5. **Recover B.** A stops its wheels, writes the record and ends its drive. B checks the [handoff](../ros_ws/src/sae/payload/README.md#capture-handoff), transforms its saved WGS84 position into the new aircraft frame and plans again using the measured parking spot. It stops to look back at the plane on long detours. A blocked approach ends the attempt with A still parked. Only repeated sightings of tag 21 can confirm docking. The example station is 0.28 m along −X from the aircraft origin with a stop tolerance of ±20 mm per axis and ±0.10 rad. Check both values with the real tether.
 
 A hold stops the drive for the attempt. `ready_to_lower` and `ready_to_winch` are live indications. Keep monitoring motion, signal age and independent shutdown while using either indication.
 
 ## Route search
 
+**Try the north-side examples.** In [North · direct pickup](../analysis/delivery-replay/README.md#repeat-the-sequential-exchange-examples), the plane is 0.293 m east and 0.457 m north of center. The dock points 356° and B waits in the northwest. Parking A in the northeast gives B a 1.35 m route across the north side. **North · keep A at the old stop** puts A at (−0.497, 0.904) m relative to pad center. B can still pass it on a 1.71 m path. The previous plan sent B 3.69 m around the aircraft. The fixed-stop test checks B’s route only.
+
+**Crossing paths · A first** shows why the routes may cross. Scrub to the changeover to see A parked and B still at its starting point. **South · 150°** tests a short exit. **North rim · pass A** uses a narrow passage with the rear of the rover close to the boundary. For **North rim · shifted 2°**, move the aircraft 15 mm west and 15 mm north and rotate the dock from 357° to 359°. The rover must complete the turn without backing up for the same camera view over and over.
+
 In the [southeast example](../analysis/delivery-replay/README.md#offline-landing-planner) the estimated aircraft position is 0.692 m east and 0.965 m south of pad center with a dock bearing of 356.667°. The northeast target is 1.84 m from the aircraft. The previous 1.42 m vision cutoff forced a stop partway along the east side. With no calibrated distance limit the rover aims 0.355 m (14 in) from both northeast edges. The extra 40 mm over the usual 315 mm inset leaves room to turn after the next landing. The [range test](../ci/test_payload_capture.py) checks both configurations. Actual images still govern motion and the final position save.
 
 The [planner](../payload_controller/components/payload/routes.cpp) tries a direct path first. If a fin or the other rover blocks it, A* searches for a chain of visible waypoints around them. The [team’s ROS planner](../ros_ws/src/common/pennair_planner/src/planners/astar_planner.cpp) takes an occupancy grid. Here the four pad edges, aircraft rectangle and one stationary rover are known. A small visibility graph fits in fixed memory and lets the Pi and standalone browser use the same C++. The search checks clearance along the whole segment, samples the curved part of a reverse and tests the actual first pivot after a new camera lock. A blocked turn can rule out one path while leaving another available.
 
-A can shorten its initial reverse, try another inset or pass the waiting rover on either side. B can change its approach length or go around the opposite fin. A poor predicted view lowers a stop’s rank, so a better view can win. The last pass can still try a weak view. A never saves its stop on the strength of that prediction. The planner tries regular corners before walking each edge in roughly 22 mm steps. If no stop works it checks the spaces in between at about 4 mm spacing. A close stop by the airframe is a fallback. The search still samples a finite set of turns and targets. **A hold means no checked route worked.** A physical path could exist outside this model.
+A can shorten the initial reverse, change parking spots or pass a waiting rover on either side. When B would have to take a long detour the planner tries a shorter bend around A and also checks whether parking A elsewhere would help. It compares travel and the cost of turns, favors corners, leaves more clearance if possible and prefers stops with a good tag view. Small savings seldom justify moving the stop. An initially poor forecast can still be worth trying. Only the camera can confirm the parked position.
+
+The first search prefers the unshaded part of the pad. If necessary the standard-lens planner can use the 0.12 m strip for travel or parking. For B it tries multiple allowances for the edge, wing and other rover, with straight final approaches from 0.25 m down to 0.014 m in the fallback. During a narrow turn, it can roll forward while turning to keep the rear inside the pad. A first lock and a final stationary tag check are still required. **A hold means no checked route worked.** The search uses a finite set of points and approaches. It cannot rule out every other physical path.
 
 ### How often a route exists
 
-The [geometry sweep](../analysis/delivery-replay/README.md#check-the-routes-without-gazebo) samples a supported aircraft center at each heading. It cycles the waiting rover through four corners. Each row uses the same 3,000 placements. Exchange assumes an exact first stop and checks the second rover's return. A corner target is equally inset from both adjacent edges. The [browser comparison](../analysis/delivery-replay/landing_page.cjs) uses the previous offline page (SHA-256 beginning `8b29d9225724e6a5`) and the current WebAssembly build.
+The [offline planner](../analysis/delivery-replay/README.md#offline-landing-planner) answers a ground question. Given the station and an already lowered rover, where can it drive? A wing over the boundary triggers a separate warning. The flight and mechanism checks still decide whether the aircraft has support and release is possible. Nothing in the browser authorizes those actions.
 
-| Mode | Earlier plans | Current plans | Earlier corner targets | Current corner targets |
+The [geometry test](../analysis/delivery-replay/landing_page.cjs) used the same sequence of full-pad positions and headings as the random button, with B northwest. It retained every draw. The exact-edge test put the aircraft center directly on a boundary, cycling through all four sides. Each rover has a 100 mm radius. In the compact simulation the minimum initial distance between centers is 206 mm. The usual spacing is 270 mm. The smaller allowance requires explicit opt-in outside simulation.
+
+| Placement | Tested | Both routes | Only A | A would overhang at release | A too close to B at release |
+|---|---:|---:|---:|---:|---:|
+| Whole square | 12,000 | 8,535 | 478 | 2,785 | 202 |
+| Center exactly on an edge | 6,000 | 1,784 | 86 | 3,982 | 148 |
+
+On the full square the earlier page (SHA-256 beginning `887083e409762927`) held 7,164 times. The current planner held 2,987 times. Of the 9,013 plans for A, 8,939 reached a corner, six used other perimeter stops and 68 used a short clearing stop. In 370 of the 478 delivery-only cases the aircraft already overlapped B. The remaining 108 include ten with less than 6 mm between the wing and B and 98 without a checked approach past A. A nominal route can leave less than a millimeter to the edge. Check measured dimensions, pose errors and stopping distance before trusting one.
+
+In the separate [supported-aircraft sweep](../analysis/delivery-replay/README.md#check-the-routes-without-gazebo) B cycles through all four corners. Of 3,000 placements, 2,804 had both routes, including 2,793 corner stops. A took an intermediate turn in 363 exchanges and B in 1,459. Another 96 allowed only A to park and 100 had no checked release. With no second rover, delivery planned in 2,909 cases and capture in 2,811. This sweep assumes the exact target at handoff. After an actual drive, B uses the measured stop instead.
+
+<details>
+<summary>Earlier comparison of A*, direct paths and clearance allowances</summary>
+
+These tests explain why the planner uses a visibility graph. The numbers below describe the earlier planner with a stricter release check.
+
+The [geometry sweep](../analysis/delivery-replay/README.md#check-the-routes-without-gazebo) samples a supported aircraft center at each heading. It cycles the waiting rover through four corners. Each row uses the same 3,000 placements. Exchange assumes an exact first stop and checks the second rover's return. A corner target is equally inset from both adjacent edges. The [browser comparison](../analysis/delivery-replay/landing_page.cjs) uses the previous offline page (SHA-256 beginning `7c4de9698530544d`) and the earlier 2,730-exchange build.
+
+| Mode | Earlier plans | Plans with A* | Earlier corner targets | Corners with A* |
 |---|---:|---:|---:|---:|
-| Delivery alone | 1,752 | 2,691 | 503 | 2,610 |
-| Capture alone | 1,900 | 2,502 | — | — |
-| Delivery, then Capture | 1,427 | 2,439 | 345 | 2,050 |
+| Delivery alone | 2,691 | 2,883 | 2,610 | 2,736 |
+| Capture alone | 2,502 | 2,774 | — | — |
+| Delivery, then Capture | 2,439 | 2,730 | 2,050 | 2,254 |
 
-The new planner retained every previously feasible placement in all three modes. For an exchange, the share of landings with a plan rose from 47.6% to 81.3%. Of the 2,439 planned exchanges, 389 use an edge or close stop. A different heading at the same center gave 388 of those 389 a corner target and opened a route for 489 of the 561 holds. Requiring success at every integer heading within ±2° of the alternative leaves 384 and 482 respectively. These are heading options to try in the simulator. The rover cannot turn the landed aircraft.
+For Exchange, the planner kept all 2,439 prior routes feasible and added 291, raising coverage from 81.3% to 91.0%. Of those 291, 181 parked at a corner and 72 parked in the edge strip. A corner can also lie in the strip. Among the original placements, B’s planned path shortened by at least 0.35 m in 162 cases. The largest saving was 2.75 m. The largest increase was 0.152 m. Distances measure the returned polylines. They exclude pivots, later camera corrections and any replanning.
 
-The [browser test](../analysis/delivery-replay/landing_page.cjs) also tried 1,000,000 separate placements, mixing solo delivery, capture and exchange. It drew 805,595 routes and reported 194,405 holds. An independent calculation checked the returned routes against the pad, airframe, second rover and parking gap. No tested path violated those geometric limits. A line on the map leaves out localization error, the actual turn and the time needed to see the next print.
+An [independent browser check](../analysis/delivery-replay/landing_page.cjs) tried another 50,000 placements across the three modes. It checked 46,023 planned routes against the pad, aircraft, parked rover and parking clearance. All passed those geometric checks. The smallest planned gap to an edge was under 0.01 mm. A drawing that close to a boundary cannot tell us if the rover can make the turn under sensor error.
 
-**What A* adds.** A direct-only control solved 1,373 exchanges. The current search kept every one and added 1,066, reaching 2,439. Corner targets rose from 1,035 to 2,050. The main gain came on B’s drive. Of the accepted exchanges, 1,246 plans sent B through at least one intermediate waypoint and 46 did so for A. A detour can also improve the parking spot when an easier target already worked. Allowing the finer perimeter search recovered one additional exchange in these 3,000 cases. Placement 2988 needed a target between two of the original edge samples.
+For the 14,820 successful exchange placements in that check, we repeated Capture with A fixed at the planned stop and then displaced by 15, 45 or 80 mm. Each placement sampled one direction of displacement, rotating by 137° per test index. B found a route in all 14,820 cases with the exact or 15 mm stop, in 14,769 at 45 mm and in 14,641 at 80 mm. Each successful route cleared the displaced obstacle. These are known changes to A’s reported location. An error in that report can still make B believe it has more room than it does.
+
+**What A* adds.** A control that tried only direct paths solved 1,471 exchanges, including 1,072 corner targets. A* kept all those placements feasible and added 1,259 exchanges. Of the 2,730 plans, 1,483 gave B an intermediate waypoint before its approach and 45 gave A a waypoint after its initial reverse. A detour can also improve the parking spot when an easier target already worked.
 
 <details>
 <summary>What blocked the remaining routes and how to repeat the direct-path comparison</summary>
 
-Of 309 solo Delivery holds, 91 put part of the rover off the pad at the dock, 204 lacked the required dock margin, four had no room for the initial reverse and ten lacked a checked perimeter spot. In the 561 Exchange holds, the controller first reported 283 blocked exits, 123 conflicts at the waiting position, 108 blocked approaches and 47 failures to find a parking spot that also left B a route. Counts follow the order of the checks. A pose can fail more than one.
+Delivery alone held on 117 landings. In 91 the rover already extended off the pad at the dock. In 16 there was no checked first reverse. In ten the search found no parking spot. Exchange held on 270 landings. Its first failed check was the waiting position in 101, the exit in 91, B’s unobstructed approach in 46 and the combination of parking and return in 32. Multiple checks can fail on the same landing.
 
-A separate [grid search](../analysis/delivery-replay/landing_check.py) checked the 108 approach holds without adding A as an obstacle or requiring a camera lock. It found no connected path under the tested margins. With the 40.5 mm final straight, the aircraft blocked 75, the approach start lay outside the inset in 29 and four lacked clearance at the waiting rover. A grid can miss a narrow continuous passage. The test does not decide the other kinds of hold.
+An independent [grid search](../analysis/delivery-replay/landing_check.py) checked those 46 blocked approaches with A removed, no edge reserve, 35 mm of wing clearance and a 14 mm final straight. The aircraft cut off the approach in 32. In 14 the start of the straight lay outside the permitted area for the rover center. Grid sampling can miss narrow passages. Different approaches or a different physical dock could change the result.
 
-The model allows a 100 mm rover radius. Edge gaps measure from that rim. The aircraft support check leaves 35 mm to the surveyed boundary. The example dock needs 155 mm from the rover rim to the boundary. Steering checks a 145 mm edge gap at the fused position. A 120 mm reserve applies to the parked measurement. The live check between rover centers is 270 mm. These numbers are controller settings. They need validation with the assembled rover.
+That build checked the same 35 mm approach gap as B would try after parking. It runs only after all roomier combinations fail and keeps A’s full parking allowance. It recovered cases 548 and 2270. With the detector running on rendered prints, both standard lenses completed 548 at 10 and 15 frames/s. At 2270 B stopped for clearance at both rates on both lenses, still 0.32–0.43 m from the dock. To reproduce, use the [`--lab-sweep` command](../analysis/delivery-replay/README.md#reproduce-the-landing-stress-tests) with `--render-tags --start 548 --count 1`, then repeat for 2270. A test that reduced the parking allowance to 0.5 mm exposed three more possible paths, but none completed on either lens in the noisy corner test. One came within 269.1 mm of the parked rover. We kept the allowance.
 
-Smaller numbers can make the geometric result worse on the ground. At one tight approach, relaxing the narrowest planned pass to 313 mm or cutting the staging gap to 70 mm let the projected drive miss its live limit by up to 3 mm. The planner retains a 317.5 mm pass and 75 mm staging gap in that case. A wheel, cable or spool protruding beyond the model invalidates these tests.
+**Sensitivity at these two limits.** At 10 frames/s, each lens also tried 27 combinations of ±15.24 mm translation on each axis and ±2° rotation including the original pose. Case 548 completed 24 of 54 tests. Eighteen had no route and 12 stopped during capture. Case 2270 completed 21 of 54. Twenty had no route, four stopped in delivery and nine during capture. The driver used different noise samples from the single-seed runs. These are [boundary tests](../analysis/delivery-replay/README.md#repeat-the-sequential-exchange-examples), so their low completion rates matter when choosing a landing near an edge.
 
-To reproduce the control, use a temporary copy of [`Pilot::path`](../payload_controller/components/payload/routes.cpp). Keep the existing `connected(start, goal)` check. If it fails, test each remaining direct final approach in `stages` in order, then return failure before building the graph. Keep the same parking candidates, margins, camera and turn checks. Repeat the sweep. For the refinement comparison alone, use the unmodified path search and keep just the first two zero entries in `offsets`. Neither switch exists on the rover.
+The modeled rover has a radius of 0.10 m. This comparison required 35 mm to the surveyed edge. Its guard kept rover centers at least 0.27 m apart. Preferred paths leave additional space for an offset axle, tracking error and an uncertain parking record. A narrow path can use nearly all of that extra space. A projected command that would cross a hard limit stops the drive. The true rover can still cross if its estimated pose or footprint is wrong.
 
+At the rim, even coasting for one tick can put the rear of the rover off the pad. The shortest planned exit puts the first turn 14 mm behind the nominal dock. The controller requests 12 mm/s on the tightest exits and starts steering after just 2 mm of reverse from the nominal dock. In the south-rim test a small sideways displacement at release was enough to make a 30 mm/s start cross the boundary. Both simulated lenses completed the slower exit. Measure the loaded drive, tether and rear overhang before relying on that maneuver.
+
+To reproduce the control, use a disposable build of [`Pilot::path`](../payload_controller/components/payload/routes.cpp). Keep the direct `connected(start, goal)` test, try the other straight approaches whenever `stages` is present, then return false before the first graph node. Run the same geometry sweep with all parking choices and margins unchanged. The rover has no direct-only switch.
+
+</details>
 </details>
 
 ## Simulation results
@@ -72,48 +103,119 @@ Read each test according to what it checks. The geometry sweep asks whether the 
 
 ### Ground motion checks
 
+**The six difficult landings.** Each [Gazebo example](../analysis/delivery-replay/README.md#repeat-the-sequential-exchange-examples) starts after lowering on a level surface with B northwest. The [two camera models](../analysis/delivery-replay/camera_rate.py) use standard lenses. A parked and saved a position in all 12 runs. B reached the dock in ten. The two exceptions came from the same landing with the wing already overlapping B. B received no drive commands. The contact model displaced it by 9.2 mm.
+
+| Aircraft center east, north [ft] | Dock heading | A's corner | B outcome with both cameras |
+|---|---:|---|---|
+| +3.69, −0.05 | 356.7° | Northeast | Docked |
+| +3.34, −1.86 | 289° | Northeast | Docked |
+| +1.47, −1.40 | 174° | Southeast | Docked |
+| −1.65, +2.17 (inferred from the cropped view) | 164° | Southwest | Docked |
+| −1.65, +2.17 | 225° | Southwest | Held at start |
+| −2.62, +0.27 | 298.6° | Northeast | Docked |
+
+The map inputs use feet (1 ft = 0.3048 m) and bearing clockwise from north. For the final row A rounded the north fin and aimed for (+0.864, +0.864) m. The saved positions were (+0.850, +0.859) m and (+0.850, +0.860) m. A took 35.8 and 35.2 s, B took 21.6 and 18.8 s. B missed the dock by 12.2 and 10.8 mm. The 174° and 164° cases show why a predicted better view or shorter drive alone should not displace a usable corner.
+
+**Detector trials after release.** For each region, [replay the first 600 placements](../analysis/delivery-replay/README.md#check-the-routes-without-gazebo) with `--render-tags` once per camera. The detector sees rendered prints at 800 pixels wide, 10 frames/s with 50 ms of delay. The aircraft pose and initial rover positions are known exactly. These trials omit slip, camera noise and airframe occlusion. One physical placement contributes two camera trials.
+
+| Region | Camera trials | A could start | A saved | B reached dock | Median / 95th percentile error in saved A [mm] | Median / 95th percentile dock miss [mm] |
+|---|---:|---:|---:|---:|---:|---:|
+| Whole square | 1,200 | 932 | 932 | 873 | 7.26 / 37.9 | 10.5 / 11.7 |
+| Center exactly on edge | 1,200 | 396 | 396 | 373 | 6.15 / 44.0 | 10.3 / 11.8 |
+
+The saved-coordinate error compares the record with A’s **actual** simulated stop. The median distance from A’s intended target was 18.8 mm and 16.0 mm respectively. Of 59 missed pickups on the whole square, 38 had no clear approach at handoff, five failed to reacquire the aircraft, eight stopped for clearance and eight hit a feedback or time limit. Of 23 missed on an edge, 12 had no clear approach at handoff, four failed to reacquire, two lost the route after a position correction, three stopped for clearance and two timed out. The smallest sampled rim clearance was just 0.34 mm. Real behavior depends on the calibration, surface and actual lowering error.
+
+**Short stops beside the aircraft.** In a separate [stress test](../analysis/delivery-replay/README.md#repeating-the-short-stops), 76 placements in the two geometry samples left no checked perimeter route. B already lacked a route in 59 of them. Running both camera models, A saved 87 of 152 stops and B docked 20 times. A timed out 45 times and stopped for clearance or a position correction 20 times. In these confined spaces the rear can swing across the boundary during a turn, or the camera can fail to see two tags while stationary. The rover never substitutes the desired target for a missing measurement.
+
+For example, draw 8341 left 0.323 mm between A’s initial footprint and the edge. Steering sideways increased the planned move from 11 mm to 230 mm. Both camera models saved a stop, but B still lacked an approach. In draw 39 the short stop left A within one rover diameter of the station. The page flags that the dock is still blocked.
+
 <details>
-<summary>Camera checks on short exits, close stops and tight approaches</summary>
+<summary>Earlier controller comparisons with noisy poses, camera loss and release uncertainty</summary>
 
-The [short-motion test](../analysis/delivery-replay/README.md#check-the-routes-without-gazebo) drove the single-rover boundary cases with noisy projected tag corners, gyro and encoders. The two camera models together finished 462/462 early turns and 314/314 close stops. The close category takes precedence when a drive fits both. Of 454 captures with a planned final straight under 0.15 m, 444 finished and 10 stopped before the next wheel command would have consumed too much clearance. A feasible drawing does not guarantee a successful turn.
+These trials use different inputs and an earlier planner. Use them to identify sensitivities to test on the physical rover.
 
-The [projected print test](../analysis/delivery-replay/README.md#check-the-routes-without-gazebo) draws tag textures on a plain image for the actual detector. All 244 deliveries finished. These included 128 passes with B about 85–89 mm away from its reported position, 32 trials at the southeast landing and 84 on shorter or tighter routes. The largest parking miss was 56.9 mm and the largest error in the saved position was 32.2 mm. In the southeast the parking miss had a 17.0 mm median for both cameras.
+**Near the three example landings.** In [162 tests](../analysis/delivery-replay/README.md#repeat-the-sequential-exchange-examples), the standard Camera Module 2 and 3 models each tried 27 variations of each landing. The detector saw rendered prints at 800 pixels wide with noise, 10 frames/s and 50 ms of delay. All 162 completed both legs. Median and maximum miss were 13.8 and 22.4 mm at park and 9.92 and 13.5 mm at dock. The smallest gap between the footprint and the aircraft was 13.4 mm. Use these numbers for small changes around the examples only. The pad and aircraft poses were known in this test.
 
+**Across the full map.** The [`--lab-sweep` test](../analysis/delivery-replay/README.md#reproduce-the-landing-stress-tests) repeats each of the 3,000 exact aircraft poses with both lenses. It simulates noisy corner measurements at 10 frames/s, 50 ms delay, track response, gyro bias and variations in each rover’s start. Of 6,000 cases, 540 had no route. A parked in all 5,460 that started. B completed 5,440. Twelve stopped before a command would cross a limit, five could not find the plane again and three came too close to the airframe for the approach. The scorer reported no physical overlap, overhang or false arrival. The smallest margin above the 270 mm rover separation limit was only 0.904 mm.
+
+For completed exchanges, the median parking miss was 14.9 mm and the median docking miss was 9.95 mm. The two drives took 53.3 s at the median, 78.5 s at the 95th percentile and up to 112.7 s. That last one leaves 5.26 s out of 240 s after the 122.04 s aircraft estimate. A route that finishes in simulation can still run out of mission time.
+
+**A new landing with B already parked.** In the [two-flight check](../analysis/delivery-replay/README.md#reproduce-the-landing-stress-tests) (`handoff`, seeds 320000–320511), simulate parking B on the earlier flight, save its position and change the aircraft pose. Each aircraft report has a 20 mm position offset in a random direction and an independent heading offset of up to 2°. Both camera models use noisy projected corners at 15 frames/s and 50 ms of delay. These tests exercise the estimator and steering without running a detector on pixels. The table uses a 52 mm allowance for the errors at release, as in the detector test below.
+
+| Stage | Outcome across both cameras |
+|---|---|
+| Earlier flight | 80 of 1,024 cases could not establish the prior stop, including ten held for the release footprint. |
+| Second landing | Of the remaining 944, 38 had a blocked waiting position, 30 lacked an exit, 12 lacked a combined route, ten failed the aircraft support check, eight lacked an approach and eight failed the release check. |
+| A drives alone | Of the 838 starts, one lost sight of the tags while braking near B. B stayed put. |
+| B drives past stationary A | Three failed to lock back onto the plane and one stopped before a clearance violation. The other 833 completed the exchange, including 666 corner targets. |
+
+At the 95th percentile, the completed exchanges missed the pad target by 60.8 mm, saved the position with 57.5 mm error and missed the dock by 11.5 mm. The largest respective errors were 92.6, 83.8 and 14.2 mm. Even a good final alignment with tag 21 can coexist with a poor absolute coordinate. The two drives took 51.8 s at the median and 75.9 s at the 95th percentile. The slowest left only 8.16 s after adding the separate aircraft estimate. Lowering, release, attachment, winching and departure preparations still need measured times.
+
+Without the extra lowering allowance, 849 exchanges finished. In case 320474 the modeled rim started 4.39 mm over the edge on both lenses. The 52 mm check caught both overhangs and excluded 16 cases that otherwise succeeded. The allowance is a tradeoff that needs measurements from the loaded rover.
+
+During tuning, case 320224 with Camera Module 2 exposed a problem with the wheel ramp. A requested a stationary camera turn while reversing. One track kept coasting toward B. A now brakes both tracks before that turn if B’s center lies behind A’s rear and their centers are within 0.32 m. Once alongside B, A can continue the turn with the normal clearance check. It stopped with 0.284 m between centers in this case and did not authorize B. The scoring checks use the simulated poses throughout. With the 52 mm check enabled, the smallest measured edge gap during the second exchange was 2.34 mm. That leaves too little tolerance to claim field readiness.
+
+**Detector test with release uncertainty.** For [`image-handoff`](../analysis/delivery-replay/README.md#reproduce-the-landing-stress-tests), both standard camera models ran the detector on rendered images at 800 pixels wide and 15 frames/s. They shared 256 new landing pairs (seeds 360000–360255) with the same 20 mm and 2° reporting errors, 50 ms delay and noisy feedback. We tested the same cases with and without an allowance for placement at release.
+
+| Allowance at release | No prior stop | No second plan | Already over the edge at release | Stopped during B’s drive | Both drives finished |
+|---|---:|---:|---:|---:|---:|
+| Nominal footprint only | 36 | 54 | 2 | 1 | 419 |
+| 52 mm | 40 | 56 | 0 | 1 | 415 |
+
+The two overhangs were the same landing with different lenses. In case 360101 the estimated dock left 13.8 mm of room, the true nominal dock left 0.785 mm and the simulated lowering offset put the rim **9.32 mm outside the pad before the first wheel command**. The new [lowering check](../ros_ws/src/sae/payload/README.md#automatic-release-and-capture-checks) caught both cases. It also ruled out four earlier deliveries that had worked. The 52 mm allowance covers the injected position, heading and release offsets. It applies before detachment. Measure this allowance on the loaded mechanism. The planner still uses the hatched area for travel and parking.
+
+In the 52 mm test, the only stop after a start was case 360020 with Module 3. B would have crossed a clearance limit. The scorer recorded no overhang, loss of separation or false arrival. Of the 415 completions, 354 aimed for a corner. The median miss at the intended pad position was 32.1 mm, the median error in the saved coordinates was 26.8 mm and the median docking miss was 10.1 mm. The largest were 83.1, 99.7 and 13.4 mm respectively. Median driving time was 52.2 s for both legs.
+
+<details>
+<summary>Single-rover tests and earlier checks on tight approaches</summary>
+
+The [single-rover test](../analysis/delivery-replay/README.md#check-the-routes-without-gazebo) (`--all-motion`) uses noisy projected corners at 10 frames/s, 50 ms of delay, a perturbed starting pose, gyro and encoders. Both standard lenses tried the same 3,000 placements. For Delivery, 234 cases had no plan. All 5,766 planned drives finished, with a median time of 16.3 s. For Capture, 452 had no plan. Of the 5,548 planned drives, 5,534 finished with a median of 36.7 s. The next command would have used too much clearance in nine cases. The other five stops came from losing sight of the aircraft. These tests use no second rover.
+
+An earlier [projected print test](../analysis/delivery-replay/README.md#check-the-routes-without-gazebo) checked delivery alone with the previous planner. All 244 deliveries finished. These included 128 passes with B about 85–89 mm away from its reported position, 32 trials at the southeast landing and 84 on shorter or tighter routes. The largest parking miss was 56.9 mm and the largest error in the saved position was 32.2 mm. In the southeast the parking miss had a 17.0 mm median for both cameras.
+
+</details>
 </details>
 
 ### What the replays show
 
-The [offline examples](../analysis/delivery-replay/README.md#offline-landing-planner) have 59 presets. Two show blocked starts using geometry alone. The rest include 91 simulated camera drives. The page plots positions, detected tag IDs, the accepted observation flag and the drive phase at 100 ms intervals. Editing a landing hides measurements that no longer apply.
+The [offline planner](../analysis/delivery-replay/README.md#offline-landing-planner) includes 117 selected Gazebo drives. The 74 complete exchanges took a median 57.5 s for the two drives together. Median errors were 20.3 mm at park and 8.99 mm at dock. The slowest exchange took 118.6 s, already 0.64 s over the 240 s budget when combined with the separate aircraft estimate. Two more exchanges saved A but correctly left B stopped. The other drives cover 18 deliveries and 23 pickups. These examples illustrate behavior, including reruns after tuning. They cannot estimate field success. The viewer checks the input pose and target before displaying recorded data. A custom landing gives a geometric preview.
 
-* The 75 main recordings completed. They include 52 exchanges, 18 single deliveries and five single captures. The southeast example below reproduces the missed corner. A different example shows how changing the dock bearing by a few degrees shortened B’s drive.
-* The other 16 recordings deliberately revisit the eight single-rover landings where the projected short approach stopped on at least one lens. Gazebo completed six. Nine stopped for clearance and one timed out in transit. In **Stopped in Gazebo** choose **Capture · SW landing · 193.8°**. Both cameras stopped roughly half a meter short of the dock as the rover tried to turn. The narrowest space on the south side of the aircraft is 423 mm. The model uses 410 mm to drive between a fin and the edge before allowing for the swing of a pivot.
-* For these 91 runs, an independent check reconstructed the final errors from 43,593 logged control ticks. All reported end positions agreed to the rounding of the scores. The last wheel targets were zero even in stopped runs. Capture always followed the last delivery tick in the two-rover traces.
+<details>
+<summary>Timing and trace audit of the earlier 105 recordings</summary>
+
+* For the 64 exchanges, the median time for both drives was 54.6 s. The median miss was 18.2 mm at park and 9.03 mm at the dock. The slowest took 96.8 s, leaving 21.2 s for unmeasured work after the separate aircraft estimate.
+* A separate check read all 51,260 control ticks and reconstructed the endpoint errors to within the recorded precision. Both wheel targets were zero at each stop. The first capture tick followed A’s last tick by at least 0.2 s. The simulated handoff omits real communication and mechanism delays.
+* Across these replays the smallest sampled gap was 5.08 mm to a pad edge and 24.6 mm to the aircraft. The minimum margin above 270 mm rover spacing was 16.2 mm. These measurements use a 100 mm rover radius and a simplified aircraft outline. They do not cover real overhangs or motion between samples.
+
+</details>
+
+The replays include previously unsuccessful attempts repeated after steering changes. For example, B could shuttle between the wing and the edge strip until it timed out. If a transit leg lasts over 12 s and the rover is pinched between them, the [capture controller](../payload_controller/components/payload/capture.cpp) can use the same turning room it allows on a narrow approach. It retains the planned route and still checks the next wheel command. In the repeats, placement 847 took 74.8 s with Module 2 and 66.5 s with Module 3. Placement 979 took 63.8 and 57.4 s.
 
 In the **Southeast** replay A aims 0.8642 m east and 0.8642 m north of center. Both cameras let A park and B return.
 
 | Standard camera | A driving | Miss at park | Error in saved coordinates | B driving | Dock miss | Dock yaw error | Left to 240 s |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Module 2 | 20.7 s | 19.7 mm | 16.6 mm | 35.2 s | 9.23 mm | 1.91° | 62.1 s |
-| Module 3 | 20.1 s | 16.5 mm | 4.68 mm | 33.2 s | 9.02 mm | 0.373° | 64.7 s |
+| Module 2 | 21.0 s | 19.9 mm | 8.22 mm | 35.3 s | 9.18 mm | 1.54° | 61.7 s |
+| Module 3 | 20.0 s | 15.6 mm | 8.62 mm | 33.1 s | 8.94 mm | 0.352° | 64.9 s |
 
 The parking miss compares the simulated stop with the intended point. The record error compares the saved WGS84 position with the simulated stop. The last column uses 122.04 s of separate aircraft timing. It must cover the remaining mission steps, including settling and both mechanisms. The under-one-minute unloading requirement can bind first.
 
-### The landing heading can save more time than the drive speed
+### Choosing a heading and a parking spot
 
-In **Around both fins**, the aircraft center stays 0.110 m east and 0.498 m north of pad center. B starts in the northwest corner. The rover never changes the landing heading. In the offline planner each suggestion is a new test at the same center.
+At the north landing, A can park to the right so B takes the short route. If A is already at its former stop, B can go around it. The map shows the chosen geometry. The replay includes scans, turns and the handoff. The measurements cover B only, so both options start with a stationary A. Recorded distance sums the motion of B’s center between successive 100 ms samples, including the sweep around its offset axle.
 
-| Dock bearing | Module 3 Delivery | Module 3 Capture | Left to 240 s |
+| Stop for A | B's planned path | Module 2 distance and time | Module 3 distance and time |
 |---|---:|---:|---:|
-| 21.16° | 13.5 s | 87.6 s | 16.9 s |
-| 13° | 12.8 s | 40.3 s | 64.9 s |
-| 15° | 13.3 s | 42.4 s | 62.3 s |
-| 17° | 12.4 s | 43.4 s | 62.2 s |
+| Northeast corner | 1.35 m | 1.54 m in 33.4 s | 1.51 m in 32.6 s |
+| Former position, west of center | 1.71 m | 2.03 m in 48.2 s | 2.01 m in 46.5 s |
 
-The page recommends a nearby whole-degree heading if the return path shortens by at least a third and still works within two degrees on each side. It compares path lengths and checks room for the parking maneuver. The fastest camera run may have a different heading. At 7° capture took 33.8 s. Neither the automatic suggestion nor the stopwatch predicts a real landing error.
+In the earlier A* comparison, the [offline check](../analysis/delivery-replay/landing_page.cjs) tried all 360 whole-degree dock bearings at each of 270 aircraft centers where the original heading blocked an exchange. It found another bearing for 226. In 222 there was a choice that still worked at every degree within ±2°, and in 215 within ±5°. Of the 476 placements with a noncorner stop, changing only the bearing produced a corner for 473. The counts were 468 and 465 with the same ±2° and ±5° tests. These are samples of the route geometry. They say nothing about PX4's ability to achieve a heading at touchdown.
 
-### Where the simulated drives stopped
+In **North · tight return**, the camera replay with Module 3 took 35.5 s for B at the original 21.16° bearing, 33.8 s at 7° and 42.3 s at 15°. The aircraft center stayed 0.110 m east and 0.498 m north of pad center. The page can suggest a bearing that cuts the planned return by at least a third while still fitting two degrees either side. A small change can also free a turn beside the wing. Check the camera replay for timing. The rover never commands the aircraft to turn.
 
-The [additional runs](../analysis/delivery-replay/README.md#repeat-the-harder-routes) deliberately include narrow turns, poor tag views, short approaches and previously observed failures. The counts below include the 91 offline replays. Each row counts a completed operation or a complete pair of operations, depending on what was requested. The simulation ends before the winch takes over.
+### Stress tests with the previous reserve
+
+These results use the earlier planner with the hard reserve. They identify what to retest on new hardware. The [additional runs](../analysis/delivery-replay/README.md#repeat-the-harder-routes) deliberately include narrow turns, poor tag views, short approaches and previously observed failures. The counts below include the 91 offline replays. Each row counts a completed operation or a complete pair of operations, depending on what was requested. The simulation ends before the winch takes over.
 
 | Requested drive | Attempts | Finished | Stopped during Delivery | Stopped during Capture |
 |---|---:|---:|---:|---:|
@@ -132,16 +234,16 @@ Of the 40 stops, 30 were for clearance. Two lost the tags beyond the limit for d
 
 For the Pi 4B, start bench tests at 15 frames/s and 800 pixels wide. Measure end-to-end latency with the detector running alongside control and telemetry.
 
-The same 9,000 plan or hold decisions matched on the host and under Cortex-A72 emulation. The host sweep also finished under AddressSanitizer and UndefinedBehaviorSanitizer. Successful exchanges used 0.125 million ARM instructions at the median and 8.60 million at the 95th percentile. The most expensive successful search used 226 million, and the slowest refusal used 321 million. At 750 million instructions/s these translate to about 0.17, 11.5, 302 and 428 ms respectively. The [ROS node](../ros_ws/src/sae/payload/payload/parking_node.py) runs initial planning while stationary on a worker so the executor can service sensor callbacks. It checks permission again on the executor before accepting the result.
+The host build and Cortex-A72 emulator agreed on all 9,000 plan or hold decisions. AddressSanitizer and UndefinedBehaviorSanitizer reported no errors in the host sweep. Exchange searches used 3.87 million ARM instructions at the median, 37.9 million at the 95th percentile and 108 million at the 99th. The most expensive successful search used 3.02 billion. At an assumed throughput of 750 million instructions/s those are about 5.16 ms, 50.6 ms, 144 ms and 4.03 s respectively. The slowest refusal took 101 million instructions and the largest standalone capture search took 7.08 million. These estimates convert instruction counts into a workload budget. Measure the time on a Pi with the camera running. The [ROS node](../ros_ws/src/sae/payload/payload/parking_node.py) runs the initial search on a worker while the rover is stationary so the executor can service sensors. It checks permission again before accepting the result.
 
 <details>
 <summary>What the emulated Pi 4B and cross-compiled ESP32-S3 can tell us</summary>
 
-Replaying the southeast sensor history on the host reproduced the wheel commands exactly. The [emulated Pi 4B](../analysis/delivery-replay/README.md#test-camera-latency-and-compute) matched all 559 control phases for Camera Module 2 and all 533 for Module 3. Both replays reached the parked and docked states. The greatest wheel-rate differences between ARM and host were 0.293 and 0.185 rad/s respectively, equivalent to 0.47 and 0.30 mm of nominal wheel travel in one control tick. These fixed histories cannot tell us how a real vehicle would respond to the different commands.
+The following sensor-history replays used the planner with the earlier reserve. Replaying the southeast sensor history on the host reproduced the wheel commands exactly. The [emulated Pi 4B](../analysis/delivery-replay/README.md#test-camera-latency-and-compute) matched all 559 control phases for Camera Module 2 and all 533 for Module 3. Both replays reached the parked and docked states. The greatest wheel-rate differences between ARM and host were 0.293 and 0.185 rad/s respectively, equivalent to 0.47 and 0.30 mm of nominal wheel travel in one control tick. These fixed histories cannot tell us how a real vehicle would respond to the different commands.
 
 At 10 frames/s, detector and pilot together averaged 351 and 333 million ARM instructions/s. At an assumed throughput of 750 million instructions/s, those averages leave 53% and 56% of a worker before image acquisition, transport, other processes and thermal effects. The 95th percentile image ticks cost 48.1 and 45.7 million instructions, or about 64 and 61 ms under that assumption. This is a workload estimate. Measure the actual interval from exposure to drive command on the Pi with the intended camera.
 
-For a possible ESP32-S3 port, GCC 15.2.0 at `-Os` reported 42,289 bytes of text across the three planner objects, 264 bytes of zero-initialized static storage and 504 bytes per pilot. The largest single stack frame was 1,840 bytes in `path`. The frames reported for `prepare → search_parking → plan → approach_with_pass → path` alone sum to 3,952 bytes, before callers, nested helpers and libraries. That leaves little room in a 4 KiB task. Check the stack high-water mark under load before choosing task sizes. A cross-compile does not test a linked firmware image. Leave high-level planning, image processing, steering corrections and the record handoff on the Pi for now.
+For a possible ESP32-S3 port, GCC 15.2.0 at `-Os` reported 53,722 bytes of text across the three planner objects, 264 bytes of zero-initialized static storage and 512 bytes per pilot. The largest single stack frame was 1,856 bytes in `path`. The reported frames for `prepare → preferred_parking → search_parking → plan → approach_with_pass → path` sum to 4,528 bytes before other callers, helpers and libraries. This estimate exceeds a 4 KiB task. Check stack high-water marks under load before choosing task sizes. These are object files, with no hardware timing or linked firmware test. Keep high-level planning, image processing, steering corrections and the record handoff on the Pi for now.
 
 </details>
 
@@ -155,11 +257,15 @@ The [ROS 2 tests](../ci/test_payload_ros.py) separately exercise automatic permi
 
 The ROS tests use wall time. Running them alongside several Gazebo jobs caused missed feedback deadlines. An isolated run also stopped during an exchange. Console logging on the sensor thread was one source of delay. Across three runs per setting on the same WSL host (two image exchanges and one with synthetic detections), the longest `control` callback per run fell from 16.2–21.3 ms to 1.46–2.44 ms when routine phase logs moved to debug. These timings measure entry to return with a monotonic clock. They exclude time waiting for the executor. The controller still publishes every phase change on `~/status` and warns on a hold after inhibiting motion. Sensor deadlines are unchanged. Repeat under load on the actual Pi before trusting the schedule.
 
-One isolated run passed all 23 integration tests. A repeat stopped twice at camera readiness during release, once in the image exchange and once before a planned slowdown. Both inhibited motion. The original warning did not identify which clock failed. In focused checks, 17 of 17 image starts reached wheel motion and 17 of 17 deliberate camera slowdowns revoked lowering permission. These tests stop at the first movement or hold. They did not reproduce the intermittent fault.
+During earlier tests, one isolated run passed all 23 integration tests. A repeat stopped twice at camera readiness during release, once in the image exchange and once before a planned slowdown. Both inhibited motion. The original warning did not identify which clock failed. In focused checks, 17 of 17 image starts reached wheel motion and 17 of 17 deliberate camera slowdowns revoked lowering permission. These tests stop at the first movement or hold. They did not reproduce the intermittent fault.
 
-The [timing diagnostic](../ros_ws/src/sae/payload/payload/permission.py) now names the first failing window (incoming detector results or results usable on drive ticks). It gives sample count, most recent gap and the intervals spanned by the image and sample clocks when data are available. All 157 core tests passed. Both final isolated runs passed all 23 ROS 2 tests. Deliberately slowing the detector produced 315 and 324 ms gaps at the hold in these runs. The cause of the earlier missed timing is still open. Check the actual camera driver, clocks and link under load.
+The [timing diagnostic](../ros_ws/src/sae/payload/payload/permission.py) now names the first failing window (incoming detector results or results usable on drive ticks). It gives sample count, most recent gap and the intervals spanned by the image and sample clocks when data are available. An earlier isolated repeat passed all 23 tests with the previous reserve, including a deliberate detector slowdown. The cause of the intermittent timing misses remains open.
+
+The payload suite passed all 194 tests in WSL, including 24 ROS 2 integration tests on localhost. The ROS tests include revoking lowering permission when the reported dock no longer has room for the loaded rover. In the deliberate camera interruption test, permission dropped with a 301 ms gap. One earlier run under concurrent simulation load stopped at the camera deadline during the rearming test. It passed in isolation and in the complete rerun with the same deadlines. Check the actual camera driver, clocks and radio under load.
 
 ## Landing uncertainty
+
+This section records the baseline with the previous reserve. Its two-landing tests show the effect of heading, calibration and saved-position error. See [Ground motion checks](#ground-motion-checks) for the current sequential planner.
 
 <details>
 <summary>All 31,568 projected tests, including exact poses and both camera models</summary>
@@ -231,7 +337,7 @@ The [focused replays](../analysis/delivery-replay/README.md#reproduce-the-landin
 
 An independent flood fill used the true aircraft pose and removed A entirely. It found no route on any of the eight at the moving allowance. The closest fin corners were 407 mm (seed 915), 401 mm (12183) and 402 mm (146971) from the pad edge. The modeled rover needs 200 mm for its body, 65 mm to the aircraft and 145 mm for the moving edge gap, or **410 mm**. Using the parked 120 mm gap instead opened a path in every case. The remaining 16–22 mm would have to cover the steering error and uncertainty in where the plane landed. This is smaller than the 25 mm allowance the drive uses. These grid tests ignore camera visibility, swing and any second rover.
 
-**Cost of the extra margin.** The final controller fixed the nine clearance violations in a matched replay of the 23,520 tests. Three finished, and six stopped before the unsafe command. Two other stops became completions, while 17 former completions now stopped. Without A, an independent grid connected all 17 to a staging point. This leaves room to improve tracking in narrow channels. Do not assume a clearance hold proves that a physical path is impossible. The [controller tests](../ci/test_payload_capture.py) exercise these limits with simulated observations.
+**Cost of the extra margin.** The controller with the earlier reserve fixed the nine clearance violations in a matched replay of the 23,520 tests. Three finished, and six stopped before the unsafe command. Two other stops became completions, while 17 former completions now stopped. Without A, an independent grid connected all 17 to a staging point. This leaves room to improve tracking in narrow channels. Do not assume a clearance hold proves that a physical path is impossible. The [controller tests](../ci/test_payload_capture.py) exercise these limits with simulated observations.
 
 </details>
 

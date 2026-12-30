@@ -62,6 +62,7 @@ class ParkingNode(DeliveryNode):
             param("capture_range_m", defaults.capture_range_m).value,
             param("standard_lens", True).value,
             param("fallback_gap_m", defaults.fallback_gap_m).value,
+            param("compact_delivery", False).value,
         )
         self.returning = returning
         self.parked = read_record(param("parked_record", "").value)
@@ -298,7 +299,7 @@ class ParkingNode(DeliveryNode):
                     info.d,
                     self.pilot.xy,
                     self.pilot.yaw,
-                    delivery=bool(self.pilot.tracker),
+                    delivery=self.pilot.front_track,
                 )
                 if self.returning or self.pilot.tracker
                 else self.camera.pose(msg.detections, info.k, info.d)
@@ -519,6 +520,7 @@ class ParkingNode(DeliveryNode):
             self.check(now)
             inputs = self.contacts.read()
             if not self.started:
+                gate.check_lowering(landing, self.pilot.dock[:2], self.ground.inputs["gps"][1].eph)
                 ready = gate.sample(now, inputs)
                 lower = gate.allow_lower and gate.rover.quiet(now)
                 self.permission_outputs(lower=lower)

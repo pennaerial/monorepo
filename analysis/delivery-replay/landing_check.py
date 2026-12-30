@@ -25,7 +25,7 @@ from payload.permission import inside_pad
 
 
 def check_short_motion(pilot, lens, seed, center, yaw):
-    """Drive a boundary case with noisy projected corners, including a perturbed start."""
+    """Drive one solo plan with noisy projected corners and a perturbed start."""
     rng = np.random.default_rng(seed)
     xy = pilot.xy.copy() + rng.uniform(-0.008, 0.008, 2)
     heading = math.remainder(pilot.yaw + rng.uniform(-0.025, 0.025), math.tau)
@@ -59,8 +59,8 @@ def approach_map(center, yaw, waiting, *, edge, wing, straight):
 
     # Allow an initial outward move from inside the planning cushion.
     # Include an extra 1.5 pixels so raster rounding cannot erase this start.
-    # Resolve the 0.5 mm between the shortest staging point and the
-    # inflated front edge, even at a diagonal landing.
+    # Resolve small gaps between the staging point and the inflated
+    # front edge even when the plane lands at an angle.
     pixel = 0.0003 if straight < 0.05 else 0.0007
     radius = ROVER_RADIUS + wing
     if distance < radius + 1.5 * pixel:
@@ -94,7 +94,9 @@ def approach_map(center, yaw, waiting, *, edge, wing, straight):
     return "connected" if grid[v, u] == 2 else "blocked by aircraft"
 
 
-def sweep(library, count, short_motion, probe=None, audit_holds=False):
+def sweep(
+    library, count, short_motion, probe=None, audit_holds=False, *, all_motion=False, start=0
+):
     """Repeatable supported landings, with the waiting rover cycling through four corners."""
     pad = example_survey()
     calibration = Calibration(standard_lens=True)
@@ -102,9 +104,9 @@ def sweep(library, count, short_motion, probe=None, audit_holds=False):
     reverse_holds = Counter()
     approach_holds = Counter()
     openings = []
-    lenses = {name: Lens(name, 800) for name in ("v2", "v3")} if short_motion else {}
+    lenses = {name: Lens(name, 800) for name in ("v2", "v3")} if short_motion or all_motion else {}
     driven = Counter()
-    for i, center, yaw, sign in lab_landings(count):
+    for i, center, yaw, sign in lab_landings(count, start):
         waiting = fixture(pad, np.array(sign) * 0.9144, math.atan2(-sign[1], -sign[0]))
 
         def plan(rover, *, peer=None, parked=None):
@@ -134,19 +136,21 @@ def sweep(library, count, short_motion, probe=None, audit_holds=False):
                         # As in the browser, assume delivery stopped exactly on target.
                         parked = fixture(pad, np.array([east, north]), 0)
                         parked["payload_id"] = 0
-                        inbound = plan(1, parked=waiting, peer=parked)
+                        try:
+                            inbound = plan(1, parked=waiting, peer=parked)
+                        except ValueError:
+                            totals["A only"] += 1
+                            raise
                     if math.isclose(abs(east), abs(north), abs_tol=1e-5):
                         totals["corner"] += 1
             except ValueError as exc:
                 totals[str(exc)] += 1
                 if mode == "delivery" and str(exc) == "No clear initial reverse corridor":
-                    # Separate footprint overhang from the controller's extra
-                    # 35 mm start allowance and a blocked first reverse.
+                    # Only the physical boundary is hard. Distinguish the
+                    # initial footprint from a reverse that cannot fit.
                     clearance = pad.edge_gap(center + planar_rotation(yaw) @ RELEASE[:2])
                     if clearance < 0:
                         reverse_holds["overhang at dock"] += 1
-                    elif clearance < EDGE_RESERVE + 0.035:
-                        reverse_holds["dock margin"] += 1
                     else:
                         reverse_holds["first reverse"] += 1
                 if (
@@ -161,6 +165,9 @@ def sweep(library, count, short_motion, probe=None, audit_holds=False):
                         (0.145, 0.095, 0.061),
                         (0.145, 0.080, 0.0455),
                         (0.145, 0.075, 0.0405),
+                        (0.012, 0.050, 0.031),
+                        (0.0, 0.040, 0.022),
+                        (0.0, 0.035, 0.014),
                     ]:
                         result = approach_map(
                             center, yaw, position, edge=edge, wing=wing, straight=straight
@@ -179,11 +186,16 @@ def sweep(library, count, short_motion, probe=None, audit_holds=False):
             if inbound is not None and len(inbound.route) > 1:
                 totals["capture detour"] += 1
             close = mode == "delivery" and pilot.park_gap_m < 0.35
-            if close or short:
+            # A long approach can still squeeze past a fin. Test it
+            # separately from the two-rover runs in projected.py.
+            if close or short or (all_motion and mode != "exchange"):
                 for name, lens in lenses.items():
                     run = plan(1, parked=waiting) if mode == "capture" else plan(0)
                     result = check_short_motion(run, lens, i, center, yaw)
-                    driven["close parking" if close else mode, name, result] += 1
+                    category = "close parking" if close else mode
+                    if not short and not close:
+                        category = "regular " + mode
+                    driven[category, name, result] += 1
                     if result != "ready":
                         # Print the same bearing and waiting corner as the offline map.
                         corner = ("N" if sign[1] > 0 else "S") + ("E" if sign[0] > 0 else "W")
@@ -297,11 +309,11 @@ def audit_return(row, settings):
         waiting = signs * (SIDE_M / 2 - settings["waiting_inset"])
     if not np.isfinite([*center, *waiting, yaw]).all():
         raise ValueError("Invalid simulated pose")
-    # Compare the live moving allowance with the smaller parked reserve,
-    # keeping 65 mm to the wing in both. Never feed these scores to the pilot.
+    # Compare a preferred lane with the narrowest edge route. This
+    # diagnostic omits A, axle swing and visibility. It cannot permit motion.
     return tuple(
-        approach_map(center, yaw, waiting, edge=edge, wing=0.065, straight=0.0405)
-        for edge in (EDGE_RESERVE + 0.025, EDGE_RESERVE)
+        approach_map(center, yaw, waiting, edge=edge, wing=wing, straight=straight)
+        for edge, wing, straight in ((EDGE_RESERVE + 0.025, 0.065, 0.0405), (0.0, 0.035, 0.014))
     )
 
 
@@ -348,9 +360,9 @@ def summarize(folders, *, audit_holds=False):
             ((outbound > 1) | (inbound > 1)).sum(),
         )
     if audit_holds:
-        print("Stopped returns on the true pad without A, moving / parked edge allowance")
-        for (moving, parked), count in corridors.most_common():
-            print(f"{count} returns, {moving} / {parked}")
+        print("Stopped returns on the true pad without A, preferred / tight passage")
+        for (preferred, narrow), count in corridors.most_common():
+            print(f"{count} returns, {preferred} / {narrow}")
     for (stage, reason), count in stopped.most_common():
         print(stage, count, reason)
     for column in ("prior_margin_m", "margin_m"):
@@ -430,6 +442,15 @@ def main():
         "--sweep", type=int, help="Test this many supported landings, geometry only"
     )
     parser.add_argument(
+        "--sweep-start", type=int, default=0, help="First placement index for a repeatable sweep"
+    )
+    motion_options = parser.add_mutually_exclusive_group()
+    motion_options.add_argument(
+        "--all-motion",
+        action="store_true",
+        help="Drive every feasible single-rover plan in the sweep with both lenses",
+    )
+    motion_options.add_argument(
         "--short-motion",
         action="store_true",
         help="Drive the early turns and short single-rover captures in the sweep using projected corners",
@@ -463,6 +484,8 @@ def main():
         )
     ):
         parser.error("Use finite landing and waiting positions and a finite heading")
+    if args.sweep_start < 0 or ((args.all_motion or args.sweep_start) and args.sweep is None):
+        parser.error("--all-motion and nonnegative --sweep-start require --sweep")
     if args.summarize:
         if args.sweep is not None or args.short_motion or args.probe_input:
             parser.error("--summarize reads finished exchanges separately from geometry sweeps")
@@ -476,11 +499,14 @@ def main():
     with TemporaryDirectory() as folder:
         library = build_drive(Path(folder))
         if args.sweep:
+            options = dict(
+                audit_holds=args.audit_holds, all_motion=args.all_motion, start=args.sweep_start
+            )
             if args.probe_input:
                 with args.probe_input.open("x", encoding="ascii") as probe:
-                    sweep(library, args.sweep, args.short_motion, probe, args.audit_holds)
+                    sweep(library, args.sweep, args.short_motion, probe, **options)
             else:
-                sweep(library, args.sweep, args.short_motion, audit_holds=args.audit_holds)
+                sweep(library, args.sweep, args.short_motion, **options)
             return 0
         results = [check(library, args, camera) for camera in ("v2", "v3")]
     return 0 if all(results) else 1

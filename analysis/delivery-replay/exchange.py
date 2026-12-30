@@ -29,7 +29,7 @@ from autopark import (
 )
 
 # isort: split
-from payload.dlz import EDGE_RESERVE, ROVER_RADIUS, Survey, airframe_gap
+from payload.dlz import ROVER_RADIUS, Survey, airframe_gap
 from payload.interlock import confirm_peer
 from payload.pilot import Calibration
 
@@ -129,7 +129,7 @@ def run_leg(args, sim, pilot, survey, center, yaw, detector, camera, frames):
     raise RuntimeError("Pilot failed to stop within its time budget")
 
 
-def score(rover, waiting, survey, center, yaw):
+def score(rover, waiting, survey, center, yaw, *, blocked_waiter=False, close_pass=False):
     """Check both disks throughout the run, including turns and parked periods."""
     rot = planar_rotation(yaw)
     paths = []
@@ -147,7 +147,16 @@ def score(rover, waiting, survey, center, yaw):
             np.min(np.sum((xy[:, None, :] - survey.corners) * survey.normals, axis=2), axis=1)
             - ROVER_RADIUS
         )
-        if frame_gaps.min() <= 0 or edge_gaps.min() < EDGE_RESERVE:
+        if name == "capture" and blocked_waiter and frame_gaps[0] <= 0:
+            # Score A independently when B was already under the wing.
+            # Keep B in all paired distances and report the actual overlap.
+            # A blocked exchange stays failed. Log any settling or displacement
+            # caused by the landing itself. B received no drive commands.
+            stats["blocked_waiter_drift_m"] = float(np.linalg.norm(xy - xy[0], axis=1).max())
+            stats["blocked_waiter_initial_gap_m"] = float(frame_gaps[0])
+            if edge_gaps.min() < 0:
+                raise RuntimeError("Blocked waiting rover left the pad")
+        elif frame_gaps.min() <= 0 or edge_gaps.min() < 0:
             raise RuntimeError(f"{name} crossed a clearance envelope")
         stats[name + "_min_airframe_m"] = float(frame_gaps.min())
         stats[name + "_min_edge_m"] = float(edge_gaps.min())
@@ -158,7 +167,10 @@ def score(rover, waiting, survey, center, yaw):
     if len(a) < 2:
         raise RuntimeError("No paired ground truth for peer scoring")
     clearance = np.linalg.norm(paths[0][a, 1:3] - paths[1][b, 1:3], axis=1) - 2 * ROVER_RADIUS
-    if clearance.min() < 0.07:
+    # Report the normal buffer even for a deliberately narrower pass.
+    # A run cannot claim a wide pass after spending the buffer.
+    stats["required_peer_gap_m"] = 0.006 if close_pass else 0.07
+    if clearance.min() < stats["required_peer_gap_m"]:
         raise RuntimeError("Rover separation violated")
     stats["min_peer_gap_m"] = float(clearance.min())
     return stats
@@ -209,7 +221,7 @@ def run(args, folder):
     # Reject invalid test fixtures separately from the pilot's preflight
     # decision. The pilot never sees these injected position errors.
     if (
-        min(survey.edge_gap(xy), survey.edge_gap(old_xy)) < EDGE_RESERVE
+        min(survey.edge_gap(xy), survey.edge_gap(old_xy)) < 0
         or min(airframe_gap(released), airframe_gap(rot.T @ (old_xy - center))) <= 0
         or math.dist(xy, old_xy) < 2 * ROVER_RADIUS + 0.07
     ):

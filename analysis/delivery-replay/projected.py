@@ -5,6 +5,7 @@ import csv
 import json
 import math
 from collections import Counter, deque
+from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -27,8 +28,8 @@ from exchange import fixture
 
 # isort: split
 from payload.capture import capture_pose
-from payload.dlz import EDGE_RESERVE, HALF_PLANE, SIDE_M, SPAR_OFFSET, airframe_gap, direction
-from payload.permission import inside_pad
+from payload.dlz import HALF_PLANE, ROVER_RADIUS, SIDE_M, SPAR_OFFSET, airframe_gap, direction
+from payload.permission import check_release_fit, inside_pad
 from payload.tag_detector import Detector
 from payload.tag_image import band, detect
 
@@ -128,7 +129,7 @@ def difference(angle):
     return math.remainder(angle, math.tau)
 
 
-def motion(pilot, lens, xy, heading, center, yaw, actual_peer, rng, args, truth):
+def motion(pilot, lens, xy, heading, center, yaw, actual_peer, rng, args, truth, minima=None):
     """Integrate a two-track vehicle, then project the corners at the shutter time."""
     # Only the motion model sees the actual track response and encoder resolution.
     radius, track, axle, counts = args.plant_geometry
@@ -140,18 +141,24 @@ def motion(pilot, lens, xy, heading, center, yaw, actual_peer, rng, args, truth)
     shutter = start + (rng.random() if args.noise else 0) / args.fps
     queue = deque()
     missed = 0
-    guard = math.inf
+    if minima is None:
+        minima = {}
 
     def clearance(point):
         # Scoring only. Neither the surveyed true pose nor the simulated
         # obstacle is available to the pilot while driving.
-        return min(
-            airframe_gap(point),
-            pilot.landing.survey.edge_gap(truth(point)) - EDGE_RESERVE,
-            math.dist(point, actual_peer) - 0.27 if actual_peer is not None else math.inf,
-        )
+        wing = airframe_gap(point)
+        rim = pilot.landing.survey.edge_gap(truth(point))
+        peer = math.dist(point, actual_peer) if actual_peer is not None else math.inf
+        minima["min_frame_m"] = min(minima.get("min_frame_m", math.inf), wing)
+        minima["min_edge_m"] = min(minima.get("min_edge_m", math.inf), rim)
+        if actual_peer is not None:
+            minima["min_peer_m"] = min(minima.get("min_peer_m", math.inf), peer)
+        return min(wing, rim, peer - pilot.peer_floor)
 
-    previous_margin = clearance(xy)
+    # Include the initial footprint, even if the first command moves it
+    # clear. Crossing the hatched band is distinct from a physical overhang.
+    guard = previous_margin = clearance(xy)
     for i in range(1120):
         now = start + i / 10
         prev = now - 0.1
@@ -198,7 +205,7 @@ def motion(pilot, lens, xy, heading, center, yaw, actual_peer, rng, args, truth)
                         (),
                         pilot.xy,
                         pilot.yaw,
-                        delivery=not pilot.returning,
+                        delivery=pilot.front_track,
                     ),
                 )
             except (ValueError, cv2.error, np.linalg.LinAlgError):
@@ -262,6 +269,7 @@ def first_delivery(lib, folder, pad, lens, args, seed, stats):
         calibration=calibrated_pilot(args),
     )
     inside_pad(pilot.landing, 0.035)
+    check_release_fit(pilot.landing, pilot.dock[:2], getattr(args, "lowering_margin", 0.0))
 
     def truth(xy):
         return true_center + planar_rotation(true_yaw) @ xy
@@ -305,11 +313,26 @@ def trial(lib, folder, pad, lens, case, args):
         yaw_deg=degrees,
         yaw_error_deg=math.degrees(difference(yaw - true_yaw)),
         corner=corner,
+        aircraft_edge_m=round(
+            min(
+                pad.edge_gap(truth(HALF_PLANE * sign)) + ROVER_RADIUS
+                for sign in ((1, 1), (-1, 1), (1, -1), (-1, -1))
+            ),
+            6,
+        ),
+        post_release=getattr(args, "post_release", False),
+        detour_around_fin=None,
+        a_only_plan=None,
+        saved_east_m=None,
+        saved_north_m=None,
         camera=args.camera,
         stage="plan",
         result="",
         drive_s=0,
         return_s=0,
+        min_frame_m=None,
+        min_edge_m=None,
+        min_peer_m=None,
         park_mm=None,
         pad_target_mm=None,
         stop_east_m=None,
@@ -350,23 +373,22 @@ def trial(lib, folder, pad, lens, case, args):
             peer=waiting,
             calibration=calibrated_pilot(args),
         )
-        inside_pad(delivery.landing, 0.035)
-        returning = prepare(
-            lib, pad, center, yaw, payload_id=1, parked=waiting, calibration=calibrated_pilot(args)
+        if not stats["post_release"]:
+            inside_pad(delivery.landing, 0.035)
+        check_release_fit(
+            delivery.landing, delivery.dock[:2], getattr(args, "lowering_margin", 0.0)
         )
+        # B is stationary. A's opportunity to drive must not depend on
+        # B finding a route beforehand. Plan B only after a measured save.
         parked = rotation.T @ (target - true_center)
-        heading = (
-            difference(prior_yaw - true_yaw)
-            if args.chain
-            else difference(returning.yaw + yaw - true_yaw)
-        )
+        heading = difference(prior_yaw - true_yaw)
         release = delivery.dock.copy()
         if args.noise:
             if not args.chain:
                 parked += rng.uniform(-0.025, 0.025, 2)
                 heading = difference(heading + rng.uniform(-0.08, 0.08))
             release += rng.uniform([-0.008, -0.020, -0.05], [0.008, 0.020, 0.05])
-        else:
+        elif not stats["post_release"]:
             release[1] += 0.018
         stats["stage"] = "delivery"
         stats["required_gap_m"] = delivery.park_gap_m
@@ -375,10 +397,14 @@ def trial(lib, folder, pad, lens, case, args):
             target_east_m=round(east, 4),
             target_north_m=round(north, 4),
             delivery_waypoints=len(delivery.route),
+            detour_around_fin=delivery.transit_delivery,
+            a_only_plan=delivery.delivery_only,
         )
+        minima = {}
         why, stop, angle, now, guard, _ = motion(
-            delivery, lens, release[:2], release[2], center, yaw, parked, rng, args, truth
+            delivery, lens, release[:2], release[2], center, yaw, parked, rng, args, truth, minima
         )
+        stats.update({k: round(v, 6) for k, v in minima.items()})
         # Separate control error in the aircraft frame from total miss on
         # the surveyed pad. A good reverse can still miss the intended
         # corner if the aircraft reports a slightly different heading.
@@ -395,7 +421,12 @@ def trial(lib, folder, pad, lens, case, args):
             stats["result"] = why
             return stats
         saved = json.loads(delivery.save(now, folder).read_text())
-        stats["record_mm"] = round(math.dist(actual, pad.capture_position(saved)) * 1000, 2)
+        saved_xy = pad.capture_position(saved)
+        stats.update(
+            record_mm=round(math.dist(actual, saved_xy) * 1000, 2),
+            saved_east_m=round(saved_xy[0], 5),
+            saved_north_m=round(saved_xy[1], 5),
+        )
         stats["stage"] = "handoff"
         capture = prepare(
             lib,
@@ -410,8 +441,9 @@ def trial(lib, folder, pad, lens, case, args):
         stats["stage"] = "capture"
         stats["capture_waypoints"] = len(capture.route)
         why, end, angle, now, guard, _ = motion(
-            capture, lens, parked, heading, center, yaw, stop, rng, args, truth
+            capture, lens, parked, heading, center, yaw, stop, rng, args, truth, minima
         )
+        stats.update({k: round(v, 6) for k, v in minima.items()})
         stats.update(
             result=why,
             return_s=round(now - 60 + 0.1, 2),
@@ -434,16 +466,37 @@ def flight_rows(path):
             yield row["flight"]
 
 
-def lab_landings(count, start=0):
-    """Match the geometry sweep seed for seed, even when run in batches."""
-    seed = 5871
+def browser_draw(seed):
+    """The same 32-bit recurrence as landing_page.cjs, including the first draw."""
 
     def draw():
-        # Reproduce the browser comparison with a fixed 32-bit generator.
         nonlocal seed
         seed = (1664525 * seed + 1013904223) % 2**32
         return seed / 2**32
 
+    return draw
+
+
+def random_landings(count, start=0, *, edge=False):
+    """Exercise the entire dial and pad with B in the northwest. Keep every miss."""
+    draw = browser_draw(234515)
+    half = SIDE_M / 2
+    for i in range(start + count):
+        east, north = (2 * draw() - 1) * half, (2 * draw() - 1) * half
+        heading = draw() * 360
+        if i < start:
+            continue
+        if edge:
+            if i % 2:
+                east = half if i % 4 == 1 else -half
+            else:
+                north = half if i % 4 == 2 else -half
+        yield i, east, north, math.remainder(-90 - heading, 360), "nw"
+
+
+def lab_landings(count, start=0):
+    """Match the geometry sweep seed for seed, even when run in batches."""
+    draw = browser_draw(5871)
     for i in range(start + count):
         yaw = math.remainder(-math.pi / 2 - math.tau * draw(), math.tau)
         extent = abs(planar_rotation(yaw)) @ HALF_PLANE
@@ -453,7 +506,29 @@ def lab_landings(count, start=0):
             yield i, center, yaw, sign
 
 
+def nearby_landings(poses, corner):
+    """Perturb one or more planner inputs, keeping the waiting rover in place."""
+    # The UI reports feet and a clockwise bearing from north. The pilot
+    # expects metres and the opposite axis as a yaw from east.
+    for index, (east, north, heading) in enumerate(poses, 1):
+        offsets = product((0.0, -0.05, 0.05), (0.0, -0.05, 0.05), (0.0, -2.0, 2.0))
+        for step, (dx, dy, dh) in enumerate(offsets):
+            yield (
+                index * 10000 + step,
+                (east + dx) * 0.3048,
+                (north + dy) * 0.3048,
+                math.remainder(-90 - (heading + dh), 360),
+                corner,
+            )
+
+
 def cases(args):
+    if getattr(args, "random_pad", None):
+        yield from random_landings(args.count, args.start, edge=args.random_pad == "edge")
+        return
+    if getattr(args, "near", None):
+        yield from nearby_landings(args.near, args.corner)
+        return
     if getattr(args, "lab_sweep", False):
         for seed, center, yaw, (east, north) in lab_landings(args.count, args.start):
             corner = ("n" if north > 0 else "s") + ("e" if east > 0 else "w")
@@ -500,7 +575,7 @@ def cases(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--count", type=int, default=32)
+    parser.add_argument("--count", type=int)
     parser.add_argument("--start", type=int, default=0)
     parser.add_argument("--camera", choices=["v2", "v3"], default="v2")
     parser.add_argument("--fallback-gap", type=float, default=Calibration().fallback_gap_m)
@@ -516,6 +591,12 @@ def main():
         "--heading-error", type=float, default=0, help="Maximum absolute heading error in degrees"
     )
     parser.add_argument("--noise", action="store_true")
+    parser.add_argument(
+        "--post-release",
+        action="store_true",
+        help="Level fixture with A already at the dock. Report overhang and check the rover "
+        "footprint independently of aircraft support. Simulation only.",
+    )
     parser.add_argument(
         "--render-tags",
         action="store_true",
@@ -533,6 +614,12 @@ def main():
     )
     parser.add_argument("--delay-ms", type=int, default=50)
     parser.add_argument("--waiting-inset", type=float, default=0.3048)
+    parser.add_argument(
+        "--lowering-margin",
+        type=float,
+        default=0.0,
+        help="Total uncertainty at release in meters, applied to both landings before motion",
+    )
     parser.add_argument("--extent", type=float, default=0.25)
     parser.add_argument(
         "--supported",
@@ -544,6 +631,22 @@ def main():
         "--lab-sweep",
         action="store_true",
         help="Drive the same exchange placements as landing_check.py --sweep",
+    )
+    parser.add_argument(
+        "--random-pad",
+        choices=["full", "edge"],
+        help="Replay the browser's full-pad or exact-edge sweep, including overhangs, with B northwest",
+    )
+    parser.add_argument(
+        "--near",
+        type=float,
+        nargs=3,
+        action="append",
+        metavar=("EAST_FT", "NORTH_FT", "DOCK_DEG"),
+        help="Test a planner pose and all combinations of ±0.05 ft and ±2°. Repeat for more poses.",
+    )
+    parser.add_argument(
+        "--corner", choices=["ne", "nw", "se", "sw"], help="Waiting corner for --near (default nw)"
     )
     parser.add_argument(
         "--flight-metrics", type=Path, help="Use data/aircraft.csv or a SITL flight-metrics JSON"
@@ -558,6 +661,34 @@ def main():
             help="Actual drivetrain" if name == "plant" else "Calibration on both rovers",
         )
     args = parser.parse_args()
+    if args.random_pad and (
+        args.near
+        or args.lab_sweep
+        or args.supported
+        or args.flight_metrics
+        or args.cardinal
+        or args.chain
+    ):
+        parser.error("--random-pad sets the aircraft poses and waiting corner")
+    if args.near:
+        if (
+            args.start
+            or args.count is not None
+            or args.lab_sweep
+            or args.supported
+            or args.flight_metrics
+            or args.cardinal
+            or args.chain
+        ):
+            parser.error("--near sets the poses and number of cases")
+        if any(not math.isfinite(value) for pose in args.near for value in pose):
+            parser.error("Use finite coordinates and heading for --near")
+        args.corner = args.corner or "nw"
+        args.count = 27 * len(args.near)
+    elif args.corner:
+        parser.error("--corner requires --near")
+    elif args.count is None:
+        args.count = 32
     if args.lab_sweep and (args.supported or args.flight_metrics or args.cardinal or args.chain):
         parser.error("--lab-sweep fixes the aircraft pose and waiting corner for each seed")
     if args.supported and (args.flight_metrics or args.cardinal):
@@ -569,13 +700,15 @@ def main():
         parser.error("--prior-supported needs --chain")
     if args.chain and args.waiting_inset != 0.3048:
         parser.error("The first pilot chooses its own position for a chain")
+    if not 0 <= args.lowering_margin < 1:
+        parser.error("Check the lowering margin in meters")
     if not 0 <= args.position_bias <= 0.25 or not 0 <= args.heading_error <= 30:
         parser.error("Check aircraft RTK and heading errors")
     if (
         not 0 < args.fps <= 30
         or not 0 <= args.extent <= 1.2192
         or not 0 <= args.delay_ms <= 150
-        or not 0.22 <= args.waiting_inset < SIDE_M / 2
+        or not 0.10 <= args.waiting_inset < SIDE_M / 2
         or args.start < 0
         or args.count <= 0
     ):

@@ -211,6 +211,31 @@ class FlightTests(unittest.TestCase):
         self.assertEqual(windows, (list(stream.incoming.frames), list(stream.usable.frames)))
         self.assertFalse(stream.ready(t + 0.31))
 
+    def test_lowering_checks_the_rover_before_the_first_wheel_command(self):
+        # Seed 360101. The reported dock has 13.8 mm to spare but
+        # the loaded release was already 9.3 mm past the actual edge.
+        site = landing((0.84211757, 0.49959144), 2.79430471)
+        dock = (-0.28, 0.0)
+        inside_pad(site, 0.035)
+        self.assertAlmostEqual(site.edge_gap(dock), 0.0138, places=4)
+        gate = Permission(MISSION, 0, False, GEOMETRY)
+        gate.check_lowering(site, dock, 0.010)
+        gate.allow_lower = True
+        with self.assertRaisesRegex(ValueError, "release footprint"):
+            gate.check_lowering(site, dock, 0.020)
+        with self.assertRaisesRegex(ValueError, "horizontal"):
+            gate.check_lowering(site, dock, math.nan)
+
+        gate = Permission(dict(MISSION, lowering_margin_m=0.052), 0, False, GEOMETRY)
+        with self.assertRaisesRegex(ValueError, "release footprint"):
+            gate.check_lowering(site, dock, 0.010)
+        gate.check_lowering(landing(), dock, 0.010)
+        gate.released = True
+        gate.check_lowering(site, dock, 0.020)
+        for margin in (-0.1, True, None, "0.01", math.nan, math.inf, 1.0):
+            with self.assertRaisesRegex(ValueError, "lowering margin"):
+                Permission(dict(MISSION, lowering_margin_m=margin), 0, False, GEOMETRY)
+
     def test_ground_and_support(self):
         inside_pad(landing(), 0.035)
         with self.assertRaisesRegex(ValueError, "support"):
@@ -318,7 +343,8 @@ class MechanismTests(unittest.TestCase):
         old = dict(payload_id=1, attempt_id="old", saved_utc="recorded")
         prior = dict(old, eligible=True, still_supported=True)
         ok = dict(MISSION, role="capture", payload_id=1, prior=prior)
-        Permission(ok, 1, True, GEOMETRY, old)
+        capture = Permission(ok, 1, True, GEOMETRY, old)
+        capture.check_lowering(landing((-0.855, 0)), (-0.28, 0), 0.035)
         for key, value in (
             ("attempt_id", "new"),
             ("saved_utc", "other"),

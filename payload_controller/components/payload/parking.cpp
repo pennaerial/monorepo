@@ -268,9 +268,12 @@ WheelDrive::Pair Pilot::steer_clear(WheelDrive::Pair nominal, float speed, float
     float penalty = 0.f;
     for (float dt : {0.15f, 0.30f}) {
       const Point p = moved_base(estimate_, v * dt, omega * dt, geometry_.axle_ahead);
-      float room = std::min(edge_gap(p) - DRIVE_EDGE - allowance, gap(p) - TRANSIT_GAP);
+      const float rim = open_lane_ ? std::max(0.008f, edge_floor_) : DRIVE_EDGE;
+      const float side = phase_ == Phase::ALIGN ? 0.008f : (open_lane_ ? 0.021f : TRANSIT_GAP);
+      float room = std::min(edge_gap(p) - rim - allowance, gap(p) - side);
       if (other_.present) {
-        room = std::min(room, (p - other_.xy).length() - PEER_DISTANCE);
+        const float steering_peer = close_pass_ ? NEAR_PEER + 0.010f : PEER_DISTANCE;
+        room = std::min(room, (p - other_.xy).length() - steering_peer - (open_lane_ ? 0.011f : 0.f));
       }
       penalty = std::max(penalty, (0.002f - room) / dt);
     }
@@ -326,8 +329,23 @@ WheelDrive::Pair Pilot::move(float speed, float turn)
   if (!late && shifted_fix_ && previous_ - last_fix_ > 5000000) {
     allowance = std::clamp((travel_ - last_fix_travel_ - 0.10f) * 0.05f, 0.f, 0.005f);
   }
-  if (phase_ == Phase::TRANSIT && (edge_gap(estimate_.xy) < 0.245f || gap(estimate_.xy) < 0.145f)) {
-    next = steer_clear(next, speed, turn, allowance);
+  // For a longer leg between visual locks, steer before the normal
+  // 8 mm cushion is spent. A small heading error accumulates sideways
+  // drift even when the wheel and gyro turns agree.
+  float drift = 0.f;
+  if (open_lane_ && phase_ == Phase::TRANSIT) {
+    drift = std::clamp((travel_ - last_fix_travel_ - 0.22f) * 0.040f, 0.f, 0.011f);
+    allowance = std::max(allowance, drift);
+  }
+  const bool approach_turn = open_lane_ && phase_ == Phase::ALIGN &&
+                             (edge_gap(estimate_.xy) < 0.075f ||
+                              (other_.present && (other_.xy - estimate_.xy).length() < PEER_DISTANCE + 0.055f));
+  if ((phase_ == Phase::TRANSIT || approach_turn) &&
+      (open_lane_ || edge_gap(estimate_.xy) < 0.245f || gap(estimate_.xy) < 0.145f)) {
+    // During final alignment the rover is pivoting for a fresh fix. A
+    // large transit allowance here would turn the pivot into a drive.
+    const float steering_margin = phase_ == Phase::ALIGN ? std::min(allowance, 0.003f) : allowance;
+    next = steer_clear(next, speed, turn, steering_margin);
   }
 
   // Project through the drive watchdog interval. A physical stopping
@@ -337,12 +355,25 @@ WheelDrive::Pair Pilot::move(float speed, float turn)
   // edge even at zero forward speed. Keep 2 mm for steering.
   const bool pivot = phase_ == Phase::ACQUIRE && allowance > 0;
   const bool protect = pivot || (transit && late && allowance > 0.005f);
-  const float edge = protect ? DRIVE_EDGE + std::max(0.f, allowance - 0.002f) : RESERVE + 0.015f;
+  float edge = protect ? edge_floor_ + std::max(0.f, allowance - 0.002f) : std::max(0.f, edge_floor_ - 0.010f);
+  if (drift > 0.f) {
+    edge = std::max(edge, drift + 0.004f);
+  }
+  // An offset pivot after an encoder-only leg spends the most edge room.
+  // Budget for drift in proportion to the distance since the last fix.
+  if (open_lane_ && phase_ == Phase::ACQUIRE && travel_ > 0.010f) {
+    edge = std::max(edge, 0.007f + std::min(0.014f, 0.030f * (travel_ - last_fix_travel_)));
+  }
+  // A surveyed edge may be the only side with room to pivot. In the compact
+  // profile, spend the preferred tracking allowance only on a checked turn.
+  if (returning_ && limits_.compact_delivery && open_lane_ && transit) {
+    edge = std::min(edge, std::max(edge_floor_, 0.005f));
+  }
   for (float dt : {0.1f, 0.2f, 0.3f}) {
     const float ds = (next.left + next.right) * geometry_.radius * dt * 0.5f;
     const float dyaw = (next.right - next.left) * geometry_.radius * dt / geometry_.track;
     const Point end = moved_base(estimate_, ds, dyaw, geometry_.axle_ahead);
-    if (!clear(end, edge, transit ? TRANSIT_GAP : 0.006f)) {
+    if (!clear(end, edge, transit ? swing_gap() : 0.006f)) {
       return hold("Command would cross a clearance limit");
     }
   }
@@ -378,7 +409,11 @@ Pilot::Guidance Pilot::guidance(Pose base, Point waypoint, bool final, bool stal
   // A stale fix near the goal can be accurate enough to stop, yet leave
   // too little room for the waiting rover to start its return. Reacquire
   // before accepting that shortcut if the predicted pivot crowds the peer.
-  constexpr float peer_room = 0.345f;
+  // A turn beside the waiting rover can be closer than a final stop.
+  // Avoid alternating forward corrections and reverse commands while
+  // trying to open more space than that waypoint actually offers.
+  const bool passing = !final && other_.present && limits_.track_wing && gap(waypoint) >= 0.18f;
+  const float peer_room = passing ? std::clamp((waypoint - other_.xy).length() - 0.010f, 0.292f, 0.345f) : 0.345f;
   const bool room_after_turn = !other_.present || (after_turn - other_.xy).length() >= peer_room;
   // A narrow passage may disappear if we stop short on an old fix.
   // Use the short parking allowance until the camera sees us again.
@@ -481,6 +516,9 @@ WheelDrive::Pair Pilot::step(const Sample& s)
   if (phase_ == Phase::HOLD || phase_ == Phase::READY) {
     return {};
   }
+  if (transit_delivery_) {
+    return hold("Turning deliveries require the tracked companion controller");
+  }
   if (!predict(s)) {
     return hold("Bad feedback, lost telemetry or time limit");
   }
@@ -489,16 +527,16 @@ WheelDrive::Pair Pilot::step(const Sample& s)
   // At rest during first lock the new raw observation need only clear
   // the edge reserve. Keep the extra moving and fused margins in force.
   const bool stopped_lock = phase_ == Phase::ACQUIRE && still_ && travel_ < 0.005f;
-  if ((survey_brake_us_ && !survey_aligned_) || !clear(p, DRIVE_EDGE, 0.006f) ||
-      (accepted_ && !clear(s.camera_base.xy, RESERVE + (stopped_lock ? 0.f : 0.01f), 0.004f))) {
+  if ((survey_brake_us_ && !survey_aligned_) || !clear(p, edge_floor_, 0.006f) ||
+      (accepted_ && !clear(s.camera_base.xy, std::max(0.f, edge_floor_ - (stopped_lock ? 0.025f : 0.015f)), 0.004f))) {
     // A pair received during the first pivot can put the surveyed
     // edge just inside the expected buffer. Brake and wait for the
     // second stationary pair. This branch only returns zero. Both
     // estimates must clear the normal checks before motion resumes.
     const bool braking_pair = (still_ || command_.left != 0 || command_.right != 0) && (s.tags & (s.tags - 1));
-    const float pending_edge = RESERVE - (braking_pair ? 0.025f : 0.f);
+    const float pending_edge = std::max(0.f, edge_floor_ - (braking_pair ? 0.050f : 0.025f));
     if (can_align_survey() && (!survey_brake_us_ || s.now_us - survey_brake_us_ < 1500000) &&
-        s.now_us - phase_start_ <= 9500000 && clear(p, RESERVE, TRANSIT_GAP) &&
+        s.now_us - phase_start_ <= 9500000 && clear(p, std::max(0.f, edge_floor_ - 0.025f), TRANSIT_GAP) &&
         (!accepted_ || clear(s.camera_base.xy, pending_edge, TRANSIT_GAP))) {
       // Missing frames between those two fixes must not restart a scan.
       // The first pair may appear well into a long initial pivot.
@@ -563,7 +601,7 @@ WheelDrive::Pair Pilot::step(const Sample& s)
   } else if (accepted_ && s.now_us - settled_ >= 850000) {
     Point measured = s.camera_base.xy;
     if (distance > 0.075f || (target_ - measured).length() > 0.075f || gap(p) < park_gap_ ||
-        gap(measured) < park_gap_ || edge_gap(measured) < RESERVE) {
+        gap(measured) < park_gap_ || edge_gap(measured) < std::max(0.f, edge_floor_ - 0.025f)) {
       return hold("Parked fix outside margins");
     }
     phase_ = Phase::READY;

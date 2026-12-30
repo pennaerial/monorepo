@@ -6,15 +6,14 @@ Start with [closed-loop delivery](#closed-loop-delivery) to set up Gazebo. For t
 
 Open `dist/landing-lab.html` in a browser. Share that file alone. The map runs the rover's C++ planner offline as WebAssembly. It needs no videos, server or network connection.
 
-1. Choose **Southeast · long reverse** to reproduce the long route to the northeast corner. Drag the aircraft or enter east, north and the compass bearing of the dock. The dock points out from tag 21, opposite the landing gear. In **Blocked reverse**, the red disk marks the first blocked position. The message distinguishes overhang at the dock, missing starting clearance and a blocked reverse.
-2. Select delivery, capture or exchange. In an exchange the blue rover A parks and stays still. Only the orange rover B, delivered on an earlier flight, moves during Capture. Confirm that post-release parking counts as Delivery before trying this outside simulation. Try the A* examples to see a path around the waiting rover or a fin. In **A* · pass a rover along the edge**, edit the waiting rover’s coordinates to see how the path changes. **Narrow passage · slow capture** shows why a route can fit and still cost valuable time. **Narrow gap · finer search** shows an opening between two of the original edge targets. Compare **Tight exit · 14 mm target** with **Blocked reverse**. One leaves room to start turning after only 6 mm. **Same position · dock at 286°** keeps that aircraft center and rotates the dock to open a corner route. In the other, even the dock lacks clearance.
-3. **Test pickup on a later flight** keeps the planned stop in place. Move the aircraft and change its heading to simulate the next landing. This assumes a perfect stop and creates no hardware record. When available, **Try a corner heading** changes the simulated bearing at the same aircraft location.
-4. Select **Around both fins · long return** and then **Try a shorter capture**. This compares two landings at the same center. The suggested whole-degree heading and the two neighboring degrees on either side all shorten the capture path by at least a third. Exchanges keep a corner and at least the same parking clearance setting. The comparison never commands a change to the aircraft.
-5. For a recorded landing, pick the camera and press **Play** under the map. Pause or scrub to any 100 ms control tick. Try **Southeast · full exchange** to see the first rover park and the waiting rover return. The dark line follows the simulated rover and the dotted ring marks its estimated position. The arrow points in the direction it faces. A tag in the readout means the detector saw it. **Fix used** means the pilot accepted a position observation on that tick. **No fix** includes skipped and rejected observations. Position error compares the simulated and estimated centers on the pad, rounded to millimeters. The blue marker stays at A’s measured stop throughout B’s drive.
-6. Open the **Stopped in Gazebo** group and choose **Capture · SW landing · 193.8°**. The route fits on the map. Both camera runs stop before reaching the spar. Move the time slider to the end to see the hold. The notes below the map give each camera’s reason.
-7. **Plan only** clears the replay. Moving to a different landing clears it automatically. Custom placements show geometry alone unless the exact configuration was measured. Open **Gazebo measurements for this landing** to see stop accuracy, saved-coordinate error and driving times. The replay joins the two drive clocks and omits mechanical work and idle time between them. For completed exchanges the clock subtracts both drives and the example flight time from the mission limit. Enter the time from DLZ contact to A’s first drive tick in **Before A drives**. Put the remaining work, including handoff, winch and relaunch, in **Other time**. Each duration counts once. A blank field leaves an upper bound. The separate unloading check assumes contact through parking and flags 60 s or more. Confirm the timing endpoints with SAE before using the result for scoring.
+1. Start with **North · direct pickup**. Choose **Play plan** to see A reverse away while B waits. Once A parks, only B drives. Both paths stay visible throughout the preview and Gazebo replay, even where they overlap. Use **1 · Deliver A** or **2 · Capture B** to jump to the start of either stage. Each moving rover must clear the other rover’s stationary footprint.
+2. Compare **North · keep A at the old stop**. This is a capture-only test with A already parked. B bends around it. For any exchange, **Test B with A parked here** lets you change A’s stop without moving the plane or B. **Crossing paths · A first** shows both rovers using the same ground at different times.
+3. Drag the aircraft or enter east, north and dock bearing. The bearing points out from tag 21, clockwise from north. Try **South · 150°** or **North rim · pass A**. In **South rim · 14 mm final approach**, B starts its last straight with less than 5 mm to the edge. The shaded strip includes the rover radius and an extra 0.12 m that either drive may use. A can also park there. The physical boundary still applies to the full rover.
+4. **Test pickup from this target** puts the planned stop into a new capture scenario. To keep a stop across landings, play or scrub through A’s finish, then choose **Use for pickup** or **Next exchange**. The latter makes that stop the waiting position for B. It remains fixed while you change the aircraft position. **Plan** stores the target. **Gazebo** uses the rover’s saved estimate when the recording has one. Both use east and north from the center of this pad. The page keeps one stop in local browser storage or in this tab if storage is blocked. Resetting the view leaves the stop alone. **Clear** removes the saved stop. No hardware record is created.
+5. **Play plan** follows geometry at an illustrative speed. For a matching Gazebo run, select the camera and use **Play** under the map. Scrub in 100 ms increments to compare the measured trajectory with the estimate. **Plan only** clears the replay. Changing the aircraft pose, waiting position or A’s stop clears any recording that no longer matches.
+6. **A only** means A has a route while B is blocked. B stays where it started. **Hold** means the active rover has no checked route. **Check support** flags a possible aircraft overhang while still showing the rover routes. The map starts after lowering and assumes a stationary, level aircraft. **Drive stopped** means every matching simulation stopped early. Check the reason before using a route. Only a completed exchange contributes a measured exchange time to the clock.
 
-When you drag the aircraft, the path updates first. The green arcs fill in once the planner has checked every whole-degree heading. A suggestion tries to leave a little margin for yaw error. It prefers a heading where the route also works 1° and 2° either way. If only a narrower opening exists, the button still offers it. The sweep holds the aircraft center and waiting rover fixed.
+When you drag the aircraft, the path updates first. Green arcs mark headings with complete plans. Blue marks delivery without capture. The dial checks every whole degree. **Random landing** samples the entire pad and a full turn once per click, including releases outside the pad. A suggestion tries to leave a little margin for yaw error. It prefers a heading where the route also works 1° and 2° either way. If only a narrower opening exists, the button still offers it. The sweep holds the aircraft center and waiting rover fixed.
 
 Blue follows the sampled reverse path. White dots mark turns and orange joins capture waypoints. A green result verifies geometry only. Amber marks a close stop or a tight route. These need particular care with the actual footprint, axle offset, camera mount and control lag. The real controller steers from wheel, gyro and camera feedback and checks the measured stop before capture. A close stop still needs measured tether, airframe and takeoff clearance.
 
@@ -24,16 +23,65 @@ Build the file from the repository root after changing the [planner](../../paylo
 uv run --no-project analysis/delivery-replay/landing_lab.py
 ```
 
-For an optional check of the built page, use Node with Playwright and Chromium. The [page test](landing_page.cjs) opens the file offline at two viewport sizes, checks every recorded endpoint and the replay controls, tests the handoff and samples each returned path at intervals of at most 10 mm. It draws corners and arbitrary waiting positions along the perimeter. The optional final argument sets the number of placements. Omit it for a faster check. These tools are only for testing.
+For an optional check of the built page, use Node with Playwright and Chromium. The [page test](landing_page.cjs) opens the file offline at two viewport sizes, checks every recorded endpoint and the replay controls, tests the handoff and checks the closest approach along every segment of each displayed route. It draws corners and arbitrary waiting positions along the perimeter. For each exchange it checks B's path again with A fixed at its planned stop and at displacements of 15, 45 and 80 mm. A target shift can block the approach. An exact handoff must always keep a route for a complete exchange. The full-pad and edge checks count the other outcomes separately, including independent deliveries, initial overlap with B and releases that put A’s rim outside the pad. The optional final argument sets the number of placements. Omit it for a faster check. These tools are only for testing.
 
 ```bash
 cd analysis/delivery-replay
 npm install --prefix dist/browser --no-save playwright
 dist/browser/node_modules/.bin/playwright install chromium
-NODE_PATH="$PWD/dist/browser/node_modules" node landing_page.cjs dist/landing-lab.html 1000000
+NODE_PATH="$PWD/dist/browser/node_modules" node landing_page.cjs dist/landing-lab.html 12000
 ```
 
 Set `CHROME_BIN` to a local browser executable to use that instead of downloading Chromium. To compare against the earlier offline page, add its path after the placement count. The check replays the same 3,000 landings on each page and reports any previously valid route lost. For blocked exchanges and edge stops it counts alternatives at the same center that also work for all integer offsets up to 0°, 2° and 5°. Run the next section from the repository root.
+
+### Repeat the sequential exchange examples
+
+Run from the repository root using the [simulation environment](#closed-loop-delivery). The southern example uses the supplied coordinates. The other two are estimates from the map images. For each lens, the command tests all combinations of 0 and ±0.05 ft along each axis and 0 and ±2° in heading. It runs the detector on projected tag images, including noise. The separate Gazebo runs below use the moving camera and wheel physics.
+
+```bash
+for lens in v2 v3; do
+    uv run --no-project analysis/delivery-replay/projected.py \
+        --near 0.96 -1.93 150 --near 0.96 1.50 356 --near 2.20 2.50 357 --corner nw \
+        --width 800 --fps 10 --noise --render-tags --camera "$lens" \
+        --out "analysis/delivery-replay/dist/near-$lens"
+done
+```
+
+To repeat the two tight exchanges that use the final capture pass, run that loop once for each row. Replace the `--near` and `--corner` arguments with the row and give each run a new output directory. Keep the full input precision for reproducibility.
+
+| Placement in the sweep | Arguments |
+|---|---|
+| 548 | `--near -2.375085717761733 -2.21025499187332 253.9046241156757 --corner ne` |
+| 2270 | `--near -2.505797900826476 -0.564845209721379 259.7449919208884 --corner sw` |
+
+For this test, `--near` takes the page's east and north in feet followed by the dock bearing in degrees. The Gazebo runner uses metres and aircraft yaw in degrees. Convert the bearing with `yaw = -90 - bearing`, wrapped to ±180°. A fixed A is a simulated obstacle only. A stopped elsewhere requires a different capture test.
+
+```bash
+for lens in v2 v3; do
+    run_camera() {
+        uv run --no-project analysis/delivery-replay/camera_rate.py \
+            --camera "$lens" --width 800 --phase-ms 25 --delay-ms 50 \
+            --tracked --fps 10 --fallback-gap 0.12 "$@"
+    }
+    out="analysis/delivery-replay/dist"
+    run_camera --pose 0.292608 -0.588264 120 --corner nw --out "$out/south-$lens"
+    run_camera --pose 0.292608 0.4572 -86 --corner nw --out "$out/north-$lens"
+    run_camera --pose 0.292608 0.4572 -86 --corner nw --leg capture \
+        --parked-a -0.4973 0.9042 --out "$out/fixed-$lens"
+    run_camera --pose 0.67056 0.762 -87 --corner nw --out "$out/rim-$lens"
+    run_camera --pose 0.65532 0.77724 -89 --corner nw --out "$out/offset-$lens"
+    run_camera --pose 0.158 -0.076 56 --corner sw --out "$out/cross-$lens"
+    # Post-release fixtures use the exact dock, with the plane supported independently.
+    run_camera --pose 1.124712 -0.01524 -86.7 --post-release --corner nw --out "$out/east-rim-$lens"
+    run_camera --pose 1.018032 -0.566928 -19 --post-release --corner nw --out "$out/east-in-$lens"
+    run_camera --pose 0.448056 -0.42672 96 --post-release --corner nw --out "$out/south-corner-$lens"
+    run_camera --pose -0.50292 0.661416 106 --post-release --corner nw --out "$out/west-corner-$lens"
+    run_camera --pose -0.50292 0.661416 45 --post-release --corner nw --out "$out/blocked-b-$lens"
+    run_camera --pose -0.798576 0.082296 -28.6 --post-release --corner nw --out "$out/round-fin-$lens"
+    run_camera --pose -0.16444604230255352 -0.8542405625635197 117.70332975313067 \
+        --corner ne --out "$out/staging-$lens"
+done
+```
 
 ### Check the routes without Gazebo
 
@@ -54,11 +102,42 @@ for north in 0.53 0.50 0.44 0.39; do
     check_landing --east 0 --north "$north" --dock 0 --runs 6
 done
 check_landing --sweep 3000 --short-motion --audit-holds
+# Check a very short final straight and a long fin approach with two lenses.
+check_landing --sweep 1 --sweep-start 794 --all-motion
+check_landing --sweep 1 --sweep-start 847 --all-motion
+# Repeat just the long solo approach at placement 1021.
+check_landing --sweep 1 --sweep-start 1021 --all-motion
 ```
+
+For the same unrestricted draws as the offline page test, use the loop below. The `full` sample puts the aircraft center anywhere on the square. The `edge` sample cycles through the four edges. Both keep B northwest and include every pose, even if A would start outside. `--start` and `--count` can reproduce individual rows from the zero-based seed column. Add `--render-tags` to run the detector on synthetic prints. Without it, the pilot sees projected corners.
+
+```bash
+for region in full edge; do
+    for lens in v2 v3; do
+        uv run --no-project analysis/delivery-replay/projected.py \
+            --random-pad "$region" --post-release --count 600 \
+            --camera "$lens" --width 800 --fps 10 --delay-ms 50 \
+            --out "analysis/delivery-replay/dist/random-$region-$lens"
+    done
+done
+```
+
+In `cases.csv`, a saved position has both `saved_east_m` and `saved_north_m`. Count it even if the next stage fails. `stage=capture` with `result=ready` means both drives finished. Check `record_mm` for the error in the saved location and `pad_target_mm` for the distance to the planned stop. A small error in one does not guarantee a small error in the other.
+
+<a id="repeating-the-short-stops"></a>
+<details>
+<summary>Repeating the short stops</summary>
+
+The [short-stop test](../../records/payload-autonomy.md#ground-motion-checks) selects every `ParkChoice::CLEAR_DOCK` from the 12,000 full-pad and 6,000 edge trials with B northwest. For one draw, set `--random-pad full --start 8341 --count 1` in the loop above, add `--render-tags`, and use a fresh output directory for each camera. These are the zero-based seeds for repeating the comparison after a planner change.
+
+* `full` — 39, 83, 241, 376, 691, 1065, 1281, 1349, 1462, 1719, 1742, 1890, 2080, 2182, 2336, 2382, 2555, 3373, 3878, 4243, 4517, 4690, 4771, 4788, 5041, 5157, 5170, 5331, 5566, 6149, 6196, 6222, 6365, 6515, 6852, 7034, 7037, 7437, 7507, 7650, 8199, 8341, 8459, 8584, 8763, 8797, 9113, 9181, 9389, 9455, 9491, 9558, 9623, 9666, 9812, 9992, 10210, 10359, 10389, 10574, 10636, 10814, 11006, 11217, 11258, 11295, 11380, 11850
+* `edge` — 770, 1007, 1327, 2175, 2711, 3386, 4851, 4923
+
+</details>
 
 [These tests](landing_check.py) use metres from the DLZ center and dock degrees clockwise from north. Each single landing uses both standard lenses, an 800 px wide image, 10 frames/s and 50 ms delay. The test projects the print textures onto a neutral image and runs the AprilTag detector. Run zero uses ideal motion. Subsequent runs vary the starting pose, track response, gyro, image corners and visibility. The output separates distance from the parking goal and error in the saved coordinate. With `--waiting` or `--waiting-enu`, it reserves a return route but drives delivery only. The planner sees the recorded coordinates. Only the clearance scorer sees `--waiting-actual`.
 
-The sweep samples positions up to the rotated aircraft support limits. It splits delivery failures before the initial turn into overhang, insufficient dock clearance and insufficient reversing room. It cycles the waiting rover through the four corners and assumes an exact stop for the two-rover geometry check. The counts for delivery and capture detours show which plans use intermediate waypoints. One exchange can have both. Omit `--short-motion` for geometry alone. With it, early turns, close stops and final approaches shorter than 0.15 m run through the [wheel model](projected.py) using noisy projected corners. The [results](../../records/payload-autonomy.md#route-search) separate plans from completed drives.
+The sweep samples positions up to the rotated aircraft support limits. It separates delivery failures at the first turn into footprint overhang at the dock and insufficient reversing room. It cycles the waiting rover through the four corners and assumes an exact stop for the two-rover geometry check. The counts for delivery and capture detours show which plans use intermediate waypoints. One exchange can have both. Omit the motion flags for geometry alone. Use `--all-motion` to drive every planned solo delivery and capture. The same case always uses the same seed, even when split across multiple runs with `--sweep-start`. With `--short-motion`, early turns, close stops and final approaches shorter than 0.15 m run through the [wheel model](projected.py) using noisy projected corners. The [results](../../records/payload-autonomy.md#route-search) separate plans from completed drives.
 
 For each exchange blocked at the initial check of B’s approach, `--audit-holds` runs a separate grid search. It tries the same footprint, edge and wing margins without steering, a camera, or the new rover. A connected grid is a reason to inspect the A* result. Raster rounding and the finite choice of final straights prevent this from proving that a route exists or is impossible.
 
@@ -98,6 +177,10 @@ The [server](gazebo.py) runs the original force-driven front wheels and passive 
 Use [the autonomy results](../../records/payload-autonomy.md) to interpret these runs. Start with the [Linux setup](#closed-loop-delivery) above. The earlier `autopark.py` and `exchange.py` examples use the wide camera. Pass `--tracked` to [camera_rate.py](camera_rate.py) for the standard forward camera used by the companion. This setting changes the steering and tag observations during delivery. It does not change the Gazebo wheel model into a tracked vehicle.
 
 The standard camera trial applies the automatic controller's pad support check before starting Gazebo. An unsupported pose produces a zero-duration plan hold. To study visibility on a fixed level fixture at the edge, explicitly add `--unsupported-camera-test`. Such a run measures the rover alone and cannot supply the previous parking file for a new trial. In the [camera table](data/gazebo.csv), filter out `camera_stress_only` for scenarios with full modeled support.
+
+To reproduce the map's starting assumption, use `--post-release`. This places A at the nominal dock on level ground, removes the standard 18 mm lateral placement error and reports the support margin separately. It is useful for testing a wing that hangs beyond the pad. It says nothing about whether the aircraft can land or the winch can lower A there. The [six examples](#repeat-the-sequential-exchange-examples) cover both east-rim cases, two corner choices, a blocked B and a trip around the upper fin. The center for **West · 164°** is estimated from the cropped map. In the blocked case Gazebo checks for passive drift and zero drive commands to B. A successful delivery still writes `parked.json` before B tries to plan. Read the two leg results separately.
+
+For camera checks around the same poses use `projected.py --post-release --render-tags --width 800 --fps 10 --delay-ms 50 --corner nw` with `--camera`, `--out` and one or more `--near` triplets in page coordinates. For example, `--near -2.62 0.27 298.6` covers the west-rim detour and its neighbors. This renders prints and simulates feedback. It cannot test aircraft support, loose lines or real wheel slip.
 
 ### Watch two consecutive landings
 
@@ -255,7 +338,7 @@ To exercise each browser placement with drive and camera errors, use `--lab-swee
 ```bash
 for lens in v2 v3; do
     run_trial projected.py --lab-sweep --noise --width 800 --camera "$lens" \
-      --count 3000 --fps 10 --delay-ms 50 --out "dist/routes/lab-$lens"
+      --count 3000 --fps 10 --delay-ms 50 --fallback-gap 0.12 --out "dist/routes/lab-$lens"
     for hz in 10 15; do
         run_trial projected.py --flight-metrics data/aircraft.csv --noise --render-tags \
           --width 800 --camera "$lens" --fps "$hz" --delay-ms 50 \
@@ -279,6 +362,10 @@ check_exchange() {
           --out "dist/routes/$label-$lens"
     done
 }
+# Repeat the reported two-landing check with independent position and heading errors.
+check_exchange handoff 320000 512 15 0.020 2 --chain --prior-supported --fallback-gap 0.12 --lowering-margin 0.052
+# New poses with the image detector. Protect both releases against the injected errors.
+check_exchange image-handoff 360000 256 15 0.020 2 --chain --prior-supported --render-tags --fallback-gap 0.12 --lowering-margin 0.052
 check_exchange near 0 640 10 0.015 1
 check_exchange offset 800 480 10 0.020 2
 check_exchange chain 1280 360 10 0.015 1 --chain
@@ -331,9 +418,13 @@ check_exchange peer-pass 14072 1 10 0.025 2.5 --chain --prior-supported
 run_trial landing_check.py --audit-holds --summarize dist/routes/{blind-turn,stage-turn,corner-turn,pixel-turn,final-view,late-range,peer-pass}-{v2,v3}
 ```
 
-With `--summarize`, `--audit-holds` checks stops at handoff or during return. It uses the true simulated landing pose, removes A and checks the channel to a 40.5 mm final straight. It starts B at the actual prior stop for chains or the nominal waiting corner for fixtures. A noisy fixture can start up to 25 mm away on each aircraft axis. Both grids keep 65 mm from the wing. One allows 145 mm from rover rim to pad edge while moving. The other tests the 120 mm parked reserve for comparison. A path through the second grid alone would spend the rover’s steering allowance. This diagnostic cannot authorize motion.
+With `--summarize`, `--audit-holds` checks stops at handoff or during return. It uses the true simulated landing pose and removes A. It starts B at the actual prior stop for chains or the nominal corner for fixtures. A noisy fixture can start up to 25 mm away on each aircraft axis. The preferred grid leaves a 145 mm edge margin, a 65 mm wing gap and a 40.5 mm final straight. The tight grid uses the full pad with the rover footprint inside, a 35 mm wing gap and a 14 mm straight. These grids omit pivots, localization error and tag visibility. They cannot authorize motion.
 
 `--supported` draws the true center uniformly within the support rectangle at each random yaw, then shifts the reported center by the specified distance in a random direction and perturbs yaw up to the given limit. A hold at `plan` means the new delivery never started. A `handoff` failure means that the measured park blocked the return. With `--chain` the waiting rover has driven and saved its actual position on a prior landing near the center. Adding `--prior-supported` lets that first aircraft land anywhere the supports fit, independently of the second. A `prior` result means the first delivery failed or could never start. Count it separately from the second landing. The scorer samples ground truth at 100 ms, with extra 25 ms samples near a boundary, and fails the command on a detected clearance violation or false arrival.
+
+**How to reproduce the release overhang.** The nominal drive tests leave `--lowering-margin` at zero to isolate the route. In `handoff` and `image-handoff`, 52 mm covers the modeled error at the dock. Add the 20 mm aircraft position bias, the shift from a 2° heading error at 280 mm radius (9.77 mm) and the diagonal of the ±8 mm by ±20 mm release offsets (21.5 mm). Round up. The allowance applies to A before lowering and to B's earlier delivery. It has no effect on the rest of either path. It assumes exact corners, camera mount, antenna offset and rover dimensions. Set the real [lowering allowance](../../ros_ws/src/sae/payload/README.md#automatic-release-and-capture-checks) from measurements.
+
+To see the failure, repeat `image-handoff` under a new label with start 360101, count 1 and `--lowering-margin 0`. Expect a nonzero exit because the footprint already overhangs the edge in the first sample. At 0.052 m the simulated gate should reject the second release during planning. To repeat the corresponding projected-corner failure, use `handoff` with start 320474, count 1 and `--lowering-margin 0`. Use a separate output label for each run.
 
 Use `validation` and `fresh` as regression tests. They exposed a narrow capture passage and two borderline parking stops during development. The smaller `prints` check repeats a subset of `validation`. To replay the parking stops with both cameras, run `check_exchange stop 24033 1 15 0.020 2 --chain --prior-supported --render-tags` and repeat with a fresh label and seed `24113`. The `unseen` cases use a different seed range selected after those fixes. By default the estimator sees noisy projected corners. With `--render-tags`, the simulator draws the print textures onto an image at the shutter time and runs the same AprilTag detector used by the camera node. Each rover still drives on its own estimate. Match rows by seed and camera. The two drives can diverge once their observations differ. These synthetic images omit glare, vibration, terrain, prop wash and exposure effects. Processing time on the host does not change the simulated delay.
 
@@ -439,8 +530,11 @@ check_gazebo_set() {
 }
 check_gazebo_set short
 
+# Include the outputs of "Repeat the sequential exchange examples" above.
 uv run --no-project landing_lab.py --collect \
   dist/routes/short-{247,583,847,979,1527,1618,2212,2262}-{v2,v3} \
+  dist/{south,north,rim,offset,cross,fixed,staging}-{v2,v3} \
+  dist/{east-rim,east-in,south-corner,west-corner,blocked-b,round-fin}-{v2,v3} \
   dist/routes/{southeast,solo,far,front-stop,turn-west}-{v2,v3} \
   dist/routes/lane-{176,7174,7535,9427,1340,88,5141}-{v2,v3} \
   dist/routes/gap-{240,620,1122,1148,2742,2772,3313,8328}-{v2,v3} \
@@ -449,7 +543,7 @@ uv run --no-project landing_lab.py --collect \
   dist/routes/{detour-s,detour-e,detour-n,rear-strip,side,short,tight-straight,tight-turns,heading-9,heading-7,heading-11,heading-12,heading-13,heading-15,heading-17}
 ```
 
-`--collect` replaces the example data with the supplied results. It checks the camera, timing, wheel setup, trial type, sequence of 100 ms ticks and the final position of each drive against its score. Omit the option to use the existing data. The page checks the aircraft coordinates, bearing, operation, waiting corner and selected parking target before displaying a measurement. Runs with a previous landing, an offset waiting rover, a processor limit or dropped frames have different test conditions and stay separate.
+`--collect` replaces the example data with the supplied results. It checks the camera, timing, wheel setup, trial type, sequence of 100 ms ticks and the final position of each drive against its score. Omit the option to use the existing data. The page checks the aircraft coordinates, bearing, operation, waiting position, selected parking target and any fixed obstacle before displaying a measurement. Runs with a previous landing, an offset waiting rover, a processor limit or dropped frames have different test conditions and stay separate.
 
 The [builder](landing_lab.py) packs each row of `trace.csv` into `samples` in the order `[east_mm, north_mm, yaw_deg, estimated_east_mm, estimated_north_mm, phase, detected_ids, fix_used]`. Both centers are in the surveyed frame. Yaw is counterclockwise from east. The first `10 × delivery_s` samples are delivery and the remaining ones are capture. This time series lets the page replay the measured path without an image stream. Scores come from the original full-precision simulator positions.
 

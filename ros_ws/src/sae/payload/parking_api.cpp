@@ -8,7 +8,7 @@ using parking::Pilot;
 
 extern "C" int pilot_abi()
 {
-  return 4;
+  return 7;
 }
 
 extern "C" std::size_t pilot_bytes()
@@ -41,7 +41,8 @@ extern "C" const char* plan_maneuver(
   }
   parking::Pose station{{dock[0], dock[1]}, dock[2]};
   parking::Geometry vehicle{geometry[0], geometry[1], geometry[2], geometry[3]};
-  parking::Limits config{limits[0], limits[1], limits[2], limits[3], limits[4], limits[5], limits[6] != 0};
+  parking::Limits config{limits[0], limits[1], limits[2],      limits[3],
+                         limits[4], limits[5], limits[6] != 0, limits[7] != 0};
   bool ok = start ? pilot.capture(corners, station, {{start[0], start[1]}, start[2]}, other, vehicle, config)
                   : pilot.prepare(corners, station, vehicle, other, config);
   if (!ok) {
@@ -56,6 +57,10 @@ extern "C" const char* plan_maneuver(
   target[3] = pilot.park_gap();
   target[4] = pilot.reverse_switch();
   target[5] = pilot.reverse_speed();
+  target[6] = pilot.moving_edge();
+  target[7] = pilot.delivery_only() ? 1.f : 0.f;
+  // Keep the transit bit stable. Bit 1 marks a last-resort narrow exchange.
+  target[8] = static_cast<float>((pilot.transit_delivery() ? 1 : 0) | (pilot.close_pass() ? 2 : 0));
   for (int i = 0; i < pilot.route().count; ++i) {
     route[2 * i] = pilot.route().points[i].x;
     route[2 * i + 1] = pilot.route().points[i].y;
