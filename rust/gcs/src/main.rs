@@ -15,6 +15,7 @@ use crate::hooks::use_subscription;
 use crate::ros::RosNode;
 
 const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
+const DX_THEME_CSS: Asset = asset!("/assets/dx-components-theme.css");
 
 fn main() {
     logger::init(tracing::Level::INFO).expect("Failed to initialize logger");
@@ -66,6 +67,7 @@ fn App() -> Element {
     // render entire app thru Router
     rsx! {
         document::Link { rel: "stylesheet", href: TAILWIND_CSS }
+        document::Link { rel: "stylesheet", href: DX_THEME_CSS }
         Router::<Route> {}
     }
 }

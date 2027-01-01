@@ -1,3 +1,6 @@
 [application]
 tailwind_input = "tailwind.css"
 tailwind_output = "assets/tailwind.css"
+
+[components]
+components_dir = "src/components/ui"
