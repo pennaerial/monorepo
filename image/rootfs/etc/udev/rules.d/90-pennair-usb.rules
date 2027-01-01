@@ -1,0 +1,3 @@
+# Set up the USB-C Ethernet gadget (g_ether, named usb0) when it appears.
+# Matching the driver, not the name, skips phones tethered over USB.
+ACTION!="remove", SUBSYSTEM=="net", ENV{ID_NET_DRIVER}=="g_ether", TAG+="systemd", ENV{SYSTEMD_WANTS}+="pennair-usb@$name.service"
