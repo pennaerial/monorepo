@@ -15,4 +15,5 @@ cargo build --release   # target/release/pennair
 | `pull <ssh target> [--force]` | Rsync `[deploy]` paths from a Pi back into the checkout. Refuses on uncommitted changes unless `--force`. |
 | `status <ssh target>...` | Show the last push and files edited on the Pi since. |
 | `flash <id> <device> [--image <file>]` | Write the Pi image to an SD card as `air-<id>` (mesh `10.10.0.<id>`, Ethernet `192.168.50.<id>`, USB-C `192.168.51.<id>`). Linux only. |
+| `ssh-config [--remove]` | Add ssh aliases for every drone to `~/.ssh/config`: `ssh 9` tries Ethernet, then USB-C, then the mesh; `ssh 9eth`, `ssh 9usb` and `ssh 9mesh` force one. |
 | `gateway on\|off` | Share this laptop's internet with Pis over Ethernet, USB-C and the mesh. Linux only. |
