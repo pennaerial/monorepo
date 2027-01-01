@@ -1,26 +1,19 @@
 use crate::components::{ArchiveDeployment, Button, LogPanel, SideBar};
+use crate::components::ui::select::{Select, SelectOption};
 use crate::ros::NodeHandle;
 use dioxus::prelude::*;
 use ros_interfaces::std_srvs;
 use std::time::Duration;
+use strum::{Display, EnumIter, IntoEnumIterator};
 
 const SERVICE_TIMEOUT: Duration = Duration::from_secs(5);
 const DRONE_ONE: &'static str = "uav_0";
 
 // For single vs fleet vehicle launches
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug, Display, EnumIter)]
 enum MissionControlMode {
     Standalone,
     Fleet,
-}
-
-impl MissionControlMode {
-    fn label(&self) -> &'static str {
-        match self {
-            Self::Standalone => "Standalone",
-            Self::Fleet => "Fleet",
-        }
-    }
 }
 
 #[component]
@@ -35,19 +28,28 @@ pub fn MissionControl() -> Element {
             main { class: "min-w-0 flex-1 box-border p-2",
 
                 // Mission control header
-                section { class: "flex items-center justify-between",
+                section { class: "flex items-center justify-between mb-2",
                     h1 { "Mission Control" }
 
-                    label { r#for: "mission-control-mode", "Mode: {control_mode().label()}" }
-                    select {
-                        id: "mission-control-mode",
-                        oninput: move |event| match event.value().as_str() {
-                            "standalone" => control_mode.set(MissionControlMode::Standalone),
-                            "fleet" => control_mode.set(MissionControlMode::Fleet),
-                            _ => {}
+                    Select::<MissionControlMode> {
+                        class: "w-40 [&>button]:w-full",
+                        label: control_mode().to_string(),
+                        default_value: control_mode(),
+                        on_value_change: move |val: Option<MissionControlMode>| {
+                            if let Some(new_mode) = val {
+                                println!("{:?}", new_mode);
+                                control_mode.set(new_mode);
+                            }
                         },
-                        option { value: "standalone", "Standalone" }
-                        option { value: "fleet", "Fleet" }
+                        for (index, mode) in MissionControlMode::iter().enumerate() {
+                            SelectOption::<MissionControlMode> {
+                                key: "{mode}",
+                                index,
+                                value: mode,
+                                text_value: "{mode}",
+                                "{mode}"
+                            }
+                        }
                     }
 
                     Button {

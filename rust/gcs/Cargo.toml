@@ -18,6 +18,9 @@ tokio = { version = "1.53.1", features = ["fs", "io-util", "macros", "net", "rt"
 tokio-tungstenite = "0.30.0"
 cdr = "0.2.4"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+strum = { version = "0.28.0", features = ["derive"] }
+dioxus-primitives = { git = "https://github.com/DioxusLabs/components", rev = "refs/heads/v0.7", version = "0.0.1", default-features = false }
+dioxus-icons = { version = "0.1.0", default-features = false }
 
 [dev-dependencies]
 foxglove = { version = "0.30.3", default-features = false, features = ["websocket"] }
