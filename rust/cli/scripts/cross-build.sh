@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Run from the monorepo root after cross-setup.sh. Paths are relative to ros_ws/.
+# Run from the monorepo root. Paths are relative to ros_ws/.
 set -euo pipefail
 
-tools=${PENNAIR_CROSS_TOOLS_IMAGE:-ghcr.io/pennaerial/cross-tools:prod}
 toolchain=image/cross/toolchain.cmake
-repo=/root/monorepo
+# Colcon embeds the Pi's absolute workspace path in install/setup.sh.
+repo=/home/penn/monorepo
 ws=$repo/ros_ws
 
 die() {
@@ -22,19 +22,28 @@ for path in "$@"; do
     mounts+=(--mount "type=bind,src=$PWD/ros_ws/$path,dst=$ws/$path,readonly")
 done
 
-docker volume inspect pennair-sysroot pennair-build pennair-install >/dev/null \
-    || die "Run cross-setup.sh first."
+# Refresh production images and use the same tools and sysroot checked by setup.
+source "$(dirname "${BASH_SOURCE[0]}")/cross-setup.sh"
 
 exec docker run --rm --pull=never --platform linux/amd64 \
     --name pennair-cross-tools \
-    --mount type=volume,src=pennair-sysroot,dst=/sysroot,readonly \
+    --mount "type=image,src=$sysroot,dst=/sysroot,readonly" \
     --mount "type=volume,src=pennair-build,dst=$ws/build" \
     --mount "type=volume,src=pennair-install,dst=$ws/install" \
     --mount "type=bind,src=$PWD/$toolchain,dst=$repo/$toolchain,readonly" \
     "${mounts[@]}" \
+    --env "PENNAIR_MONOREPO_PATH=$repo" \
+    --env "PENNAIR_ROS_WS_PATH=$ws" \
     --env "CCACHE_DIR=$ws/build/.ccache" \
     --workdir "$ws" \
-    "$tools" colcon build \
+    "$tools" bash -ec '
+        colcon build "$@"
+
+        # Rewrite build-time ROS prefixes for the target filesystem.
+        find install -type f \
+            \( -path "install/setup.*" -o -path "*/parent_prefix_path/*" \) \
+            -exec sed -i "s|/sysroot/opt/ros/|/opt/ros/|g" {} +
+    ' cross-build \
         --executor parallel \
         --base-paths "$@" \
         --cmake-args \

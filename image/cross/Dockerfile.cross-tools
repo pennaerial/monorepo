@@ -17,9 +17,5 @@ RUN test "$(dpkg --print-architecture)" = amd64 \
 ENV ROS_DISTRO=jazzy
 ENV PYTHONPATH=/sysroot/opt/ros/${ROS_DISTRO}/lib/python3.12/site-packages
 
-# Keep compiled objects in the persistent colcon build volume.
 ENV CMAKE_C_COMPILER_LAUNCHER=ccache \
-    CMAKE_CXX_COMPILER_LAUNCHER=ccache \
-    CCACHE_DIR=/workspace/build/.ccache
-
-WORKDIR /workspace
+    CMAKE_CXX_COMPILER_LAUNCHER=ccache

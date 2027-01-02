@@ -26,7 +26,7 @@ alias cbpsi='colcon build --symlink-install --packages-select'
 rustbuild() (
     cd -- "${_pennair_alias_root}/rust" &&
         cargo build --workspace --exclude gcs --exclude cli &&
-        cargo install --path cli &&
+        cargo install --path cli --locked &&
         dx build -p gcs
 )
 

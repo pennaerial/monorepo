@@ -12,7 +12,8 @@ die() {
 
 ensure_image() {
     local image=$1 platform=$2 actual
-    if ! docker image inspect "$image" >/dev/null 2>&1; then
+    # Production tags move. Keep local development images usable without a registry.
+    if [[ "$image" == *:prod ]] || ! docker image inspect "$image" >/dev/null 2>&1; then
         docker pull --platform "$platform" "$image"
     fi
     actual=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")
@@ -25,33 +26,22 @@ docker info >/dev/null || die "Cannot access the Docker daemon."
 ensure_image "$tools" linux/amd64
 ensure_image "$sysroot" linux/arm64
 
-for volume in pennair-sysroot pennair-build pennair-install; do
+for volume in pennair-build pennair-install; do
     docker volume create "$volume" >/dev/null
 done
 
-# Copy the ARM64 filesystem using native tools, without running ARM64 binaries.
+# Check the same read-only ARM64 image mount used by cross-build.sh.
 docker run --rm --platform linux/amd64 \
-    --mount "type=image,src=$sysroot,dst=/seed,readonly" \
-    --mount type=volume,src=pennair-sysroot,dst=/sysroot \
+    --mount "type=image,src=$sysroot,dst=/sysroot,readonly" \
     "$tools" bash -euc '
         command -v colcon >/dev/null
         command -v aarch64-linux-gnu-g++ >/dev/null
 
-        if [[ -z "$(ls -A /sysroot)" ]]; then
-            echo "Populating pennair-sysroot..."
-            mkdir /sysroot/.pennair-copying
-            cp -a /seed/. /sysroot/
-            rmdir /sysroot/.pennair-copying
-        else
-            echo "Reusing existing pennair-sysroot."
-        fi
-
-        if [[ -e /sysroot/.pennair-copying || ! -x /sysroot/usr/local/bin/pennair ||
-              ! -f /sysroot/opt/ros/jazzy/setup.bash ]]; then
-            echo "The pennair-sysroot volume is incomplete." >&2
+        if [[ ! -x /sysroot/usr/local/bin/pennair || ! -f /sysroot/opt/ros/jazzy/setup.bash ]]; then
+            echo "The sysroot image is incomplete." >&2
             exit 1
         fi
     '
 
-# TODO: Check the extracted sysroot against the checkout's monorepo.toml with pennair deps check --prod.
+# TODO: Check the mounted sysroot against the checkout's monorepo.toml with pennair deps check --prod.
 echo "Cross-compilation environment ready."
