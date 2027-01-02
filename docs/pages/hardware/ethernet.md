@@ -32,10 +32,14 @@ an address, set its Ethernet interface to `192.168.50.254/24`.
 ## USB-C
 
 The Pi's USB-C port also works as a USB Ethernet adapter, so the cable that
-powers it from your laptop can carry SSH too. Tested on a CM5 in a
-CM5-NANO-A carrier board; Pi 4 and Pi 5 are untested. CM4 can't, because its
-carrier board puts the port in host mode. The Pi assigns your laptop
-`192.168.51.254`.
+powers it from your laptop can carry SSH too. The Pi assigns your laptop
+`192.168.51.254`. The CM4 carrier board uses host mode and cannot provide
+this connection.
+
+The Pi 5 and CM5 load `g_ether` during early boot. The Pi 4B waits until
+`basic.target` because loading it earlier can stall traffic from the laptop.
+When upgrading an existing card, run `pennair rootfs sync` with the updated
+CLI and reboot to replace the old unconditional module loader.
 
 ```bash
 ssh penn@192.168.51.9
