@@ -1,19 +1,21 @@
 name: Pi image
 
 # Runs on pull requests and pushes to main that change what goes into the image,
-# and by hand from the Actions tab. A run on main publishes the image-latest release.
+# and by hand from the Actions tab. Only Pi builds on main publish image-latest.
 on:
   workflow_dispatch:
   push:
     branches: [main]
     paths:
       - "image/**"
+      - "!image/cross/**"
       - "monorepo.toml"
       - "rust/cli/**"
       - ".github/workflows/image.yml"
   pull_request:
     paths:
       - "image/**"
+      - "!image/cross/**"
       - "monorepo.toml"
       - "rust/cli/**"
       - ".github/workflows/image.yml"
@@ -22,7 +24,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: image-${{ github.ref }}
+  group: image-pi-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

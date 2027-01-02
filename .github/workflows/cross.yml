@@ -1,0 +1,124 @@
+name: Cross-compilation images
+
+on:
+  workflow_dispatch:
+    inputs:
+      sysroot:
+        description: Build and publish the ARM64 sysroot
+        type: boolean
+        default: false
+      cross_tools:
+        description: Build and publish the AMD64 cross tools
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CHANNEL: ${{ github.ref == 'refs/heads/main' && 'prod' || 'experimental' }}
+
+jobs:
+  detect_changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      sysroot: ${{ steps.filter.outputs.sysroot }}
+      cross_tools: ${{ steps.filter.outputs.cross_tools }}
+    steps:
+      - name: Require a manual selection
+        if: github.event_name == 'workflow_dispatch' && !inputs.sysroot && !inputs.cross_tools
+        run: |
+          echo "::error::Select at least one image to publish."
+          exit 1
+
+      - uses: actions/checkout@v4
+        if: github.event_name == 'push'
+
+      - uses: dorny/paths-filter@v4
+        if: github.event_name == 'push'
+        id: filter
+        with:
+          base: ${{ github.ref_name }}
+          filters: |
+            sysroot:
+              - 'image/cross/Dockerfile'
+              - 'monorepo.toml'
+            cross_tools:
+              - 'image/cross/Dockerfile.cross-tools'
+
+  build_sysroot:
+    name: Build ARM64 sysroot
+    needs: detect_changes
+    if: inputs.sysroot || needs.detect_changes.outputs.sysroot == 'true'
+    runs-on: ubuntu-24.04-arm
+    concurrency:
+      group: cross-sysroot-${{ github.ref }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: sysroot
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build pennair
+        working-directory: rust/cli
+        run: cargo build --release --locked
+
+      - name: Build and verify sysroot
+        shell: bash
+        run: |
+          docker build --platform linux/arm64 -f image/cross/Dockerfile -t sysroot:local .
+          docker run --rm sysroot:local pennair --manifest /opt/pennair/monorepo.toml deps check --prod
+
+      - &login
+        name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - &publish
+        name: Push image to GHCR
+        shell: bash
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$IMAGE"
+          for tag in "${CHANNEL}-${GITHUB_SHA}" "$CHANNEL"; do
+            docker tag "${IMAGE}:local" "$image:$tag"
+            docker push "$image:$tag"
+          done
+
+  build_cross_tools:
+    name: Build AMD64 cross tools
+    needs: detect_changes
+    if: inputs.cross_tools || needs.detect_changes.outputs.cross_tools == 'true'
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: cross-tools-${{ github.ref }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: cross-tools
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build and verify cross tools
+        shell: bash
+        run: |
+          docker build --platform linux/amd64 -f image/cross/Dockerfile.cross-tools -t cross-tools:local image/cross
+          docker run --rm cross-tools:local aarch64-linux-gnu-g++ -dumpmachine | grep -Fx aarch64-linux-gnu
+          docker run --rm cross-tools:local colcon build --help > /dev/null
+          docker run --rm cross-tools:local python3 -c 'import colcon_bash'
+
+      - *login
+      - *publish
