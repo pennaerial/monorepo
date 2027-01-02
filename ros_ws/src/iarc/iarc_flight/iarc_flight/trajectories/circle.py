@@ -18,6 +18,7 @@ class CircleConfig(TrajectoryConfigBase):
     altitude: float | None = None  # m above the origin, None keeps the current height
     center: tuple[float, float] | None = None  # local NED (x, y), None starts at the drone
     laps: float = Field(default=1.0, gt=0)
+    reverse: bool = False  # fly counter-clockwise seen from above instead of clockwise
     face_velocity: bool = True  # yaw along the path, otherwise hold the starting yaw
 
     def build(self, start: np.ndarray, yaw: float) -> Circle:
@@ -35,6 +36,7 @@ class Circle(Trajectory):
         self.center = c.center if c.center is not None else (start[0] - c.radius, start[1])
         self.start_angle = math.atan2(start[1] - self.center[1], start[0] - self.center[0])
         self.length = c.laps * 2 * math.pi * c.radius
+        self.direction = -1.0 if c.reverse else 1.0
 
     def _progress(self, t: float) -> tuple[float, float, float]:
         """Speed, tangential acceleration and distance flown at time t."""
@@ -63,12 +65,13 @@ class Circle(Trajectory):
             speed, accel, dist = 0.0, 0.0, self.length
 
         r = self.c.radius
-        theta = self.start_angle + dist / r
+        theta = self.start_angle + self.direction * dist / r
         cos, sin = math.cos(theta), math.sin(theta)
         a_c = speed**2 / r  # centripetal, toward the center
 
+        forward = self.direction * np.array([-sin, cos, 0.0])  # unit vector along the path
         position = np.array([self.center[0] + r * cos, self.center[1] + r * sin, -self.altitude])
-        velocity = speed * np.array([-sin, cos, 0.0])
-        acceleration = np.array([-a_c * cos - accel * sin, -a_c * sin + accel * cos, 0.0])
-        yaw = math.atan2(cos, -sin) if self.c.face_velocity else self.start_yaw
+        velocity = speed * forward
+        acceleration = np.array([-a_c * cos, -a_c * sin, 0.0]) + accel * forward
+        yaw = math.atan2(forward[1], forward[0]) if self.c.face_velocity else self.start_yaw
         return TrajectoryPoint(position, velocity, acceleration, yaw)

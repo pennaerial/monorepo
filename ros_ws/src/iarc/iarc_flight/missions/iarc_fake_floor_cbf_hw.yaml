@@ -29,6 +29,8 @@ modes:
         max_speed: 1.0
         max_vertical_accel: 3.0
         h_min: 4.0 # m, the fake floor
+        d_safe: 3.0
+      avoid: true
     transitions:
       complete: land
 

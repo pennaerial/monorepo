@@ -32,6 +32,7 @@ from iarc_flight.trajectories.base import Trajectory
 from iarc_flight.trajectories.min_snap import MinSnapConfig
 
 STARTED = 0.02  # fraction along its path past which the mirrored drone has started (not drift)
+PLAN_HORIZON = 20  # steps (2 s at SEND_PERIOD) of future plan published by the ghost
 
 
 def progress(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
@@ -155,14 +156,30 @@ class GhostDrone(Node):
             )
             return
         position, velocity = self.place()
+        if self.t_start is not None and self.trajectory is not None:
+            t0 = self.now() - self.t_start
+            future = np.array(
+                [
+                    self.trajectory.sample(t0 + k * SEND_PERIOD).position
+                    for k in range(PLAN_HORIZON + 1)
+                ]
+            ).T
+            offsets = future - position[:, None]
+        else:
+            offsets = np.zeros((3, PLAN_HORIZON + 1))
         msg = DroneState()
         msg.stamp = self.get_clock().now().to_msg()
         msg.vehicle_name = self.name
         msg.seq = self.seq
         msg.armed = self.armed
+        msg.tracking = False  # Ghost never yields, so every real drone avoids it
         msg.lat, msg.lon, msg.alt = from_local(position, self.origin)
         msg.eph, msg.epv = self.eph, self.epv
         msg.velocity_ned = velocity.tolist()
+        msg.plan_dt = float(SEND_PERIOD)
+        msg.plan_north = offsets[0].astype(np.float32).tolist()
+        msg.plan_east = offsets[1].astype(np.float32).tolist()
+        msg.plan_down = offsets[2].astype(np.float32).tolist()
         self.pub.publish(msg)
         self.seq += 1
 
