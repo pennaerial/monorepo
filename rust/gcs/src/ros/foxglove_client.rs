@@ -7,7 +7,11 @@ use futures_util::{
 };
 use serde_json::json;
 use std::fmt;
-use tokio::{net::TcpStream, sync::broadcast, task::JoinHandle};
+use tokio::{
+    net::TcpStream,
+    sync::{broadcast, watch},
+    task::{JoinError, JoinHandle},
+};
 use tokio_tungstenite::{
     connect_async, tungstenite,
     tungstenite::{client::IntoClientRequest, http::HeaderValue, Message},
@@ -16,7 +20,6 @@ use tokio_tungstenite::{
 
 pub type ServerMessageBroadcaster = broadcast::Sender<ServerMessage>;
 pub type ServerMessageReceiver = broadcast::Receiver<ServerMessage>;
-
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 type SocketReader = SplitStream<Socket>;
 type SocketWriter = SplitSink<Socket, Message>;
@@ -29,6 +32,7 @@ pub enum FoxgloveClientError {
     JsonError(serde_json::Error),
     BinError(ParseError),
     WsError(tungstenite::Error),
+    ReaderJoin(JoinError),
 }
 
 // These 'impl From's let '?' automatically convert errors to the FoxgloveClientError enum
@@ -58,16 +62,22 @@ impl fmt::Display for FoxgloveClientError {
             Self::JsonError(error) => write!(f, "FoxgloveClient JSON Error: {}", error),
             Self::BinError(error) => write!(f, "FoxgloveClient: {}", error),
             Self::WsError(error) => write!(f, "FoxgloveClient Websocket Error: {}", error),
+            Self::ReaderJoin(error) => write!(f, "failed to join Foxglove reader: {error}"),
         }
     }
 }
 
-// Invariant: if connected, then all resources are valid
+struct ReaderTask {
+    stop: watch::Sender<bool>,
+    task: JoinHandle<()>,
+}
+
+// Invariant: if connected, the client owns the writer and reader task.
 pub struct FoxgloveClient {
-    connected: bool,
     socket_writer: Option<SocketWriter>,
-    reader_task: Option<JoinHandle<()>>,
+    reader: Option<ReaderTask>,
     broadcaster: ServerMessageBroadcaster,
+    receiver: ServerMessageReceiver,
     next_subscription_id: SubscriptionId,
     next_call_id: CallId,
 }
@@ -80,12 +90,12 @@ impl Default for FoxgloveClient {
 
 impl FoxgloveClient {
     pub fn new() -> FoxgloveClient {
-        let (broadcaster, _) = broadcast::channel(100); // 100 max buffer
+        let (broadcaster, receiver) = broadcast::channel(1000); // 1000 max buffer
         FoxgloveClient {
-            connected: false,
             socket_writer: None,
-            reader_task: None,
+            reader: None,
             broadcaster,
+            receiver,
             next_subscription_id: 0,
             next_call_id: 0,
         }
@@ -105,45 +115,89 @@ impl FoxgloveClient {
             .unwrap_or("None");
         println!("Connection Success with subprotocol: {}", protocol);
         let (socket_writer, socket_reader) = socket.split();
+        self.disconnect().await?;
         self.socket_writer = Some(socket_writer);
 
         // start the message handling loop
         let broadcaster_clone = self.broadcaster.clone();
-        if let Some(task) = self.reader_task.take() {
-            task.abort();
-        }
-        self.reader_task = Some(tokio::spawn(async move {
-            if let Err(err) = Self::on_message_loop(broadcaster_clone, socket_reader).await {
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let task = tokio::spawn(async move {
+            if let Err(err) =
+                FoxgloveClient::on_message_loop(broadcaster_clone, socket_reader, stop_rx).await
+            {
                 println!("Error occurred during on_message_loop: {err}");
             }
-        }));
-        self.connected = true;
+        });
+        self.reader = Some(ReaderTask {
+            stop: stop_tx,
+            task,
+        });
         Ok(())
+    }
+
+    /// Stops the reader and releases the local WebSocket connection.
+    pub async fn disconnect(&mut self) -> Result<(), FoxgloveClientError> {
+        let Some(reader) = self.reader.as_mut() else {
+            return Ok(());
+        };
+
+        // A closed watch channel means the reader has already exited.
+        let _ = reader.stop.send(true);
+        self.socket_writer = None;
+        let result = (&mut reader.task).await;
+        self.reader = None;
+        self.receiver = self.receiver.resubscribe();
+        self.next_subscription_id = 0;
+        self.next_call_id = 0;
+        result.map_err(FoxgloveClientError::ReaderJoin)
     }
 
     // keep as associated function (no &mut self) bc we move all necessary resources into it
     async fn on_message_loop(
         broadcaster: ServerMessageBroadcaster,
         mut socket_reader: SocketReader,
+        mut stop_signal: watch::Receiver<bool>,
     ) -> Result<(), FoxgloveClientError> {
-        while let Some(msg) = socket_reader.next().await {
-            let msg = msg?;
-            let parsed = match msg {
-                Message::Text(text) => {
-                    serde_json::from_str::<ServerMessage>(&text).map_err(FoxgloveClientError::from)
+        loop {
+            tokio::select! {
+                biased; // favors stop branch over message branch if both are polled simultaneously
+                _ = stop_signal.changed() => break,
+                msg = socket_reader.next() => {
+                    let Some(msg) = msg else {
+                        break; // websocket stream ended
+                    };
+
+                    let msg = match msg {
+                        Ok(msg) => msg,
+                        Err(error) => {
+                            let _ = broadcaster.send(ServerMessage::ServerDisconnected);
+                            return Err(error.into());
+                        }
+                    };
+
+                    let parsed = match msg {
+                        Message::Close(_) => break,
+                        Message::Text(text) => {
+                            serde_json::from_str::<ServerMessage>(&text)
+                                .map_err(FoxgloveClientError::from)
+                        }
+                        Message::Binary(bytes) => {
+                            parse_binary_message(&bytes).map_err(FoxgloveClientError::from)
+                        }
+                        _ => continue,
+                    };
+                    match parsed {
+                        Ok(message) => {
+                            let _ = broadcaster.send(message);
+                        }
+                        Err(error) => {
+                            dioxus::logger::tracing::debug!("Ignoring Foxglove message: {error}");
+                        }
+                    }
                 }
-                Message::Binary(bytes) => {
-                    parse_binary_message(&bytes).map_err(FoxgloveClientError::from)
-                }
-                _ => continue,
-            };
-            match parsed {
-                Ok(message) => {
-                    let _ = broadcaster.send(message);
-                }
-                Err(error) => dioxus::logger::tracing::debug!("Ignoring Foxglove message: {error}"),
             }
         }
+        let _ = broadcaster.send(ServerMessage::ServerDisconnected);
         Ok(())
     }
 
@@ -151,7 +205,7 @@ impl FoxgloveClient {
         &mut self,
         channel_id: u32,
     ) -> Result<SubscriptionId, FoxgloveClientError> {
-        if !self.connected {
+        if !self.is_connected() {
             return Err(FoxgloveClientError::NotConnected);
         }
         let id = self.next_subscription_id;
@@ -177,7 +231,7 @@ impl FoxgloveClient {
         encoding: &str,
         payload: &[u8],
     ) -> Result<CallId, FoxgloveClientError> {
-        if !self.connected {
+        if !self.is_connected() {
             return Err(FoxgloveClientError::NotConnected);
         }
         let call_id = self.next_call_id;
@@ -196,19 +250,159 @@ impl FoxgloveClient {
             .map_err(FoxgloveClientError::from)
     }
 
-    pub fn get_receiver(&mut self) -> ServerMessageReceiver {
-        self.broadcaster.subscribe()
+    pub async fn recv(&mut self) -> Result<ServerMessage, broadcast::error::RecvError> {
+        self.receiver.recv().await
     }
 
     pub fn is_connected(&self) -> bool {
-        self.connected
+        // connected if we have valid socket writers, readers, and ongoing read task
+        self.socket_writer.is_some()
+            && self
+                .reader
+                .as_ref()
+                .is_some_and(|reader| !reader.task.is_finished())
     }
 }
 
-impl Drop for FoxgloveClient {
-    fn drop(&mut self) {
-        if let Some(task) = self.reader_task.take() {
-            task.abort();
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::{net::TcpListener, time::timeout};
+    use tokio_tungstenite::accept_async;
+
+    const TEST_TIMEOUT: Duration = Duration::from_secs(2);
+
+    #[tokio::test]
+    async fn disconnect_discards_messages_queued_before_reader_exits() {
+        let mut client = FoxgloveClient::new();
+        let broadcaster = client.broadcaster.clone();
+        let (stop, mut stopped) = watch::channel(false);
+        let task = tokio::spawn(async move {
+            stopped.changed().await.unwrap();
+            let message = serde_json::from_str(r#"{"op":"advertise","channels":[]}"#).unwrap();
+            broadcaster.send(message).unwrap();
+        });
+        client.reader = Some(ReaderTask { stop, task });
+        client.next_subscription_id = 3;
+        client.next_call_id = 5;
+
+        timeout(TEST_TIMEOUT, client.disconnect())
+            .await
+            .expect("disconnect timed out")
+            .unwrap();
+
+        assert!(!client.is_connected());
+        assert_eq!(client.next_subscription_id, 0);
+        assert_eq!(client.next_call_id, 0);
+        let message = serde_json::from_str(r#"{"op":"advertiseServices","services":[]}"#).unwrap();
+        client.broadcaster.send(message).unwrap();
+        assert!(matches!(
+            timeout(TEST_TIMEOUT, client.recv()).await.unwrap().unwrap(),
+            ServerMessage::AdvertiseServices(_)
+        ));
+    }
+
+    async fn websocket_pair() -> (Socket, WebSocketStream<TcpStream>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let server = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            accept_async(stream).await.unwrap()
+        };
+        let (client, server) = timeout(TEST_TIMEOUT, async {
+            tokio::join!(connect_async(url.as_str()), server)
+        })
+        .await
+        .expect("WebSocket handshake timed out");
+
+        (client.unwrap().0, server)
+    }
+
+    #[tokio::test]
+    async fn stop_signal_wakes_idle_reader() {
+        let (socket, _peer) = websocket_pair().await;
+        let (_writer, reader) = socket.split();
+        let (broadcaster, _messages) = broadcast::channel(1);
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let read = FoxgloveClient::on_message_loop(broadcaster, reader, stop_rx);
+        tokio::pin!(read);
+
+        assert!(futures_util::poll!(read.as_mut()).is_pending());
+        stop_tx.send(true).unwrap();
+
+        timeout(TEST_TIMEOUT, read)
+            .await
+            .expect("reader did not exit after the stop signal")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn dropping_stop_sender_wakes_idle_reader() {
+        let (socket, _peer) = websocket_pair().await;
+        let (_writer, reader) = socket.split();
+        let (broadcaster, _messages) = broadcast::channel(1);
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let read = FoxgloveClient::on_message_loop(broadcaster, reader, stop_rx);
+        tokio::pin!(read);
+
+        assert!(futures_util::poll!(read.as_mut()).is_pending());
+        drop(stop_tx);
+
+        timeout(TEST_TIMEOUT, read)
+            .await
+            .expect("reader did not exit after the stop sender was dropped")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn peer_close_broadcasts_close_once() {
+        let (socket, mut peer) = websocket_pair().await;
+        let (_writer, reader) = socket.split();
+        let (broadcaster, mut messages) = broadcast::channel(2);
+        let (_stop_tx, stop_rx) = watch::channel(false);
+
+        timeout(TEST_TIMEOUT, async {
+            peer.send(Message::Close(None)).await.unwrap();
+            FoxgloveClient::on_message_loop(broadcaster, reader, stop_rx).await
+        })
+        .await
+        .expect("reader did not exit after the peer sent a close frame")
+        .unwrap();
+
+        assert!(matches!(
+            messages.try_recv(),
+            Ok(ServerMessage::ServerDisconnected)
+        ));
+        assert!(matches!(
+            messages.try_recv(),
+            Err(broadcast::error::TryRecvError::Closed)
+        ));
+    }
+
+    #[tokio::test]
+    async fn peer_drop_broadcasts_close_once_and_returns_websocket_error() {
+        let (socket, peer) = websocket_pair().await;
+        let (_writer, reader) = socket.split();
+        let (broadcaster, mut messages) = broadcast::channel(2);
+        let (_stop_tx, stop_rx) = watch::channel(false);
+
+        drop(peer);
+        let result = timeout(
+            TEST_TIMEOUT,
+            FoxgloveClient::on_message_loop(broadcaster, reader, stop_rx),
+        )
+        .await
+        .expect("reader did not exit after the peer dropped the socket");
+
+        assert!(matches!(result, Err(FoxgloveClientError::WsError(_))));
+        assert!(matches!(
+            messages.try_recv(),
+            Ok(ServerMessage::ServerDisconnected)
+        ));
+        assert!(matches!(
+            messages.try_recv(),
+            Err(broadcast::error::TryRecvError::Closed)
+        ));
     }
 }

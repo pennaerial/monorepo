@@ -1,3 +1,4 @@
+use agent::agent_transport::{FoxgloveAgentTransport, FoxgloveConfig};
 use agent::server::{AgentServer, ArchiveDeploymentConfig};
 use bytes::Bytes;
 use gcs::{deployment::upload_archive, ros::RosNode};
@@ -40,13 +41,21 @@ async fn sends_one_bundle_to_the_real_pi_installer() {
 
     let installer = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ros_ws/scripts/deploy.sh");
     let config = ArchiveDeploymentConfig::new(root.clone(), installer).unwrap();
-    let mut server = AgentServer::start(12, "127.0.0.1", 0).await.unwrap();
-    server.enable_archive_deployment(config).unwrap();
-    let url = format!("ws://127.0.0.1:{}", server.port());
+    let transport = FoxgloveAgentTransport::connect(
+        FoxgloveConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+        },
+        12,
+    )
+    .await
+    .unwrap();
+    let url = format!("ws://127.0.0.1:{}", transport.port());
+    let mut server = AgentServer::start(transport, config).await.unwrap();
     let (stop, stopped) = oneshot::channel();
     let server_task = tokio::spawn(async move {
         tokio::select! { _ = server.spin() => {}, _ = stopped => {} };
-        server.stop().await;
+        server.stop().await.unwrap();
     });
     let (node, mut driver) = RosNode::new(16);
     let driver_task = tokio::spawn(async move { driver.spin().await });
@@ -67,16 +76,18 @@ async fn sends_one_bundle_to_the_real_pi_installer() {
 
     let call_timeout = Duration::from_secs(2);
     let first_chunk = UploadChunk_Request {
+        upload_token: [0; 32],
         chunk_offset: 0,
         chunk_bytes: vec![0],
     };
-    let error = node
+    let response = node
         .call_service_by_type::<UploadChunk>(&first_chunk, call_timeout)
         .await
-        .unwrap_err();
-    assert!(error.to_string().contains("No active upload"));
+        .unwrap();
+    assert!(!response.success);
+    assert!(response.message.contains("Invalid or expired upload token"));
 
-    let error = node
+    let response = node
         .call_service_by_type::<BeginArchiveUpload>(
             &BeginArchiveUpload_Request {
                 filename: "fixture.tar.gz".into(),
@@ -85,8 +96,9 @@ async fn sends_one_bundle_to_the_real_pi_installer() {
             call_timeout,
         )
         .await
-        .unwrap_err();
-    assert!(error.to_string().contains("256 MiB"));
+        .unwrap();
+    assert!(!response.success);
+    assert!(response.message.contains("256 MiB"));
     assert!(!root.exists());
 
     let read_bundle = async |range: std::ops::Range<u64>| {

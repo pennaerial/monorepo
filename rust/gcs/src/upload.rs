@@ -69,6 +69,9 @@ pub async fn upload_chunks(
             .call_service_by_type::<UploadChunk>(&request, timeout)
             .await
             .map_err(|error| error.to_string())?;
+        if !response.success {
+            return Err(response.message);
+        }
         if response.bytes_received != chunk_end {
             return Err("The Pi acknowledged an unexpected number of bytes.".into());
         }
