@@ -31,7 +31,6 @@ class UAVModeManager(ModeManager):
 
         camera_offsets = list(self.params.camera_mount_offsets)
         vehicle_name = self.params.vehicle_name.strip()
-        self.servo_only = self.params.servo_only
         vehicle_class = AirframeClass.parse(self.params.vehicle_class)
 
         self.failsafe_trigger_service = self.create_service(
@@ -81,7 +80,7 @@ class UAVModeManager(ModeManager):
         if self.vehicle is None:
             return
 
-        if self.active_mode is None:
+        if self.active_mode_label is None:
             self.switch_mode("start")
 
         if self.vehicle.failsafe:
@@ -97,17 +96,13 @@ class UAVModeManager(ModeManager):
                 self.get_logger().warn("FAILSAFE: Initiating landing.")
             return
 
-        if self.servo_only:
-            self.run_active_mode(current_time)
-            return
-
         if not self.vehicle.origin_set:
             self.vehicle.set_origin()
 
         if self.vehicle.arm_state != VehicleStatus.ARMING_STATE_ARMED:
             self.get_logger().info(f"UAV is not armed. Current arm state: {self.vehicle.arm_state}")
             if (
-                self.active_mode is not None
+                self.active_mode_label is not None
                 and isinstance(self.get_active_mode(), LandingMode)
                 and self.vehicle.nav_state != VehicleStatus.NAVIGATION_STATE_AUTO_LAND
             ):
@@ -116,7 +111,7 @@ class UAVModeManager(ModeManager):
                 self.destroy_node()
                 return
 
-            if self.vehicle.attempted_takeoff and self.active_mode is not None:
+            if self.vehicle.attempted_takeoff and self.active_mode_label is not None:
                 self.get_logger().error(
                     "UAV disarmed unexpectedly after takeoff attempt. Terminating to prevent infinite cycle."
                 )
@@ -140,14 +135,16 @@ class UAVModeManager(ModeManager):
         if self.vehicle.nav_state == VehicleStatus.NAVIGATION_STATE_AUTO_LAND:
             self.get_logger().info("Landing", throttle_duration_sec=1.0)
 
-    def handle_mode_state(self, state: str) -> None:
-        if state == "error":
-            self.get_logger().error(f"Error in mode {self.active_mode}. Switching to failsafe.")
+    def handle_mode_state(self, outcome: str) -> None:
+        if outcome == "error":
+            self.get_logger().error(
+                f"Error in mode {self.active_mode_label}. Switching to failsafe."
+            )
             if self.vehicle is not None:
                 self.vehicle.failsafe = True
             return
-        if state == "terminate":
+        if outcome == "terminate":
             self.get_logger().info("Mission has completed.")
             self.destroy_node()
             return
-        super().handle_mode_state(state)
+        super().handle_mode_state(outcome)
