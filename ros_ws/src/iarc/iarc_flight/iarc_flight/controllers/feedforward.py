@@ -4,13 +4,12 @@ from collections.abc import Sequence
 from typing import Literal
 
 import numpy as np
-from pydantic import BaseModel
 
-from iarc_flight.controllers.base import Controller, DronePrediction
+from iarc_flight.controllers.base import Controller, ControllerConfigBase, DronePrediction
 from iarc_flight.trajectories.base import Trajectory, TrajectoryPoint
 
 
-class FeedforwardConfig(BaseModel):
+class FeedforwardConfig(ControllerConfigBase):
     type: Literal["feedforward"] = "feedforward"
 
     def build(self) -> FeedforwardController:

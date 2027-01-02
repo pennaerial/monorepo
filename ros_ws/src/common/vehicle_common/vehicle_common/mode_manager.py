@@ -113,6 +113,8 @@ class ModeManager(Node, ABC):
             self.modes[mode_name] = mode_instance
             self.get_logger().info(f"Mode {mode_name} registered.")
             self.transitions[mode_name] = runtime_mode.transitions
+        for mode_name, mode_instance in self.modes.items():
+            mode_instance.validate_mission(mode_name, self.modes, self.transitions)
 
     def transition(self, state: str) -> str:
         self.get_logger().info(f"Transitioning from {self.active_mode} based on state {state}.")

@@ -9,9 +9,20 @@ from typing import Any
 import numpy as np
 
 from iarc_flight.controllers.base import DronePrediction
-from iarc_flight.controllers.cbf_mpc import predict_constant_velocity
 
 R_EARTH = 6371000.0  # m, matches PX4's local frame (geo.h CONSTANTS_RADIUS_OF_EARTH)
+
+
+def predict_constant_velocity(q, w, dt: float, horizon: int) -> np.ndarray:
+    """Predict another drone's positions over the horizon, assuming it keeps its current velocity.
+    q: (3,) position in NED frame
+    w: (3,) velocity in NED frame
+    dt: seconds per step
+    horizon: number of steps to predict
+    returns: (3, horizon+1) positions in NED frame, including the current position"""
+    q = np.asarray(q, dtype=float)
+    w = np.asarray(w, dtype=float)
+    return np.column_stack([q + k * dt * w for k in range(horizon + 1)])
 
 
 def to_local(lat: float, lon: float, alt: float, origin: tuple[float, float, float]) -> np.ndarray:

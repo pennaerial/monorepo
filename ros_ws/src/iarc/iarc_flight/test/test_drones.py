@@ -93,11 +93,15 @@ def global_position(
 
 
 # DroneShare for the named drone on its own fake node; returns (share, node, vehicle)
-def share(name="uav_0", armed=True):
+def share(name="uav_0", armed=True, nav_state=VehicleStatus.NAVIGATION_STATE_OFFBOARD):
     node = FakeNode()
     arm_state = VehicleStatus.ARMING_STATE_ARMED if armed else VehicleStatus.ARMING_STATE_DISARMED
     vehicle = SimpleNamespace(
-        name=name, arm_state=arm_state, global_position=None, local_position=None
+        name=name,
+        arm_state=arm_state,
+        nav_state=nav_state,
+        global_position=None,
+        local_position=None,
     )
     return DroneShare(node, vehicle, clock=lambda: node.mono), node, vehicle
 
@@ -231,11 +235,11 @@ class TestDroneShare:
         np.testing.assert_allclose(d.q[:, 0], [2.1, 5.0, -3.0], atol=1e-3)
 
 
-# TrackParams avoiding discovered drones with cbf_mpc and drone_loss, with any fields overridden
+# TrackParams avoiding discovered drones with mpc and drone_loss, with any fields overridden
 def params(**overrides) -> TrackParams:
     base = {
         "trajectory": {"type": "circle"},
-        "controller": {"type": "cbf_mpc"},
+        "controller": {"type": "mpc"},
         "avoid": True,
         "expect_drones": 1,
         "stop_on": ["drone_loss"],
@@ -253,11 +257,19 @@ class TestTrackParams:
     def test_avoid_without_drone_loss_loads(self):
         assert params(stop_on=[]).avoid is True
 
-    # avoid with a controller that ignores drones fails at load instead of silently not avoiding
-    @pytest.mark.parametrize("controller", ["mpc", "feedforward", "quick_mpc"])
-    def test_avoid_needs_cbf_mpc(self, controller):
+    # avoid with a controller that can't avoid drones fails at load instead of silently not avoiding
+    @pytest.mark.parametrize(
+        "controller",
+        [{"type": "feedforward"}, {"type": "quick_mpc"}, {"type": "mpc", "max_drones": 0}],
+    )
+    def test_avoid_needs_mpc_with_drone_slots(self, controller):
         with pytest.raises(ValidationError):
-            params(controller={"type": controller})
+            params(controller=controller)
+
+    # Misspelled keys in TrackParams fail at mission load
+    def test_rejects_unknown_keys(self):
+        with pytest.raises(ValidationError):
+            params(expected_drones=1)
 
     # expect_drones > 0 or stop_on drone_loss without avoid fails at load
     def test_expect_drones_and_drone_loss_need_avoid(self):
@@ -457,3 +469,139 @@ class TestUAVModeManagerDisarmGrace:
         self._run_case(
             monkeypatch, in_landing=True, nav_state=VehicleStatus.NAVIGATION_STATE_AUTO_LAND
         )
+
+
+class TestTrackModeLifecycle:
+    # validate_mission catches stop_on without a stop -> StopMode transition before arming
+    def test_validate_mission_requires_stop_mode_and_transition(self):
+        mode = track_mode(stop_on=["drone_loss"])
+        with pytest.raises(ValueError, match="stop"):
+            mode.validate_mission("track", {"track": mode}, {"track": {"complete": "land"}})
+
+    # Leaving OFFBOARD suspends TrackMode so it never completes into LandingMode or fires stop
+    # triggers; flipping back to OFFBOARD holds stationary at the current position/yaw instead of
+    # going silent (which would let PX4 keep the last POSCTL stick velocity)
+    def test_pilot_takeover_suspends_track_mode(self):
+        from iarc_flight.runtime.takeover import PilotTakeover
+        from iarc_flight.trajectories.circle import CircleConfig
+
+        mode = track_mode_no_stop(avoid=False, expect_drones=0)
+        mode.controller = SimpleNamespace(
+            failed=False,
+            step=lambda *a, **k: SimpleNamespace(
+                position=np.zeros(3), velocity=np.zeros(3), acceleration=np.zeros(3), yaw=0.0
+            ),
+        )
+        mode.trajectory = CircleConfig(radius=5, laps=1).build(np.array([0.0, 0.0, -2.0]), 0.0)
+        mode.t = 0.0
+        mode.takeover = PilotTakeover(mode.vehicle)
+        mode.takeover.reset()
+        mode.stop_planner = None
+        mode.errors, mode.step_ms, mode.speeds = [], [], []
+        sent = []
+        mode.vehicle.publish_trajectory_setpoint = lambda *a: sent.append(a)
+        mode.vehicle.yaw = 0.25
+
+        # Normal OFFBOARD tick advances t and publishes a setpoint
+        mode.on_update(0.1)
+        assert mode.t == pytest.approx(0.1) and len(sent) == 1
+
+        # Pilot switches to POSCTL: t stops advancing, no setpoints sent, never completes
+        mode.vehicle.nav_state = VehicleStatus.NAVIGATION_STATE_POSCTL
+        mode.t = 1e6  # even past trajectory end
+        mode.on_update(0.1)
+        assert mode.takeover.active is True
+        assert len(sent) == 1
+        assert mode.check_status() == "continue"
+
+        # Pilot moves and flips back to OFFBOARD: publishes stationary hold at new pose, never resumes
+        mode.vehicle.local_position = SimpleNamespace(
+            x=4.0, y=-2.0, z=-3.0, vx=3.0, vy=0.0, vz=0.0, heading=0.5
+        )
+        mode.vehicle.yaw = 0.5
+        mode.vehicle.nav_state = VehicleStatus.NAVIGATION_STATE_OFFBOARD
+        mode.on_update(0.1)
+        assert mode.takeover.active is True
+        assert mode.t == 1e6
+        assert len(sent) == 2
+        hold_p, hold_v, hold_a, hold_yaw = sent[-1]
+        np.testing.assert_allclose(hold_p, [4.0, -2.0, -3.0])
+        np.testing.assert_allclose(hold_v, [0.0, 0.0, 0.0])
+        np.testing.assert_allclose(hold_a, [0.0, 0.0, 0.0])
+        assert hold_yaw == pytest.approx(0.5)
+        assert mode.check_status() == "continue"
+
+        # Leaving OFFBOARD again clears the captured hold and stops publishing; returning recaptures
+        mode.vehicle.nav_state = VehicleStatus.NAVIGATION_STATE_POSCTL
+        mode.on_update(0.1)
+        assert len(sent) == 2
+        mode.vehicle.local_position = SimpleNamespace(
+            x=7.0, y=1.0, z=-3.5, vx=0.0, vy=0.0, vz=0.0, heading=1.0
+        )
+        mode.vehicle.yaw = 1.0
+        mode.vehicle.nav_state = VehicleStatus.NAVIGATION_STATE_OFFBOARD
+        mode.on_update(0.1)
+        np.testing.assert_allclose(sent[-1][0], [7.0, 1.0, -3.5])
+        assert sent[-1][3] == pytest.approx(1.0)
+
+    # StopMode shares the same pilot-takeover guard: hovering in POSCTL never completes into land
+    def test_pilot_takeover_suspends_stop_mode(self):
+        from iarc_flight.modes.stop_mode import StopMode, StopParams
+        from iarc_flight.runtime.takeover import PilotTakeover
+
+        node = FakeNode()
+        sent = []
+        veh = SimpleNamespace(
+            nav_state=VehicleStatus.NAVIGATION_STATE_OFFBOARD,
+            local_position=SimpleNamespace(
+                x=1.0, y=2.0, z=-3.0, vx=0.0, vy=0.0, vz=0.0, heading=0.2
+            ),
+            yaw=0.2,
+            publish_trajectory_setpoint=lambda *a: sent.append(a),
+        )
+        mode = StopMode.__new__(StopMode)
+        mode.node, mode.vehicle, mode.params = node, veh, StopParams()
+        mode.planner = SimpleNamespace(
+            engage=lambda: None, step=lambda s: None, publish=lambda p: None
+        )
+        mode.takeover = PilotTakeover(veh)
+        mode.on_enter()
+
+        # Pilot switches to POSCTL and hovers at v=0 for longer than stopped_time -> stays suspended
+        veh.nav_state = VehicleStatus.NAVIGATION_STATE_POSCTL
+        for _ in range(10):
+            mode.on_update(0.1)
+        assert mode.takeover.active is True
+        assert mode.check_status() == "continue"
+        assert len(sent) == 0
+
+        # Returning to OFFBOARD publishes a stationary hold instead of braking or completing
+        veh.nav_state = VehicleStatus.NAVIGATION_STATE_OFFBOARD
+        mode.on_update(0.1)
+        assert len(sent) == 1
+        np.testing.assert_allclose(sent[-1][0], [1.0, 2.0, -3.0])
+        assert mode.check_status() == "continue"
+
+    # A failed controller solve logs a warning and freezes trajectory time while holding
+    def test_controller_failure_logs_warning_and_freezes_time(self):
+        from iarc_flight.runtime.takeover import PilotTakeover
+        from iarc_flight.trajectories.circle import CircleConfig
+
+        mode = track_mode_no_stop(avoid=False, expect_drones=0)
+        mode.controller = SimpleNamespace(
+            failed=True,
+            step=lambda *a, **k: SimpleNamespace(
+                position=np.zeros(3), velocity=np.zeros(3), acceleration=np.zeros(3), yaw=0.0
+            ),
+        )
+        mode.trajectory = CircleConfig(radius=5, laps=1).build(np.array([0.0, 0.0, -2.0]), 0.0)
+        mode.t = 1.0
+        mode.takeover = PilotTakeover(mode.vehicle)
+        mode.takeover.reset()
+        mode.stop_planner = None
+        mode.errors, mode.step_ms, mode.speeds = [], [], []
+        mode.vehicle.publish_trajectory_setpoint = lambda *a: None
+
+        mode.on_update(0.1)
+        assert mode.t == pytest.approx(1.0)
+        assert any("solve failed" in msg for msg in mode.node.logs)

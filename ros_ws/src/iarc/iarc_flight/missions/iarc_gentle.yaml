@@ -24,6 +24,8 @@ modes:
         type: mpc # MPC limits should be set higher than trajectory constraints to avoid saturating the controller
         max_speed: 3.0
         max_vertical_accel: 3.0
+        accel_weight: 0.5
+        jerk_weight: 0.0
     transitions:
       complete: land
 
