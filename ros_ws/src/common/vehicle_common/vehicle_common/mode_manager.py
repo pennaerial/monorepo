@@ -1,7 +1,7 @@
 import os
 from abc import ABC, abstractmethod
 from pathlib import Path
-from time import time
+from time import monotonic, time
 from typing import Protocol, cast, runtime_checkable
 
 from pydantic import BaseModel
@@ -43,7 +43,7 @@ class ModeManager(Node, ABC):
         self.modes: dict[str, Mode] = {}
         self.transitions: dict[str, dict[str, str]] = {}
         self.active_mode: str | None = None
-        self.last_update_time = time()
+        self.last_update_time = monotonic()
         self.timer = None
         self.auto_launch = bool(self.params.auto_launch)
         self._auto_launch_timer = None
@@ -182,7 +182,7 @@ class ModeManager(Node, ABC):
         if self.timer is not None:
             return False
         self._cancel_auto_launch_timer()
-        self.last_update_time = time()
+        self.last_update_time = monotonic()
         self.get_logger().info("MODE MANAGER | Starting Mission!")
         self.timer = self.create_timer(0.1, self.spin_once)
         self._write_mission_started_marker()

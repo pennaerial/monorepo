@@ -14,6 +14,8 @@ Once moving it ignores uav_0 and never dodges, so uav_0 does all the avoiding.
 
 from __future__ import annotations
 
+import time
+
 import numpy as np
 import rclpy
 import yaml
@@ -24,7 +26,7 @@ from rclpy.node import Node
 from vehicle_common.mission_loader import get_mission_path
 
 from iarc_flight.runtime.drone_tracker import from_local, to_local
-from iarc_flight.runtime.drones import SEND_PERIOD, SHARED_QOS
+from iarc_flight.runtime.drones import SEND_PERIOD, SHARED_QOS, SHARED_STATE_TOPIC
 from iarc_flight.runtime.gps import PX4_QOS
 from iarc_flight.trajectories.base import Trajectory
 from iarc_flight.trajectories.min_snap import MinSnapConfig
@@ -81,6 +83,7 @@ class GhostDrone(Node):
         # GPS errors to report, RTK fixed by default; the avoiding drone's margin grows with them
         self.eph = self.declare_parameter("eph", 0.02).value  # m
         self.epv = self.declare_parameter("epv", 0.03).value  # m
+        self.armed = bool(self.declare_parameter("armed", True).value)
 
         self.trajectory: Trajectory | None = None
         if self.mirror:
@@ -97,7 +100,7 @@ class GhostDrone(Node):
         self.arrived = False
         self.seq = 0
 
-        self.pub = self.create_publisher(DroneState, f"/{self.name}/shared/state", SHARED_QOS)
+        self.pub = self.create_publisher(DroneState, SHARED_STATE_TOPIC, SHARED_QOS)
         self.lpos_sub = self.create_subscription(
             VehicleLocalPosition,
             f"/{self.vehicle}/fmu/out/vehicle_local_position_v1",
@@ -106,12 +109,12 @@ class GhostDrone(Node):
         )
         if self.mirror:
             self.create_subscription(
-                DroneState, f"/{self.mirror}/shared/state", self.on_mirror_state, SHARED_QOS
+                DroneState, SHARED_STATE_TOPIC, self.on_mirror_state, SHARED_QOS
             )
         self.timer = self.create_timer(SEND_PERIOD, self.publish)
 
     def now(self) -> float:
-        return self.get_clock().now().nanoseconds * 1e-9
+        return time.monotonic()
 
     def on_local_position(self, msg: VehicleLocalPosition) -> None:
         if self.origin is not None or not (msg.xy_global and msg.z_global):
@@ -125,7 +128,7 @@ class GhostDrone(Node):
 
     def on_mirror_state(self, msg: DroneState) -> None:
         """Starts the ghost's clock once the mirrored drone is under way, level with it."""
-        if self.t_start is not None or self.origin is None:
+        if msg.vehicle_name != self.mirror or self.t_start is not None or self.origin is None:
             return
         p = to_local(msg.lat, msg.lon, msg.alt, self.origin)
         f = progress(p, self.mirror_start, self.mirror_end)
@@ -156,6 +159,7 @@ class GhostDrone(Node):
         msg.stamp = self.get_clock().now().to_msg()
         msg.vehicle_name = self.name
         msg.seq = self.seq
+        msg.armed = self.armed
         msg.lat, msg.lon, msg.alt = from_local(position, self.origin)
         msg.eph, msg.epv = self.eph, self.epv
         msg.velocity_ned = velocity.tolist()

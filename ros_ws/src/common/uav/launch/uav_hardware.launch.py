@@ -127,6 +127,8 @@ def launch_setup(context) -> list[Action]:
         name="MicroXRCEAgent",
     )
     actions: list[Action] = mission_trace(config[Args.TRACE])
+    # Cyclone DDS is required for ROS 2 services to pass through zenoh-bridge-ros2dds
+    actions.append(SetEnvironmentVariable("RMW_IMPLEMENTATION", "rmw_cyclonedds_cpp"))
     if pi is not None:
         # The Pi's hostname gives the ROS domain: 6 on air-06.
         # Each drone gets its own domain, so DDS never crosses the mesh.
