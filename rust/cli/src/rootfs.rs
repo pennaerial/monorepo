@@ -7,7 +7,10 @@ use std::process::{Command, Stdio};
 
 /// Only list PennAiR-owned paths. Ubuntu's 20auto-upgrades is overridden by
 /// 99-pennair-auto-upgrades and should stay in place.
-const LEGACY_FILES: &[&str] = &["/etc/NetworkManager/conf.d/99-mesh.conf"];
+const LEGACY_FILES: &[&str] = &[
+    "/etc/NetworkManager/conf.d/99-mesh.conf",
+    "/etc/modules-load.d/pennair-usb-gadget.conf",
+];
 
 /// Check the overlay beside the manifest, optionally syncing it first over the same session.
 pub fn run(args: RootfsArgs, manifest: Option<&Path>) -> Result<(), Box<dyn Error>> {

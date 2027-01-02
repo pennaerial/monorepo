@@ -1,0 +1,10 @@
+[Unit]
+Description=PennAir USB Ethernet gadget for Raspberry Pi 4B
+ConditionFirmware=device-tree-compatible(raspberrypi,4-model-b)
+# Loading g_ether during early boot can stall traffic from the laptop.
+After=basic.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/modprobe g_ether
+RemainAfterExit=yes

@@ -1,0 +1,12 @@
+[Unit]
+Description=PennAir USB Ethernet gadget for Raspberry Pi 5 and CM5
+ConditionFirmware=|device-tree-compatible(raspberrypi,5-model-b)
+ConditionFirmware=|device-tree-compatible(raspberrypi,5-compute-module)
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=sysinit.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/modprobe g_ether
+RemainAfterExit=yes
