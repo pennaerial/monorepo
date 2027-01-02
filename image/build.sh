@@ -62,6 +62,7 @@ mkdir -p "$root/tmp/image"
 cp -a "$HERE/rootfs" "$root/tmp/image/"
 chroot "$root" /usr/local/bin/pennair --manifest /tmp/monorepo.toml rootfs sync
 test -x "$root/usr/local/bin/pennair-mesh"
+test -x "$root/usr/local/bin/pennair-usb"
 
 # Catch build-runner ownership copied into the image by the rootfs overlay.
 for dir in / /etc /usr; do

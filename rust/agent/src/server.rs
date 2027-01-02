@@ -24,7 +24,10 @@ pub struct AgentServer<A: AgentTransport> {
 }
 
 impl<A: AgentTransport> AgentServer<A> {
-    pub async fn start(transport: A) -> Result<Self, Box<dyn Error>> {
+    pub async fn start(
+        transport: A,
+        archive_config: ArchiveDeploymentConfig,
+    ) -> Result<Self, Box<dyn Error>> {
         tracing::info!(namespace = transport.namespace(), "Starting agent");
         let system = sysinfo::System::new()?;
 
@@ -32,7 +35,6 @@ impl<A: AgentTransport> AgentServer<A> {
         let state_publisher = transport.create_publisher::<AgentState>("state").await?;
 
         let uploads = UploadManager::default();
-        let archive_config = ArchiveDeploymentConfig::from_env()?;
         let begin_deployment_service = {
             let uploads = uploads.clone();
 

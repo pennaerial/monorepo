@@ -43,6 +43,9 @@ pub async fn upload_archive(
             Err(error) => return Err(error.to_string()),
         }
     };
+    if !upload_response.success {
+        return Err(upload_response.message);
+    }
     // The Pi installs the archive before answering the final request.
     upload_chunks(
         node,
