@@ -40,6 +40,36 @@ async fn service_adds_two_ints() {
             }
         };
         assert_eq!(response.sum, 5);
+
+        let response = handle
+            .call_service_by_type::<AddTwoInts>(&request, Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert_eq!(response.sum, 5);
+
+        server
+            .add_ros_service::<AddTwoInts>("/other_add_two_ints", |request| AddTwoInts_Response {
+                sum: request.a + request.b,
+            })
+            .unwrap();
+        loop {
+            match handle
+                .call_service::<AddTwoInts>("/other_add_two_ints", &request, Duration::from_secs(1))
+                .await
+            {
+                Err(NodeError::ServiceNotAdvertised(_)) => tokio::task::yield_now().await,
+                result => {
+                    assert_eq!(result.unwrap().sum, 5);
+                    break;
+                }
+            }
+        }
+        assert!(matches!(
+            handle
+                .call_service_by_type::<AddTwoInts>(&request, Duration::from_secs(1))
+                .await,
+            Err(NodeError::AmbiguousServiceType(_))
+        ));
     })
     .await
     .expect("service call timed out");

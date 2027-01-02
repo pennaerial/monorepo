@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Set PX4's DDS namespace and domain to this drone's.
+"""Set PX4's DDS namespace, domain, and system ID to this drone's.
 
-Sets UXRCE_DDS_NS_IDX and UXRCE_DDS_DOM_ID on the flight controller over MAVLink,
+Sets UXRCE_DDS_NS_IDX, UXRCE_DDS_DOM_ID, and MAV_SYS_ID on the flight controller over MAVLink,
 so PX4's topics are /uav_<n>/fmu/... in this drone's ROS domain, like in SITL. PX4
 only reads them at boot, so a change reboots the flight controller. That only
 happens when a value is wrong, which means the flight controller was moved from
@@ -34,7 +34,7 @@ def read_param(master, name: str) -> int | None:
     return None
 
 
-def wait_autopilot_heartbeat(master, timeout: float):
+def wait_autopilot_heartbeat(master, timeout: float, expected_system: int | None = None):
     """Waits for PX4's heartbeat and sends later messages to it.
 
     Other heartbeats, like a ground station's that PX4 forwards, are skipped.
@@ -43,6 +43,8 @@ def wait_autopilot_heartbeat(master, timeout: float):
     while time.time() < deadline:
         heartbeat = master.recv_match(type="HEARTBEAT", blocking=True, timeout=1)
         if heartbeat is not None and heartbeat.autopilot != mavutil.mavlink.MAV_AUTOPILOT_INVALID:
+            if expected_system is not None and heartbeat.get_srcSystem() != expected_system:
+                continue
             master.target_system = heartbeat.get_srcSystem()
             master.target_component = heartbeat.get_srcComponent()
             return heartbeat
@@ -62,12 +64,19 @@ def main() -> int:
     parser.add_argument("--baud", type=int, default=921600)
     parser.add_argument("--ns-idx", type=int, required=True, help="6 makes PX4 use uav_6")
     parser.add_argument("--domain", type=int, required=True, help="ROS domain for PX4's topics")
+    parser.add_argument("--sys-id", type=int, required=True, help="MAVLink system ID for PX4")
     args = parser.parse_args()
-    wanted = {"UXRCE_DDS_NS_IDX": args.ns_idx, "UXRCE_DDS_DOM_ID": args.domain}
+    if not 1 <= args.sys_id <= 250:
+        parser.error("--sys-id must be between 1 and 250")
+    wanted = {
+        "UXRCE_DDS_NS_IDX": args.ns_idx,
+        "UXRCE_DDS_DOM_ID": args.domain,
+        "MAV_SYS_ID": args.sys_id,
+    }
 
     master = mavutil.mavlink_connection(args.device, baud=args.baud)
     if wait_autopilot_heartbeat(master, timeout=10) is None:
-        print(f"no heartbeat on {args.device}, so PX4's DDS settings weren't checked", file=sys.stderr)  # fmt: skip
+        print(f"no heartbeat on {args.device}, so PX4 settings weren't checked", file=sys.stderr)
         return 1
 
     wrong = {}
@@ -78,11 +87,12 @@ def main() -> int:
             return 1
         if current != value:
             wrong[name] = current
-    if not wrong:
-        print(f"PX4's DDS settings are already {wanted}")
+    # A saved MAV_SYS_ID can differ from the live heartbeat until PX4 reboots.
+    if not wrong and master.target_system == args.sys_id:
+        print(f"PX4 settings are already {wanted}")
         return 0
     if is_armed(master):
-        print(f"PX4's DDS settings are {wrong}, not {wanted}, but the drone is armed. Not changing them.", file=sys.stderr)  # fmt: skip
+        print("PX4 may be armed. Refusing to change settings or reboot.", file=sys.stderr)
         return 1
 
     for name in wrong:
@@ -102,8 +112,8 @@ def main() -> int:
         print("the flight controller refused to reboot. Power cycle it to use the new settings.", file=sys.stderr)  # fmt: skip
         return 1
     time.sleep(5)  # don't mistake a heartbeat sent before the reboot for one after it
-    if wait_autopilot_heartbeat(master, timeout=30) is None:
-        print("the flight controller didn't come back after rebooting", file=sys.stderr)
+    if wait_autopilot_heartbeat(master, timeout=30, expected_system=args.sys_id) is None:
+        print(f"no heartbeat from system {args.sys_id} after reboot", file=sys.stderr)
         return 1
     if any(read_param(master, name) != wanted[name] for name in wrong):
         print("the new settings weren't saved before the reboot", file=sys.stderr)

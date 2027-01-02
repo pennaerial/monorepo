@@ -9,6 +9,7 @@
 
   <depend>rclpy</depend>
   <depend>px4_msgs</depend>
+  <depend>iarc_interfaces</depend>
   <depend>uav</depend>
   <depend>vehicle_common</depend>
   <depend>std_srvs</depend>

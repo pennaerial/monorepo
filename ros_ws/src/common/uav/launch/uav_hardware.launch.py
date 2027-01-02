@@ -1,5 +1,7 @@
+import re
 import shutil
 import signal
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 
@@ -8,6 +10,7 @@ from launch import Action, LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
     ExecuteProcess,
+    GroupAction,
     OpaqueFunction,
     RegisterEventHandler,
     SetEnvironmentVariable,
@@ -16,43 +19,46 @@ from launch.actions import (
 from launch.event_handlers import OnProcessExit
 from launch.events import matches_action
 from launch.events.process import SignalProcess
-from launch_ros.actions import Node
+from launch_ros.actions import Node, PushROSNamespace
+from pennair_vision.vision_loader import VisionConfig, get_vision_config_path
 from pydantic import ValidationError
+from rclpy.expand_topic_name import expand_topic_name
 from uav.vehicles.AirframeClass import PX4Airframe
 from vehicle_common.launch_utils import (
     LaunchError,
+    TraceMode,
     check_unknown_launch_args,
     get_logger,
+    include_launch,
     is_truthy,
+    mission_trace,
+    trace_argument,
 )
 from vehicle_common.mission_loader import RuntimeMission, get_mission_path
 from vehicle_common.utils import get_available_missions, pi_id
 
-logger = get_logger("uav_hardware")
+logger = get_logger("uav_hardware.launch")
+
+DDS_UART = "/dev/pennair-dds"
+MAVLINK_UART = "/dev/pennair-mavlink"
+ULOG_ENDPOINT = "127.0.0.1:14551"
 
 
 class Args(StrEnum):
-    """Maps constants to launch argument keyords"""
+    """Maps constants to launch argument keywords"""
 
     MISSION = "mission"
     MISSION_PACKAGE = "mission_package"
     NS_ID = "ns_id"
     AIRFRAME = "airframe"
+    VISION_CONFIG = "vision_config"
+    CAM_ID = "cam_id"
+    FLIGHT_BAG = "flight_bag"
     ENABLE_ULOG = "ulog"
-    MAVPROXY = "mavproxy"
+    ENABLE_MAVLINK_ROUTER = "mavlink"
     PEERS = "peers"
     CHECK_DDS = "check_dds"
-
-
-def pi_mavlink_uart() -> str:
-    """The Pi UART wired to the flight controller's MAVLink port, on GPIO12/13.
-
-    Those pins are UART5 on a Pi 4 and UART4 on a Pi 5. image/build.sh enables both.
-    """
-    model_file = Path("/proc/device-tree/model")
-    model = model_file.read_text() if model_file.exists() else ""
-    is_pi5 = "Raspberry Pi 5" in model or "Compute Module 5" in model
-    return "/dev/ttyAMA4" if is_pi5 else "/dev/ttyAMA5"
+    TRACE = "trace"
 
 
 def launch_setup(context) -> list[Action]:
@@ -85,7 +91,7 @@ def launch_setup(context) -> list[Action]:
     vehicle_ns = f"uav_{ns_id}"
 
     enable_ulog = is_truthy(config[Args.ENABLE_ULOG])
-    enable_mavproxy = is_truthy(config[Args.MAVPROXY])
+    enable_mavlink_router = is_truthy(config[Args.ENABLE_MAVLINK_ROUTER])
 
     # PRINTING HEADER
     # logger.debug(f"ENV VAR DETECTED: PENNAIR_PX4_PATH={PENNAIR_PX4_PATH}")
@@ -95,7 +101,7 @@ def launch_setup(context) -> list[Action]:
     logger.debug(f"ROS Domain:          {pi if pi is not None else 'unchanged'}")
     logger.debug(f"PX4 Airframe:        {airframe}")
     logger.debug(f"Enable ULOG:         {enable_ulog}")
-    logger.debug(f"Forward to QGC:      {enable_mavproxy}")
+    logger.debug(f"Forward to QGC:      {enable_mavlink_router}")
     ## create actions
 
     mode_manager = Node(
@@ -115,13 +121,12 @@ def launch_setup(context) -> list[Action]:
     )
 
     # -b 921600 = baud rate of UART connection
-    # --dev /dev/ttyAMA0 is the Pi UART used for the XRCE-DDS connection.
     middleware = ExecuteProcess(
-        cmd=["MicroXRCEAgent", "serial", "--dev", "/dev/ttyAMA0", "-b", "921600"],
+        cmd=["MicroXRCEAgent", "serial", "--dev", DDS_UART, "-b", "921600"],
         output="screen",
         name="MicroXRCEAgent",
     )
-    actions = []
+    actions: list[Action] = mission_trace(config[Args.TRACE])
     if pi is not None:
         # The Pi's hostname gives the ROS domain: 6 on air-06.
         # Each drone gets its own domain, so DDS never crosses the mesh.
@@ -144,40 +149,84 @@ def launch_setup(context) -> list[Action]:
         middleware,
     ]
 
-    mavlink_uart = pi_mavlink_uart()
-    # one process owns the MAVLink UART and the flags select its UDP destinations
-    if enable_mavproxy or enable_ulog:
-        mavproxy_cmd = [
-            "mavproxy.py",
-            f"--master={mavlink_uart}",
-            "--baudrate=921600",
-            "--non-interactive",
-            "--default-modules=output",
-            # Disable mavproxy sending gcs heartbeat by itself
-            "--heartbeat-rate=0",
-            "--nowait",
-        ]
-        if enable_mavproxy:
-            mavproxy_cmd.append("--out=udp:10.10.0.254:14550")
-        if enable_ulog:
-            mavproxy_cmd.append("--out=udp:127.0.0.1:14551")
+    vision_config = config[Args.VISION_CONFIG]
+    vision_record_topics: list[str] = []
+    if vision_config:
+        config_directory = Path(get_package_share_directory("pennair_vision")) / "config"
+        vision_path = get_vision_config_path(vision_config, config_directory)
+        vision_record_topics = VisionConfig.load_from_path(vision_path).record_topics
+        actions.append(
+            # allows vision launch to inherit uav namespace
+            GroupAction(
+                [
+                    PushROSNamespace(vehicle_ns),
+                    include_launch(
+                        "pennair_vision",
+                        "vision.launch.py",
+                        launch_arguments={
+                            "vision_config": str(vision_path),
+                            "cam_id": config[Args.CAM_ID],
+                            "record": "false",  # Hardware launch owns the flight bag
+                        },
+                    ),
+                ]
+            )
+        )
 
-        mavproxy = ExecuteProcess(
-            cmd=mavproxy_cmd,
+    # rosbag fmu topics and vision topics
+    if is_truthy(config[Args.FLIGHT_BAG]):
+        topic_names = [f"/{vehicle_ns}/fmu/.+"]  # all topics starting with /uav_{id}/fmu/
+        for topic in vision_record_topics:
+            full_topic = expand_topic_name(topic, "vision_recorder", f"/{vehicle_ns}")
+            topic_names.append(re.escape(full_topic))
+
+        topic_regex = f"^({'|'.join(topic_names)})$"  # OR operation
+        now = datetime.now()
+        bag_dir = Path.home() / ".pennair" / now.date().isoformat()
+        bag_output = bag_dir / f"flight_{vehicle_ns}_{now:%Y%m%d_%H%M%S_%f}"
+        logger.info(f"Flight bag: {bag_output} | Topic filter: {topic_regex}")
+        actions.append(
+            Node(
+                package="rosbag2_transport",
+                executable="recorder",
+                name="flight_recorder",
+                output="screen",
+                parameters=[
+                    {
+                        "record.regex": topic_regex,
+                        "record.disable_keyboard_controls": True,
+                        "storage.uri": str(bag_output),
+                        "storage.storage_id": "mcap",
+                    }
+                ],
+            )
+        )
+
+    # use mavlink router to route mavlink to QGC/Ulogger
+    if enable_mavlink_router or enable_ulog:
+        router_cmd = ["mavlink-routerd", "-t", "0"]  # disables default TCP server
+        if enable_mavlink_router:
+            router_cmd.extend(["-e", "10.10.0.254:14550"])  # ground station ip:udp_port on bat0
+        if enable_ulog:
+            router_cmd.extend(["-e", ULOG_ENDPOINT])
+        router_cmd.append(f"{MAVLINK_UART}:921600")  # UART to FC with baud rate 921600
+
+        router = ExecuteProcess(
+            cmd=router_cmd,
             # Keep the MAVLink UART available for LOGGING_STOP while the logger handles Ctrl+C.
             prefix="/usr/bin/env --block-signal=INT" if enable_ulog else None,
             output="screen",
-            name="mavproxy",
+            name="mavlink-routerd",
         )
-        actions.append(mavproxy)
+        actions.append(router)
 
         if enable_ulog:
 
-            def stop_proxy_after_logger(_event, context):
-                if context.is_shutdown or not enable_mavproxy:
+            def stop_router_after_logger(_event, context):
+                if context.is_shutdown or not enable_mavlink_router:
                     context.emit_event_sync(
                         SignalProcess(
-                            signal_number=signal.SIGTERM, process_matcher=matches_action(mavproxy)
+                            signal_number=signal.SIGTERM, process_matcher=matches_action(router)
                         )
                     )
 
@@ -191,13 +240,13 @@ def launch_setup(context) -> list[Action]:
                     "/usr/bin/python3",
                     "-u",
                     str(ulog_script),
-                    "udpin:127.0.0.1:14551",
+                    f"udpin:{ULOG_ENDPOINT}",
                     "-o",
                     str(ulog_dir),
                 ],
                 output="screen",
                 name="ulog_logger",
-                on_exit=stop_proxy_after_logger,
+                on_exit=stop_router_after_logger,
             )
             actions.append(ulog_logger)
 
@@ -206,18 +255,20 @@ def launch_setup(context) -> list[Action]:
 
     # TODO: move this check to pi agent
 
-    # Sets PX4's DDS namespace and domain to this drone's, rebooting PX4 if they changed.
+    # Check PX4's DDS namespace, DDS domain, and MAVLink ID, rebooting PX4 if they are different
     # Everything else starts only if that works: with the wrong settings, our nodes
-    # wouldn't find PX4's topics. It also needs the MAVLink UART to itself, before mavproxy.
+    # wouldn't find PX4's topics. It also needs the MAVLink UART to itself before the router starts.
     px4_dds_params = ExecuteProcess(
         cmd=[
             "/usr/bin/python3",
             "-u",
             str(Path(get_package_share_directory("uav")) / "scripts" / "px4_dds_params.py"),
-            mavlink_uart,
+            MAVLINK_UART,
             "--ns-idx",
             str(ns_id),
             "--domain",
+            str(pi),
+            "--sys-id",
             str(pi),
         ],
         output="screen",
@@ -227,7 +278,7 @@ def launch_setup(context) -> list[Action]:
     def after_check(event, _context):
         if event.returncode == 0:
             return actions
-        return [Shutdown(reason="PX4's DDS settings couldn't be set. See px4_dds_params above.")]
+        return [Shutdown(reason="PX4 parameter check failed. See px4_dds_params above.")]
 
     return [
         px4_dds_params,
@@ -264,14 +315,29 @@ def generate_launch_description():
                 description="UAV airframe to load. Run 'ros2 run pennair_cli pennair airframe ls' to see all available airframes.",
             ),
             DeclareLaunchArgument(
-                Args.ENABLE_ULOG,
-                default_value="false",
-                description="Record PX4 ULog over the MAVLink UART; starts MAVProxy.",
+                Args.VISION_CONFIG,
+                default_value="",
+                description="Vision preset name (e.g. view_640) or YAML path. Omit to skip vision.",
             ),
             DeclareLaunchArgument(
-                Args.MAVPROXY,
-                default_value="true",
-                description="Forward MAVLink to QGC at 10.10.0.254:14550.",
+                Args.CAM_ID,
+                default_value="1",
+                description="Calibration ID within the detected camera model. Ignored without vision_config.",
+            ),
+            DeclareLaunchArgument(
+                Args.FLIGHT_BAG,
+                default_value="false",
+                description="Record this vehicle's PX4 topics and the selected vision preset's recording topics.",
+            ),
+            DeclareLaunchArgument(
+                Args.ENABLE_ULOG,
+                default_value="false",
+                description="Record PX4 ULog through mavlink-routerd even if QGC forwarding is off.",
+            ),
+            DeclareLaunchArgument(
+                Args.ENABLE_MAVLINK_ROUTER,
+                default_value="false",
+                description="Forward MAVLink to QGC at 10.10.0.254:14550 through mavlink-routerd.",
             ),
             DeclareLaunchArgument(
                 Args.PEERS,
@@ -281,8 +347,9 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 Args.CHECK_DDS,
                 default_value="false",
-                description="Check and update PX4's DDS settings before starting on a Pi.",
+                description="Check and update PX4's DDS settings and MAVLink system ID on a Pi.",
             ),
+            trace_argument(Args.TRACE, default=TraceMode.ROS),
             OpaqueFunction(function=launch_setup),
         ]
     )

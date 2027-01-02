@@ -1,10 +1,15 @@
 #include "pennair_vision/plugins/basic_vision.hpp"
 
-#include "pennair_vision/vision_plugin.hpp"
-
+#include "pennair_vision/basic_vision_parameters.hpp"
 
 namespace pennair_vision
 {
+
+void BasicVision::initialize(rclcpp::Node& node, const std::string& camera_topic, const std::string& name)
+{
+  const auto params = basic_vision::ParamListener(&node, plugin_namespace(name)).get_params();
+  initialize_publisher(node, camera_topic, name, params.debug_image_rate);
+}
 
 ProcessResult<std_msgs::msg::Int32>
 BasicVision::process(const CameraImage& image, const CameraInfo& /* info */, bool generate_debug)

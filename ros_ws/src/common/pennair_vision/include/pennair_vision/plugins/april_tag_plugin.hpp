@@ -17,6 +17,7 @@ class AprilTagPlugin : public LazyCameraPublisher<pennair_vision::msg::AprilTagA
 public:
   AprilTagPlugin();
   ~AprilTagPlugin() override;
+  void initialize(rclcpp::Node& node, const std::string& camera_topic, const std::string& name) override;
   ProcessResult<pennair_vision::msg::AprilTagArray>
   process(const CameraImage& image, const CameraInfo& info, bool generate_debug) override;
 

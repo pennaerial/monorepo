@@ -1,0 +1,8 @@
+basic_vision:
+  debug_image_rate:
+    type: double
+    default_value: 5.0
+    read_only: true
+    description: "Maximum debug image rate in Hz. Zero means unlimited."
+    validation:
+      gt_eq<>: [0.0]

@@ -3,7 +3,7 @@ ubuntu = "24.04"
 architectures = ["amd64", "arm64"]
 
 [groups.base]
-repositories = ["ubuntu", "ros2", "zenoh"]
+repositories = ["ubuntu", "ros2", "zenoh", "lttng"]
 packages = [
     "ca-certificates",
     "curl",
@@ -24,15 +24,37 @@ packages = [
     "python3-scipy",
     "python3-yaml",
     "zenoh-bridge-ros2dds=1.9.0",
+
+    # ROS 2 trace recording
+    "ros-jazzy-ros2trace",
+    "ros-jazzy-tracetools",
+    "ros-jazzy-tracetools-trace",
+    "ros-jazzy-tracetools-launch",
+    "ros-jazzy-lttngpy",
+    "lttng-tools",
+    "lttng-modules-dkms",
+    "liblttng-ust-dev",
 ]
 
 python_packages = [
     "pydantic>=2,<3",
     "cvxpy>=1.6,<1.7",  # MPC controller; compatible with Ubuntu 24.04's NumPy 1.26
+    "daqp>=0.12,<0.13",  # quick_mpc QP solver (needs Model.update)
 ]
 
 [groups.dev]
 packages = [
+    # Laptop mesh
+    "iw",
+    "iproute2",
+    "kmod",
+
+    # ROS 2 trace analysis
+    "ros-jazzy-tracetools-analysis",
+    "ros-jazzy-tracetools-read",
+    "babeltrace2",
+    "python3-bt2",
+
     # gz vendored packages
     "ros-jazzy-ros-gz",
     "ros-jazzy-gz-tools-vendor",
@@ -52,6 +74,7 @@ packages = [
     "build-essential",
     "cmake",
     "git",
+    "gh", # gh cli
     "pkg-config",
     "python3-colcon-common-extensions",
     "python3-rosdep",
@@ -98,16 +121,17 @@ packages = [
     # networking
     "network-manager",
     "avahi-daemon",  # air-NN.local names
-    "dnsmasq",  # DHCP for a laptop on eth0
+    "dnsmasq",  # DHCP for a laptop on eth0 or USB-C
     "iw",  # mesh
     "batctl",  # mesh
 ]
 python_packages = [
-    "pymavlink",  # uav ulog streaming
-    "MAVProxy==1.8.74",  # UART MAVLink forwarding for QGC and ULog streaming
+    "pymavlink",  # PX4 DDS parameter check and optional ULog streaming
 ]
 # Built by pennaerial/Dependencies CI. deps sync installs them from these releases.
 debs = [
+    # MAVLink Router v4 with the MAVLink definitions used by PX4.
+    { package = "pennair-mavlink-router", version = "4.0-1", url = "https://github.com/pennaerial/Dependencies/releases/download/mavlink-router-1e2e633c5bf6ed0b86ea3ab904b30e83ece73912/mavlink-router-noble-arm64.tar.gz" },
     # must match PX4 1.17's XRCE client
     { package = "pennair-micro-xrce-dds-agent", version = "2.4.3", url = "https://github.com/pennaerial/Dependencies/releases/download/microxrceagent-dec8a4071c8a693c96ebaa961b43dd298919cbbc/microxrceagent-pi4-noble-arm64.tar.gz" },
     # Raspberry Pi fork, used by camera_ros. Built for both Pi 4 and Pi 5.
@@ -124,6 +148,7 @@ paths = [
     "ros_ws/src/common/vehicle_common",
     "ros_ws/src/common/uav",
     "ros_ws/src/iarc/iarc_flight",
+    "ros_ws/src/iarc/iarc_interfaces",
 ]
 
 [environments.dev]
@@ -203,3 +228,22 @@ key_url = "https://download.eclipse.org/zenoh/debian-repo/zenoh-public-key"
 architectures = ["amd64", "arm64"]
 uri = "https://download.eclipse.org/zenoh/debian-repo/"
 suites = ["/"]
+
+
+###################################
+#   LTTng APT CONFIGURATION
+###################################
+
+# LTTng 2.15.3 fixes the hrtimer_start build failure on Ubuntu 6.8.0-136 and later.
+[apt.repositories.lttng]
+managed_source_file = "pennair-lttng.sources"
+prod_snapshot = ""  # Launchpad PPA has no snapshots
+os = "ubuntu"
+components = ["main"]
+signed_by = "/usr/share/keyrings/pennair-lttng.gpg"
+key_url = "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x07F0ADDFF2FC5E89A85C98F1CCF9226BD9768720"
+
+[[apt.repositories.lttng.sources]]
+architectures = ["amd64", "arm64"]
+uri = "https://ppa.launchpadcontent.net/lttng/stable-2.15/ubuntu"
+suites = ["noble"]

@@ -5,16 +5,15 @@ use futures_util::{
     stream::{SplitSink, SplitStream},
     SinkExt, StreamExt,
 };
-use std::fmt;
-
 use serde_json::json;
+use std::fmt;
 use tokio::{
     net::TcpStream,
     sync::{broadcast, watch},
     task::{JoinError, JoinHandle},
 };
 use tokio_tungstenite::{
-    connect_async,
+    connect_async, tungstenite,
     tungstenite::{client::IntoClientRequest, http::HeaderValue, Message},
     MaybeTlsStream, WebSocketStream,
 };
@@ -32,7 +31,7 @@ pub enum FoxgloveClientError {
     NotConnected,
     JsonError(serde_json::Error),
     BinError(ParseError),
-    WsError(tokio_tungstenite::tungstenite::Error),
+    WsError(tungstenite::Error),
     ReaderJoin(JoinError),
 }
 
@@ -43,8 +42,8 @@ impl From<serde_json::Error> for FoxgloveClientError {
     }
 }
 
-impl From<tokio_tungstenite::tungstenite::Error> for FoxgloveClientError {
-    fn from(error: tokio_tungstenite::tungstenite::Error) -> Self {
+impl From<tungstenite::Error> for FoxgloveClientError {
+    fn from(error: tungstenite::Error) -> Self {
         FoxgloveClientError::WsError(error)
     }
 }
@@ -104,21 +103,19 @@ impl FoxgloveClient {
 
     pub async fn connect(&mut self, url: &str) -> Result<(), FoxgloveClientError> {
         let mut request = url.into_client_request()?;
-
         request.headers_mut().insert(
             "Sec-WebSocket-Protocol",
             HeaderValue::from_static(FOXGLOVE_SUBPROTOCOL),
         );
-
         let (socket, response) = connect_async(request).await?;
         let protocol = response
             .headers()
             .get("Sec-WebSocket-Protocol")
             .and_then(|value| value.to_str().ok())
             .unwrap_or("None");
-
         println!("Connection Success with subprotocol: {}", protocol);
         let (socket_writer, socket_reader) = socket.split();
+        self.disconnect().await?;
         self.socket_writer = Some(socket_writer);
 
         // start the message handling loop
@@ -175,39 +172,24 @@ impl FoxgloveClient {
                         }
                     };
 
-                    match msg {
+                    let parsed = match msg {
                         Message::Close(_) => break,
                         Message::Text(text) => {
-                            let server_message: ServerMessage =
-                                match serde_json::from_str::<ServerMessage>(&text) {
-                                    Ok(message) => message,
-                                    Err(error) => {
-                                        eprintln!("Failed to parse text server message: {error}");
-                                        continue;
-                                    }
-                                };
-
-                            if let Err(error) = broadcaster.send(server_message) {
-                                eprintln!("No active listeners for message: {:?}", error.0);
-                            }
-                        },
-                        Message::Binary(bytes) => {
-                            let parse_result = parse_binary_message(&bytes);
-                            if parse_result.is_err() {
-                                println!("Failed to parse message: {:?}", bytes);
-                                continue;
-                            }
-                            let server_message = parse_result.unwrap();
-                            // cloning a Bytes object is cheap here bc of reference counting
-                            let res = broadcaster.send(server_message.clone());
-                            if res.is_err() {
-                                println!(
-                                    "Warning: no active listeners to message {:?}",
-                                    server_message
-                                );
-                            }
+                            serde_json::from_str::<ServerMessage>(&text)
+                                .map_err(FoxgloveClientError::from)
                         }
-                        _ => (),
+                        Message::Binary(bytes) => {
+                            parse_binary_message(&bytes).map_err(FoxgloveClientError::from)
+                        }
+                        _ => continue,
+                    };
+                    match parsed {
+                        Ok(message) => {
+                            let _ = broadcaster.send(message);
+                        }
+                        Err(error) => {
+                            dioxus::logger::tracing::debug!("Ignoring Foxglove message: {error}");
+                        }
                     }
                 }
             }
@@ -234,13 +216,8 @@ impl FoxgloveClient {
                 }
             ]
         });
-        let msg_str: String = serde_json::to_string(&subscriptions)?; // return JsonError error if fails
-        let msg = Message::Text(msg_str.into());
-        self.socket_writer
-            .as_mut()
-            .expect("Must be connected() before subscribe()")
-            .send(msg)
-            .await?; // return WsError if fails
+        self.send(Message::Text(serde_json::to_string(&subscriptions)?.into()))
+            .await?;
         Ok(id)
     }
 
@@ -257,12 +234,17 @@ impl FoxgloveClient {
         let call_id = self.next_call_id;
         self.next_call_id = self.next_call_id.wrapping_add(1);
         let frame = encode_service_call_request(service_id, call_id, encoding, payload);
+        self.send(Message::Binary(frame.into())).await?;
+        Ok(call_id)
+    }
+
+    async fn send(&mut self, message: Message) -> Result<(), FoxgloveClientError> {
         self.socket_writer
             .as_mut()
-            .expect("Must be connected() before call_service()")
-            .send(Message::Binary(frame.into()))
-            .await?; // return WsError if fails
-        Ok(call_id)
+            .ok_or(FoxgloveClientError::NotConnected)?
+            .send(message)
+            .await
+            .map_err(FoxgloveClientError::from)
     }
 
     pub async fn recv(&mut self) -> Result<ServerMessage, broadcast::error::RecvError> {

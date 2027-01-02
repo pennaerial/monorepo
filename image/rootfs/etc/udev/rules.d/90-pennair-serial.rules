@@ -1,0 +1,6 @@
+# XRCE-DDS on GPIO14/15
+SUBSYSTEM=="tty", KERNEL=="ttyAMA0", SYMLINK+="pennair-dds"
+
+# MAVLink on GPIO12/13
+SUBSYSTEM=="tty", KERNEL=="ttyAMA5", PROGRAM="/usr/bin/grep -aqE 'Raspberry Pi (4|Compute Module 4)' /proc/device-tree/model", SYMLINK+="pennair-mavlink"
+SUBSYSTEM=="tty", KERNEL=="ttyAMA4", PROGRAM="/usr/bin/grep -aqE 'Raspberry Pi (5|Compute Module 5)' /proc/device-tree/model", SYMLINK+="pennair-mavlink"

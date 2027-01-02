@@ -24,6 +24,7 @@ class Args(StrEnum):
     AIRFRAME = "airframe"
     WORLD = "world"
     SPACING = "spacing"
+    POSES = "poses"
     HEADLESS = "headless"
     DEBUG = "debug"
 
@@ -45,6 +46,11 @@ def launch_setup(context) -> list[Action]:
         missions *= num_uavs
     if len(missions) != num_uavs:
         raise ValueError(f"Got {len(missions)} missions for {num_uavs} UAVs")
+
+    # Optional spawn points "x,y;x,y;..." in Gazebo (x east, y north), one per UAV, instead of a line
+    poses = [p.strip() for p in config[Args.POSES].split(";") if p.strip()]
+    if poses and len(poses) != num_uavs:
+        raise ValueError(f"Got {len(poses)} poses for {num_uavs} UAVs")
 
     actions: list[Action] = [
         include_launch(
@@ -71,7 +77,7 @@ def launch_setup(context) -> list[Action]:
                     "mission_package": config[Args.MISSION_PACKAGE],
                     "airframe": config[Args.AIRFRAME],
                     "world": world,
-                    "model_pose": f"{i * spacing},0",
+                    "model_pose": poses[i] if poses else f"{i * spacing},0",
                     "standalone": "false",
                     "run_mw": "false",
                     "launch_sim": "false",
@@ -118,6 +124,12 @@ def generate_launch_description():
                 Args.SPACING,
                 default_value="5.0",
                 description="Distance in meters between spawn points, along the Gazebo x axis.",
+            ),
+            DeclareLaunchArgument(
+                Args.POSES,
+                default_value="",
+                description="Spawn points 'x,y;x,y;...' in Gazebo (x east, y north), one per UAV. "
+                "Empty spawns them in a line, spacing apart.",
             ),
             DeclareLaunchArgument(
                 Args.HEADLESS,
