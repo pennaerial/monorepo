@@ -107,7 +107,9 @@ async fn peer_disconnect_fails_in_flight_service_call() {
                     async move {
                         request_received.notify_one();
                         release_response.notified().await;
-                        AddTwoInts_Response { sum: request.a + request.b }
+                        AddTwoInts_Response {
+                            sum: request.a + request.b,
+                        }
                     }
                 }
             })

@@ -128,7 +128,10 @@ impl FoxgloveClient {
                 println!("Error occurred during on_message_loop: {err}");
             }
         });
-        self.reader = Some(ReaderTask { stop: stop_tx, task });
+        self.reader = Some(ReaderTask {
+            stop: stop_tx,
+            task,
+        });
         Ok(())
     }
 
@@ -277,8 +280,7 @@ mod tests {
         let (stop, mut stopped) = watch::channel(false);
         let task = tokio::spawn(async move {
             stopped.changed().await.unwrap();
-            let message =
-                serde_json::from_str(r#"{"op":"advertise","channels":[]}"#).unwrap();
+            let message = serde_json::from_str(r#"{"op":"advertise","channels":[]}"#).unwrap();
             broadcaster.send(message).unwrap();
         });
         client.reader = Some(ReaderTask { stop, task });
@@ -293,8 +295,7 @@ mod tests {
         assert!(!client.is_connected());
         assert_eq!(client.next_subscription_id, 0);
         assert_eq!(client.next_call_id, 0);
-        let message =
-            serde_json::from_str(r#"{"op":"advertiseServices","services":[]}"#).unwrap();
+        let message = serde_json::from_str(r#"{"op":"advertiseServices","services":[]}"#).unwrap();
         client.broadcaster.send(message).unwrap();
         assert!(matches!(
             timeout(TEST_TIMEOUT, client.recv()).await.unwrap().unwrap(),
@@ -369,7 +370,10 @@ mod tests {
         .expect("reader did not exit after the peer sent a close frame")
         .unwrap();
 
-        assert!(matches!(messages.try_recv(), Ok(ServerMessage::ServerDisconnected)));
+        assert!(matches!(
+            messages.try_recv(),
+            Ok(ServerMessage::ServerDisconnected)
+        ));
         assert!(matches!(
             messages.try_recv(),
             Err(broadcast::error::TryRecvError::Closed)
@@ -392,7 +396,10 @@ mod tests {
         .expect("reader did not exit after the peer dropped the socket");
 
         assert!(matches!(result, Err(FoxgloveClientError::WsError(_))));
-        assert!(matches!(messages.try_recv(), Ok(ServerMessage::ServerDisconnected)));
+        assert!(matches!(
+            messages.try_recv(),
+            Ok(ServerMessage::ServerDisconnected)
+        ));
         assert!(matches!(
             messages.try_recv(),
             Err(broadcast::error::TryRecvError::Closed)

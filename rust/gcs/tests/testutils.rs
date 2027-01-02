@@ -75,14 +75,15 @@ impl RosInterfaceServer {
     {
         let schema = ServiceSchema::new(S::TYPE_NAME);
         let callback = Arc::new(callback);
-        let service = Service::builder(service_name, schema).async_handler_fn(move |request: Request| {
-            let callback = Arc::clone(&callback);
-            async move {
-                let request = S::Request::deserialize(request.payload())?;
-                let response = callback(request).await;
-                Ok::<_, Box<dyn Error + Send + Sync>>(response.serialize()?)
-            }
-        });
+        let service =
+            Service::builder(service_name, schema).async_handler_fn(move |request: Request| {
+                let callback = Arc::clone(&callback);
+                async move {
+                    let request = S::Request::deserialize(request.payload())?;
+                    let response = callback(request).await;
+                    Ok::<_, Box<dyn Error + Send + Sync>>(response.serialize()?)
+                }
+            });
         self.server.add_services([service])?;
         Ok(())
     }

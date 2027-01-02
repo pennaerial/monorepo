@@ -60,7 +60,7 @@ impl fmt::Display for NodeError {
             Self::Timeout => write!(f, "timed out waiting for a response"),
             Self::Encode(error) => write!(f, "failed to encode request: {error}"),
             Self::Decode(error) => write!(f, "failed to decode response: {error}"),
-            Self::Disconnected => write!(f, "node disconnected")
+            Self::Disconnected => write!(f, "node disconnected"),
         }
     }
 }
@@ -188,7 +188,8 @@ impl RosNode {
 
                 // If channel exists, then send subscribe request through foxglove client
                 if let Some(channel_id) = channel_id {
-                    self.activate_subscription(channel_id, sink, Some(reply)).await;
+                    self.activate_subscription(channel_id, sink, Some(reply))
+                        .await;
                 } else {
                     debug!(
                         "no channel detected for {}, creating pending subscription",
@@ -199,7 +200,10 @@ impl RosNode {
                     self.pending_subscribes
                         .entry(topic.to_owned())
                         .or_default()
-                        .push(PendingSubscription { sink, reply: Some(reply) });
+                        .push(PendingSubscription {
+                            sink,
+                            reply: Some(reply),
+                        });
                 }
             }
             // TODO: Skip sending if reply.is_closed(): the caller may have timed out
@@ -232,7 +236,7 @@ impl RosNode {
                 if reply.send(result).is_err() {
                     debug!("Disconnect caller dropped response receiver");
                 }
-            },
+            }
         }
     }
 
@@ -334,7 +338,10 @@ impl RosNode {
                     if let Some(mut pendings) = opt_pendings {
                         pendings.retain(|pending| {
                             !pending.sink.is_closed()
-                                && pending.reply.as_ref().is_none_or(|reply| !reply.is_closed())
+                                && pending
+                                    .reply
+                                    .as_ref()
+                                    .is_none_or(|reply| !reply.is_closed())
                         });
 
                         // consume entire removed vector
@@ -501,10 +508,8 @@ impl NodeHandle {
 
     pub async fn disconnect(&self) -> Result<(), NodeError> {
         debug!("node disconnect requested");
-        self.send_request(|reply| NodeCommand::Disconnect {
-            reply,
-        })
-        .await
+        self.send_request(|reply| NodeCommand::Disconnect { reply })
+            .await
     }
 
     /// Calls a service and waits up to `timeout` for its response.
@@ -592,7 +597,10 @@ mod tests {
         let (call_reply, mut call_result) = oneshot::channel();
         node.pending_service_calls.insert(
             3,
-            PendingServiceCall { service_id: 2, reply: call_reply },
+            PendingServiceCall {
+                service_id: 2,
+                reply: call_reply,
+            },
         );
 
         // Give the node one live subscriber and one whose receiver was dropped.
@@ -611,7 +619,10 @@ mod tests {
         assert!(node.advertised_channels.is_empty());
         assert!(node.advertised_services.is_empty());
         assert!(node.pending_service_calls.is_empty());
-        assert!(matches!(call_result.try_recv(), Ok(Err(NodeError::Disconnected))));
+        assert!(matches!(
+            call_result.try_recv(),
+            Ok(Err(NodeError::Disconnected))
+        ));
         assert!(node.subscriptions.is_empty());
         assert_eq!(node.pending_subscribes.len(), 1);
         let pending = &node.pending_subscribes["/counter"];
