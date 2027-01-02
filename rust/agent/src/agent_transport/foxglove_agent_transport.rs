@@ -25,6 +25,10 @@ pub struct FoxgloveAgentTransport {
 }
 
 impl FoxgloveAgentTransport {
+    pub fn port(&self) -> u16 {
+        self.server.port()
+    }
+
     pub async fn connect(config: FoxgloveConfig, namespace_id: u8) -> transport::Result<Self> {
         let FoxgloveConfig { host, port } = config;
         let socket = UdpSocket::bind("0.0.0.0:0").await?;

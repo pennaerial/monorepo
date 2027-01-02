@@ -1,6 +1,6 @@
 use agent::agent_transport;
 use agent::config::AgentConfig;
-use agent::server::AgentServer;
+use agent::server::{AgentServer, ArchiveDeploymentConfig};
 use agent_transport::{
     AgentTransport, FoxgloveAgentTransport, TransportConfig, ZenohAgentTransport,
 };
@@ -39,7 +39,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
 }
 
 async fn run<A: AgentTransport>(transport: A) -> Result<(), Box<dyn Error>> {
-    let mut agent = AgentServer::start(transport).await?;
+    let archive_config = ArchiveDeploymentConfig::from_env()?;
+    let mut agent = AgentServer::start(transport, archive_config).await?;
     let shutdown = tokio::select! {
         _ = agent.spin() => Ok(()),
         result = tokio::signal::ctrl_c() => result,
